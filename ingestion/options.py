@@ -205,6 +205,43 @@ def _affected_rows(result: Any) -> int | None:
     return count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None
 
 
+# One capture batch, and one contract of it. Shared with ``ingestion/options_long_expiry.py``.
+BATCH_INSERT_SQL = (
+    "INSERT INTO options_capture_batches "
+    "(capture_batch_id, ticker, snap_date, capture_ordinal, "
+    "capture_started_at, capture_completed_at, row_count, "
+    "spot_price, capture_source, provider_regular_market_at, spot_provider, clock_metadata) "
+    "VALUES (:batch_id, :ticker, :snap_date, :ordinal, "
+    ":started_at, :completed_at, :row_count, :spot, :source, :spot_market_at, :spot_provider, CAST(:clock_metadata AS JSONB))"
+)
+CONTRACT_INSERT_SQL = (
+    "INSERT INTO options_snapshots_all "
+    "(ticker, snap_date, expiry, opt_type, strike, "
+    "last_price, bid, ask, volume, open_interest, "
+    "implied_vol, in_the_money, capture_batch_id, "
+    "capture_ordinal, capture_started_at, capture_completed_at, "
+    "provider_regular_market_at, clock_metadata) "
+    "VALUES (:ticker, :snap_date, :expiry, :opt_type, :strike, "
+    ":last_price, :bid, :ask, :volume, :oi, :iv, :itm, "
+    ":batch_id, :ordinal, :started_at, :completed_at, "
+    ":provider_regular_market_at, CAST(:clock_metadata AS JSONB))"
+)
+
+
+def snapshot_row(opt: Mapping[str, Any], *, ticker: str, snap_date: str, expiry: str, opt_type: str, batch_id: str,
+                 market_at: datetime) -> dict[str, Any]:
+    """``CONTRACT_INSERT_SQL`` values of one provider contract, without the batch's ordinal and capture times."""
+    clocks = opt.get("clockMetadata")
+    return {
+        "ticker": ticker, "snap_date": snap_date, "expiry": expiry, "opt_type": opt_type, "strike": opt.get("strike"),
+        "last_price": opt.get("lastPrice"), "bid": opt.get("bid"), "ask": opt.get("ask"),
+        "volume": opt.get("volume", 0) or 0, "oi": opt.get("openInterest", 0) or 0,
+        "iv": opt.get("impliedVolatility"), "itm": opt.get("inTheMoney", False), "batch_id": batch_id,
+        "provider_regular_market_at": market_at,
+        "clock_metadata": json.dumps(clocks) if isinstance(clocks, dict) else None,
+    }
+
+
 class OptionsPullResults(list[dict[str, Any]]):
     """Per-ticker list, with the source-wide outcome available to wrappers.
 
@@ -1580,16 +1617,9 @@ class OptionsPuller(BasePuller):
                         ask = opt.get("ask")
                         itm = opt.get("inTheMoney", False)
 
-                        snapshot_rows.append({
-                            "ticker": ticker, "snap_date": today_str,
-                            "expiry": exp_date, "opt_type": opt_type,
-                            "strike": strike, "last_price": last_price,
-                            "bid": bid, "ask": ask, "volume": vol,
-                            "oi": oi, "iv": iv, "itm": itm,
-                            "batch_id": batch_id,
-                            "provider_regular_market_at": provider_regular_market_at,
-                            "clock_metadata": json.dumps(opt.get("clockMetadata")) if isinstance(opt.get("clockMetadata"), dict) else None,
-                        })
+                        snapshot_rows.append(snapshot_row(
+                            opt, ticker=ticker, snap_date=today_str, expiry=exp_date, opt_type=opt_type,
+                            batch_id=batch_id, market_at=provider_regular_market_at))
                         snap_count += 1
                         rows_for_df.append({
                             "strike": strike, "volume": vol,
@@ -1687,14 +1717,7 @@ class OptionsPuller(BasePuller):
 
                 _check_budget(should_continue)
                 conn.execute(
-                    text(
-                        "INSERT INTO options_capture_batches "
-                        "(capture_batch_id, ticker, snap_date, capture_ordinal, "
-                        "capture_started_at, capture_completed_at, row_count, "
-                        "spot_price, capture_source, provider_regular_market_at, spot_provider, clock_metadata) "
-                        "VALUES (:batch_id, :ticker, :snap_date, :ordinal, "
-                        ":started_at, :completed_at, :row_count, :spot, :source, :spot_market_at, :spot_provider, CAST(:clock_metadata AS JSONB))"
-                    ),
+                    text(BATCH_INSERT_SQL),
                     {"batch_id": batch_id, "ticker": ticker, "snap_date": today_str,
                      "ordinal": capture_ordinal, "started_at": capture_started_at,
                      "completed_at": completed_at, "row_count": len(batch_rows),
@@ -1707,18 +1730,7 @@ class OptionsPuller(BasePuller):
                 for row in batch_rows:
                     _check_budget(should_continue)
                     written = conn.execute(
-                        text(
-                            "INSERT INTO options_snapshots_all "
-                            "(ticker, snap_date, expiry, opt_type, strike, "
-                            "last_price, bid, ask, volume, open_interest, "
-                            "implied_vol, in_the_money, capture_batch_id, "
-                            "capture_ordinal, capture_started_at, capture_completed_at, "
-                            "provider_regular_market_at, clock_metadata) "
-                            "VALUES (:ticker, :snap_date, :expiry, :opt_type, :strike, "
-                            ":last_price, :bid, :ask, :volume, :oi, :iv, :itm, "
-                            ":batch_id, :ordinal, :started_at, :completed_at, "
-                            ":provider_regular_market_at, CAST(:clock_metadata AS JSONB))"
-                        ),
+                        text(CONTRACT_INSERT_SQL),
                         {**row, "ordinal": capture_ordinal,
                          "started_at": capture_started_at, "completed_at": completed_at},
                     )

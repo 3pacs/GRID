@@ -115,6 +115,11 @@ request made. The boundary at exactly 15:58:00 is one of them: its request
 used to be sent, and its response, arriving after the window, was refused by
 ``source_refusal``.
 
+One longer expiry (2026-12-29). The response reaches 41 days out and the capture keeps its nearest 12
+expiries. The nearest expiry at least 35 days out is kept as well, from the same response and with no
+further request, as a separate batch that never ranks as the day's latest
+(``ingestion/options_long_expiry.py``). The JSON line reports it under ``long_expiry``.
+
 It does not capture after the close and does not change what any reader does.
 A run the ledger holds past the window, one a check above refuses, or one that
 fails, leaves the day's earlier capture as the last one, which is the state
@@ -379,6 +384,44 @@ def first_schwab_batch_refusal(conn: Any, ticker: str, snap_date: str) -> str | 
     return None if schwab_batch_on_day(conn, ticker, snap_date) else FIRST_SCHWAB_BATCH
 
 
+def reserve_long_expiry(puller: Any) -> dict[str, int]:
+    """An ordinal per closing ticker for its longer expiry, taken before the capture's own so it never ranks above it.
+
+    Empty when the database does not answer: the capture goes on, and stores no longer expiry.
+    """
+    from config import log
+    from ingestion.options_long_expiry import reserve_ordinal
+
+    try:
+        return {ticker: reserve_ordinal(puller.engine) for ticker in CLOSING_TICKERS}
+    except Exception as exc:
+        log.warning("options-closing: no ordinal for the longer expiry ({kind})", kind=type(exc).__name__)
+        return {}
+
+
+def keep_long_expiries(puller: Any, results: Any, reserved: Mapping[str, int]) -> dict[str, Any]:
+    """Keep one longer expiry from each stored capture's own response (``ingestion/options_long_expiry.py``).
+
+    Runs after the closing batch has committed and requests nothing. Whatever goes wrong is reported and leaves the
+    capture, its result and the exit status as they are.
+    """
+    from config import log
+    from ingestion.options_long_expiry import keep_long_expiry
+
+    kept: dict[str, Any] = {}
+    for item in results:
+        ticker = item.get("ticker")
+        if item.get("status") != "SUCCESS" or ticker not in reserved:
+            continue
+        try:
+            kept[ticker] = keep_long_expiry(puller.engine, puller._yahoo.schwab, item, reserved[ticker])
+        except Exception as exc:
+            log.warning("options-closing: longer expiry not stored ({kind}); the closing capture stands",
+                        kind=type(exc).__name__)
+            kept[ticker] = {"status": "FAILED", "reason": type(exc).__name__}
+    return kept
+
+
 def main(argv: list[str] | None = None, *, engine: Any = None,
          now: Callable[[], datetime] | None = None,
          sleep: Callable[[float], None] | None = None) -> int:
@@ -437,7 +480,9 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
         # request back for the busy part of the clock, and asks this again of the clock it reads
         # immediately before sending. A run that waited for a hold keeps the wait's own limit.
         shuts = window(boundary)[1]
-        results = options.OptionsPuller(db_engine=engine).pull_all(
+        puller = options.OptionsPuller(db_engine=engine)
+        reserved = reserve_long_expiry(puller)
+        results = puller.pull_all(
             tickers=list(CLOSING_TICKERS),
             capture_source=CLOSING_CAPTURE_SOURCE,
             source_gate=source_refusal,
@@ -446,6 +491,7 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
             # The window's end is itself too late to send; the last start after a wait is not.
             latest_send_exclusive=not waited["waits"],
         )
+        long_expiry = keep_long_expiries(puller, results, reserved)
         summary = results.summary
         withheld = sorted({str(item.get("reason")) for item in results if item.get("request_withheld")})
         if withheld:
@@ -464,6 +510,7 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
                  "source_refused": refused,
                  "publish_refused": unpublished,
                  "request_withheld": withheld,
+                 "long_expiry": long_expiry,
                  **held,
                  **summary})
         return 1 if summary["status"] == "FAILED" else 0

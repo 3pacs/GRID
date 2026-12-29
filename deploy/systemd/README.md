@@ -652,6 +652,21 @@ writer, like GEM and the oracle forward pass: no Yahoo name, no tail cursor, no
 catalog publication, no hand-off, and `GRID_OPTIONS_DEDICATED_TIMER` does not
 affect it.
 
+**One longer expiry (2026-12-29).** The response already reaches 41 days out, and
+the capture keeps its nearest 12 expiries, which for SPY end 23 to 35 days out.
+The nearest expiry at least 35 days out is now kept from the same response
+(`ingestion/options_long_expiry.py`), so 30-day volatility and 21-session windows
+can be measured. It makes no further Schwab request. It is a batch of its own,
+writer `options_closing_long_expiry`, written after the closing batch commits,
+with a lower ordinal and the closing batch's own clocks. So the
+`options_snapshots` view, the daily signals and every "latest batch" reader (the
+GEX-levels paper log included) get what they got before. A response with no
+expiry that far out stores nothing, and a failure leaves the closing batch and
+the exit status as they are. The JSON line reports it under `long_expiry`. It
+adds about 320 to 660 rows a session (0.12 to 0.24 MB with indexes). Read it by
+its batch id, or by `clock_metadata ->> 'companion_of'`. To stop it, revert the
+change; the batches it wrote stay and are never the latest.
+
 **Schedule.** Mon–Fri at 15:54 and 12:54 `America/New_York`: six minutes before
 the 16:00 close and before the 13:00 half-day close. The runner reads the NYSE
 calendar and runs only from 8 to 2 minutes before that day's own close, so on a
