@@ -15,7 +15,7 @@ Pipeline:
      - Size via Kelly criterion (signal_executor pattern)
      - Run 5-layer sanity pipeline (hundredx_digest pattern)
   3. Return only recommendations passing all gating sanity layers; shadow
-     layers (SHADOW_CHECKS: CROSS_ASSET) are recorded, never gating
+     layers (SHADOW_CHECKS: CROSS_ASSET, LLM_REVIEW) are recorded, never gating
 """
 
 from __future__ import annotations
@@ -65,7 +65,6 @@ REQUIRED_CHECKS: frozenset[str] = frozenset({"DATA_QUALITY"})
 # A FAIL from one still rejects.
 OPTIONAL_CHECKS: frozenset[str] = frozenset({
     "DEALER_FLOW",
-    "LLM_REVIEW",
     "HISTORICAL_ANALOG",
 })
 # Shadow checks run and keep their real verdict (PASS/FAIL/SKIP and reason)
@@ -75,7 +74,10 @@ OPTIONAL_CHECKS: frozenset[str] = frozenset({
 # thresholds and its role) says it should veto: Anik's decision of
 # 2026-11-23 on Codex review 6030559940. Separately, a date-only
 # reconstruction never vetoes from any check (``_vetoes``).
-SHADOW_CHECKS: frozenset[str] = frozenset({"CROSS_ASSET"})
+# LLM_REVIEW is shadow because its verdict is a model's opinion, which the
+# decision gateway also treats as advice. The arithmetic its prompt asks about
+# (entry, target, Kelly size) is already enforced in ``_build_recommendation``.
+SHADOW_CHECKS: frozenset[str] = frozenset({"CROSS_ASSET", "LLM_REVIEW"})
 
 
 def min_fresh_snap_date(run_date: date) -> date:
@@ -917,8 +919,8 @@ class OptionsRecommender:
                 pulled or written after it. A past ``run_date`` without it is a
                 date-only reconstruction (``DATE_ONLY_BASIS``).
 
-        CROSS_ASSET is a shadow check (``SHADOW_CHECKS``): its verdict is
-        recorded in each recommendation's ``sanity_status`` but changes
+        CROSS_ASSET and LLM_REVIEW are shadow checks (``SHADOW_CHECKS``): their
+        verdicts are recorded in each recommendation's ``sanity_status`` but change
         neither which recommendations are emitted nor the rejection reasons.
 
         Returns:
@@ -1798,7 +1800,8 @@ class OptionsRecommender:
           2. DEALER_FLOW (OPTIONAL): GEX regime supports direction
           3. CROSS_ASSET (SHADOW): momentum + news energy aligned with direction;
              recorded with ``"shadow": True``, never gating (``SHADOW_CHECKS``)
-          4. LLM_REVIEW (OPTIONAL): structured prompt to LLM, graceful SKIP if unavailable
+          4. LLM_REVIEW (SHADOW): structured prompt to LLM, graceful SKIP if unavailable;
+             recorded, never gating
           5. HISTORICAL_ANALOG (OPTIONAL): query past scanner results with similar setups
 
         Each returns {status: "PASS"/"FAIL"/"SKIP", reason: "..."}
@@ -2049,7 +2052,7 @@ class OptionsRecommender:
         opp,
         gex_profile: dict,
     ) -> dict[str, str]:
-        """Layer 4: LLM structured review.
+        """Layer 4 (SHADOW): LLM structured review, recorded and never gating.
 
         Sends all context to local LLM for PASS/FAIL judgment.
         Graceful degradation: returns SKIP if LLM is unavailable.
