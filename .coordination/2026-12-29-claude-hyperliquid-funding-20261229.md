@@ -17,3 +17,5 @@
   before the first download; a missing rate spoils its day only; a database error names its type, never the connection.
 - Source review at 04842d26, both points taken: each settlement is stored as [epoch ms, rate]; retries respect the
   scheduler's deadline and the venue's Retry-After, and nothing is written once the run is out of time.
+- Review at 6f3c4843 (accepted with two notes), both taken: a 4xx other than 408 and 429 is not repeated, and a long
+  Retry-After wait checks the deadline every 5 seconds.

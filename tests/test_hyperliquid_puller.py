@@ -341,7 +341,8 @@ def test_retries_wait_as_long_as_the_venue_asks(retry_after, slept):
     puller._session = _Session(429, 503, retry_after=retry_after)
     with patch.object(hl.time, "sleep") as sleep:
         assert puller._post({"type": "t"}) == [1]
-    assert [c.args[0] for c in sleep.call_args_list] == slept
+    steps = [c.args[0] for c in sleep.call_args_list]
+    assert sum(steps) == sum(slept) and max(steps) <= hl._SLEEP_STEP_S
 
 
 def test_retries_end_after_three_attempts_or_at_the_deadline():
@@ -356,6 +357,20 @@ def test_retries_end_after_three_attempts_or_at_the_deadline():
         with pytest.raises(hl.PullStopped):
             puller._post({"type": "t"})
         assert puller._session.calls == 1 and not sleep.called
+
+
+def test_a_refused_request_is_not_repeated_and_a_long_wait_ends_at_the_deadline():
+    puller = _bare(hl.HyperliquidPuller, FakeEngine(_Conn()))
+    with patch.object(hl.time, "sleep") as sleep:
+        puller._session = _Session(422)
+        with pytest.raises(requests.HTTPError):
+            puller._post({"type": "t"})
+        assert puller._session.calls == 1 and not sleep.called
+        left = iter([True] * 3)
+        puller._session, puller._should_continue = _Session(429, retry_after="60"), lambda: next(left, False)
+        with pytest.raises(hl.PullStopped):
+            puller._post({"type": "t"})
+        assert sleep.call_count == 3
 
 
 def test_nothing_is_written_for_a_download_that_outlived_the_run():

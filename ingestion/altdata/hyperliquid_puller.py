@@ -58,6 +58,7 @@ _MAX_HOURLY_RATE = 0.04   # sanity bound: the venue's own cap has been 4 % an ho
 _MAX_NOT_LISTED = 4       # more tracked coins gone than this is a broken answer, not delistings
 _REQUEST_TIMEOUT = 15
 _ATTEMPTS = 3
+_SLEEP_STEP_S = 5.0  # a long wait still ends within this much of the deadline
 _PAUSE_S = 0.25           # between coins; a default run is about 21 requests
 _PAGE_PAUSE_S = 2.5       # between history pages, for the 1,200 weight a minute limit
 
@@ -113,6 +114,12 @@ def _retry_after(exc: Exception) -> float:
         return 0.0
 
 
+def _refused(exc: Exception) -> bool:
+    """The venue rejected the request itself (4xx), so asking again is useless."""
+    code = getattr(getattr(exc, "response", None), "status_code", None) or 0
+    return 400 <= code < 500 and code not in (408, 429)
+
+
 class PullStopped(RuntimeError):
     """The scheduler's time for this run is over."""
 
@@ -147,13 +154,14 @@ class HyperliquidPuller(BasePuller):
                 resp.raise_for_status()
                 return resp.json()
             except (requests.RequestException, OSError) as exc:
-                if attempt == _ATTEMPTS:
+                if attempt == _ATTEMPTS or _refused(exc):
                     raise
                 pause = max(2.0 ** attempt, _retry_after(exc))
                 log.warning("Hyperliquid {t}: attempt {a} failed ({e}), next in {p:.0f} s",
                             t=payload["type"], a=attempt, e=type(exc).__name__, p=pause)
-            self._check_time()
-            time.sleep(pause)
+            for step in range(math.ceil(pause / _SLEEP_STEP_S)):
+                self._check_time()
+                time.sleep(min(_SLEEP_STEP_S, pause - step * _SLEEP_STEP_S))
             self._check_time()
         raise AssertionError("unreachable")
 
