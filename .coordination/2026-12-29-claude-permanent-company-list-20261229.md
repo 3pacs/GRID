@@ -1,0 +1,8 @@
+- 2026-12-29 claude, branch `claude/permanent-company-list-20261229`, base origin/main dc62c6b4. S&P 500 members by date on permanent ids, with price file, sector and earnings nights (#1210). Files only: no database, no migration, no service, no scheduler entry, nothing runs on merge.
+  - `analysis/company_list.py`: ties each member symbol and day to one Tiingo id by two routes (SEC ticker rows; the index's change log), and refuses with a reason otherwise. No hand-kept rename table.
+  - `ingestion/sp500_sector_history.py`: one Wikipedia member page a month, from 2010, as dated GICS labels. `ingestion/member_earnings_backfill.py`: the existing 8-K acceptance job, cut to members, for 2010 and 2011. `ingestion/edgar_acceptance_backfill.py` and `analysis/d1_universe.py` are named by hash in the D1 records and are not edited.
+  - Built outside the repository from the real files. 433 of 500 members have a price file on 2010-01-01, 499 on 2025-01-01. 20,913 8-Ks of 2010 and 2011 fetched, 0 missing. Of 437 matched filers on 2010-06-01, 436 have an earnings filing in 2010.
+  - Of the seven tickers in #1210, five resolve to the member; GENZ and LSI name the filer and have no file at Tiingo.
+  - Not an admitted D1 input: it is built with later renames. Contract: `docs/reference/COMPANY_LIST.md`.
+  - Verified: the three new test files; `verify` guards. Results are in the pull request.
+  - Left: review, CI, Anik's word for the merge. The build with all sector months. Earnings filings of 2026.
