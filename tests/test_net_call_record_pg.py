@@ -57,22 +57,24 @@ def conn():
     engine.dispose()
 
 
-def test_a_whole_run_on_postgresql(conn, tmp_path):
+def test_a_whole_run_on_postgresql(conn, tmp_path, request):
     reg = json.loads((n.REPO / n.REGISTRATION).read_text())
     repo = tmp_path / "repo"
-    for path in reg["pinned"]:
+    for path in {*reg["pinned"], *(k.split("::")[0] for k in reg["pinned_code"])}:
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         (repo / path).write_bytes((n.REPO / path).read_bytes())
     reg.update(log_dir=str(tmp_path / "log"), judged_sessions=2)
     (repo / n.REGISTRATION).write_text(json.dumps(reg))
     now = [at(DAYS[0], 8)]
+    old = os.umask(0o077)
+    request.addfinalizer(lambda: os.umask(old))
 
     def run(day: date, hour: int, minute: int = 0) -> list[str]:
         now[0] = at(day, hour, minute)
         return n.run(tmp_path / "log", lambda d: n.read_forecasts(conn, d, reg), lambda t, a, b, k: n.read_closes(conn, t, a, b, k, reg),
                      "a" * 40, lambda: now[0], repo)["did"]
 
-    n.start(tmp_path / "log", "a" * 40, lambda: now[0], repo)
+    n.start(tmp_path / "log", "a" * 40, lambda: now[0], "elsewhere", repo)
     assert run(DAYS[0], 15, 31) == ["call 2026-12-28"]
     assert run(DAYS[1], 15, 31) == ["call 2026-12-29"]
     assert run(DAYS[1], 20) == ["nothing due"]                   # only Yahoo's 09:32 price is in: not a close

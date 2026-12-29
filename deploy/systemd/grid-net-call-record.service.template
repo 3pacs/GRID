@@ -9,10 +9,12 @@
 #   2. sudo cp deploy/systemd/grid-net-call-record.service.template /etc/systemd/system/grid-net-call-record.service
 #      sudo cp deploy/systemd/grid-net-call-record.timer.template   /etc/systemd/system/grid-net-call-record.timer
 #      sudo systemctl daemon-reload
-#   3. Open the record, once. The next session whose cutoff is still ahead is its first:
-#        /data/grid_v4/grid_venv-314/bin/python -B -m scripts.net_call_record open --log-dir /data/grid/paper_log/net_call_record_v1
+#   3. Settle where copies of the anchor file go: another machine, at least every 7 days, the owner's choice. The file holds only
+#      counts and hashes, no call. Then open the record, once. The next session whose cutoff is still ahead is its first:
+#        /data/grid_v4/grid_venv-314/bin/python -B -m scripts.net_call_record open \
+#          --log-dir /data/grid/paper_log/net_call_record_v1 --anchor-copies "HOST:PATH, every 7 days"
 #   4. sudo systemctl enable --now grid-net-call-record.timer
-#   5. Keep a copy of net_call_record_v1.anchors.jsonl on another machine, and look at `status` now and then: it exits 1
+#   5. Copy net_call_record_v1.anchors.jsonl there on that schedule, check one with `status --anchor COPY`, and look at `status` now and then: it exits 1
 #      and names the sessions when the job has stopped.
 # Stop: sudo systemctl disable --now grid-net-call-record.timer. Never delete the file: it is the permanent record.
 [Unit]

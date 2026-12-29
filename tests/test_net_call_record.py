@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 from collections import namedtuple
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -41,7 +43,8 @@ def world(tmp_path, monkeypatch):
     reg = json.loads((n.REPO / n.REGISTRATION).read_text())
     reg.update(log_dir=str(tmp_path / "log"), judged_sessions=3)
     repo = tmp_path / "repo"
-    for path in reg["pinned"]:
+    old = os.umask(0o077)                                        # as the command line sets it
+    for path in {*reg["pinned"], *(k.split("::")[0] for k in reg["pinned_code"])}:
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         (repo / path).write_bytes((n.REPO / path).read_bytes())
     (repo / n.REGISTRATION).write_text(json.dumps(reg))
@@ -62,7 +65,7 @@ def world(tmp_path, monkeypatch):
             return {d: {"price": 100.0 + d.day, "source": "TIINGO", "received_at": at(d, 20, 12).isoformat()} for d in (first, last) if (ticker, d) not in self.gone}
 
         def open(self):
-            return n.start(self.log_dir, SHA, self.clock, repo)
+            return n.start(self.log_dir, SHA, self.clock, "elsewhere, weekly", repo)
 
         def run(self, *when):
             if when:
@@ -77,7 +80,8 @@ def world(tmp_path, monkeypatch):
 
     w = World()
     w.repo = repo
-    return w
+    yield w
+    os.umask(old)
 
 
 REG = json.loads((n.REPO / n.REGISTRATION).read_text())
@@ -87,16 +91,33 @@ REG = json.loads((n.REPO / n.REGISTRATION).read_text())
 
 
 def test_the_registered_files_are_the_ones_here():
-    """A failure here means a pinned file changed. The open record stops on it: make a version 2, don't re-pin."""
+    """A failure here names pinned code that changed. Before the record is opened: ``python -m scripts.net_call_record pin``, then
+    review the rules page. Once it is open the change stops it: undo the change, or make a version 2."""
     n.load_registration()
 
 
 def test_a_changed_rule_stops_the_record(world):
     world.open()
     with open(world.repo / "oracle/net_calls.py", "a") as fh:
-        fh.write("# changed\n")
-    with pytest.raises(n.Refused, match="not the registered file"):
+        fh.write("# a note nobody depends on\n")
+    world.run(MON, 9)
+    path = world.repo / "oracle/net_calls.py"
+    path.write_text(path.read_text().replace("<= 2 * (n_up", "<= 1 * (n_up"))
+    with pytest.raises(n.Refused, match="not the registered code: oracle/net_calls.py::NetCall$"):
         world.run(MON, 15, 31)
+
+
+@pytest.mark.parametrize("path, old, new", [
+    ("evaluation/realized_outcomes.py", "tolerance=5e-4", "tolerance=5e-3"),
+    ("store/observations.py", "COMPLETED_CLOSE_REL_TOLERANCE = ", "COMPLETED_CLOSE_REL_TOLERANCE = 2 * "),
+    ("scripts/move_size_study.py", "(1 - j / (lags + 1))", "1"),
+    ("oracle/entry_price_policy.py", "ABSTENTION_NO_QUALIFIED_QUOTE = ", "ABSTENTION_NO_QUALIFIED_QUOTE = 'x' + ")])
+def test_a_changed_helper_in_another_file_stops_it(world, path, old, new):
+    file = world.repo / path
+    assert old in file.read_text()
+    file.write_text(file.read_text().replace(old, new))
+    with pytest.raises(n.Refused, match=f"not the registered code: .*{path}::"):
+        world.open()
 
 
 def test_repinning_after_the_opening_does_not_help(world):
@@ -111,6 +132,7 @@ def test_the_rules_page_states_the_registered_numbers():
     page = (n.REPO / "docs/paper_log/net-call-record-v1-preregistration.md").read_text()
     assert f"**{REG['judged_sessions']} judged sessions**" in page and f"fewer than {REG['bar']['sessions_off_usual_side']} sessions" in page
     assert "up to 30 minutes before the close" in page and "between 30 and 10 minutes" in page and "0.02 %" in page
+    assert "every 7 days" in page and REG["anchor_copy_days"] == 7
     assert (REG["cutoff_minutes_before_close"], REG["logged_by_minutes_before_close"], REG["cost"]) == (30, 10, 0.0002)
 
 
@@ -138,6 +160,27 @@ def test_the_entry_names_and_hashes_every_row():
     assert n.one_call([rows[0]._replace(confidence=0.61), *rows[1:]], REG)["rows_sha256"] != got["rows_sha256"]
 
 
+@pytest.mark.parametrize("field, value", [
+    ("id", "other"), ("ticker", "QQQ"), ("model_name", "other"), ("direction", "PUT"), ("abstention_kind", "no_direction"), ("expiry", FRI),
+    ("created_at", at(MON, 9, 36)), ("entry_price", 691.0), ("target_price", 705.0), ("confidence", 0.61)])
+def test_the_hash_covers_every_field_the_call_rests_on(field, value):
+    assert n.canonical(n._seen(row("m", "CALL"))) != n.canonical(n._seen(row("m", "CALL")._replace(**{field: value})))
+
+
+def test_only_the_abstention_reason_differs_and_both_call_and_hash_change():
+    a, b = ([row("m", "CALL"), row("m", "NONE", hour=11, kind=k)] for k in ("no_qualified_quote", "no_direction"))
+    a, b = n.one_call(a, REG), n.one_call(b, REG)
+    assert (a["call"], b["call"]) == ("UP", "NONE") and a["row_ids"] == b["row_ids"] and a["rows_sha256"] != b["rows_sha256"]
+
+
+@pytest.mark.parametrize("bad", [{"confidence": float("nan")}, {"confidence": 1.2}, {"entry_price": 0.0}, {"target_price": float("inf")}])
+def test_a_model_with_an_impossible_number_has_no_vote_and_is_named(bad):
+    rows = [*votes(3, 0), row("odd", "PUT")._replace(**bad), row("odd", "PUT", hour=11)]
+    got = n.one_call(rows, REG)
+    assert (got["votes_up"], got["votes_down"], got["models_left_out"], got["stored_rows"]) == (3, 0, ["odd"], 5)
+    n.canonical(got)
+
+
 def test_the_query_takes_only_the_days_registered_forecasts(engine):  # noqa: F811
     day = TUE
     tomorrow = day + timedelta(days=1)
@@ -161,7 +204,7 @@ def test_a_call_is_logged_inside_its_window_with_its_time(world):
     assert world.run(MON, 15, 29) == ["nothing due"]
     assert world.run(MON, 15, 31) == ["call 2027-01-04"]
     rec = world.records()[-1]
-    assert rec["logged_at"] == at(MON, 15, 31).isoformat() and rec["calls"]["SPY"]["call"] == "UP" and rec["calls"]["QQQ"]["call"] == "DOWN"
+    assert rec["cutoff"] < rec["read_at"] <= rec["logged_at"] == at(MON, 15, 31).isoformat() and rec["calls"]["SPY"]["call"] == "UP" and rec["calls"]["QQQ"]["call"] == "DOWN"
     assert world.run(MON, 15, 36) == ["nothing due"]
 
 
@@ -200,7 +243,7 @@ def test_a_call_waits_for_no_result(world):
 
 
 def test_friday_is_logged_and_not_judged(world):
-    assert not n.judged(FRI) and not n.judged(date(2027, 11, 24)) and n.judged(MON)
+    assert not n.judged(FRI, REG) and not n.judged(date(2027, 11, 24), REG) and n.judged(MON, REG)
     world.now = at(FRI, 8)
     world.open()
     world.run(FRI, 15, 31)
@@ -210,6 +253,29 @@ def test_friday_is_logged_and_not_judged(world):
 
 def test_a_half_day_has_an_earlier_window():
     assert n.window(date(2026, 12, 24), REG) == (at(date(2026, 12, 24), 12, 30), at(date(2026, 12, 24), 12, 50))
+
+
+def test_the_registered_calendar_is_grids_today():
+    """If this fails the exchange changed a day. An open record skips it; the registered list stays as it is (rules page, Calendar)."""
+    day, last = date.fromisoformat(REG["calendar"]["first"]), date.fromisoformat(REG["calendar"]["last"])
+    while day <= last:
+        assert n.is_session(day, REG) == n.is_market_open(day), day
+        assert not n.is_session(day, REG) or n.as_registered(day, REG), day
+        day += timedelta(days=1)
+    with pytest.raises(n.Refused, match="outside the registered calendar"):
+        n.is_session(day, REG)
+
+
+@pytest.mark.parametrize("change", ["closed", "closes early"])
+def test_a_session_the_exchange_changed_gets_no_call(world, monkeypatch, change):
+    world.open()
+    if change == "closed":
+        monkeypatch.setattr(n, "is_market_open", lambda d: d != MON)
+    else:
+        monkeypatch.setattr(n, "market_close_time", lambda d: time(13))
+    assert world.run(MON, 15, 31) == ["missed 2027-01-04"]
+    assert "calendar" in world.records()[-1]["why"]
+    assert world.status()["judged_sessions_needed"] == 3
 
 
 def test_a_price_that_never_comes_is_given_up_on_and_said(world):
@@ -244,7 +310,34 @@ def test_one_opening_in_one_place(world):
     with pytest.raises(n.Refused, match="already"):
         world.open()
     with pytest.raises(n.Refused, match="there is one record"):
-        n.start(world.log_dir.parent / "second", SHA, world.clock, world.repo)
+        n.start(world.log_dir.parent / "second", SHA, world.clock, "elsewhere", world.repo)
+
+
+def test_a_copy_in_another_folder_is_refused(world):
+    world.open()
+    copy = world.log_dir.parent / "copy"
+    shutil.copytree(world.log_dir, copy)
+    world.log_dir = copy
+    for step in (world.run, world.status):
+        with pytest.raises(n.Refused, match="there is one record"):
+            step()
+
+
+@pytest.mark.parametrize("name", [".", "net_call_record_v1.jsonl", "net_call_record_v1.anchors.jsonl"])
+def test_a_record_others_can_read_is_refused(world, name):
+    world.open()
+    (world.log_dir / name).chmod(0o755)
+    for step in (world.run, world.status):
+        with pytest.raises(n.Refused, match="closed to everyone else"):
+            step()
+
+
+def test_no_opening_without_a_place_for_the_copies(world):
+    with pytest.raises(n.Refused, match="another machine"):
+        n.start(world.log_dir, SHA, world.clock, " ", world.repo)
+    assert not world.log_dir.exists()
+    world.open()
+    assert world.records()[0]["anchor_copies"] == "elsewhere, weekly"
 
 
 def test_a_torn_line_is_set_aside(world):
@@ -280,7 +373,7 @@ def test_status_shows_counts_no_score_and_a_stopped_job(world):
 
 def judged_record(position: np.ndarray, move: np.ndarray, drop: int = 0) -> dict:
     reg = {**REG, "judged_sessions": len(position)}
-    days = n.judged_sessions(at(MON, 8), reg)
+    days = n.judged_sessions(at(date(2026, 12, 28), 8), reg)
     records: list[dict] = []
     for i, d in enumerate(days):
         if i < drop:
@@ -316,6 +409,25 @@ def test_skill_that_costs_more_than_it_earns_is_no_winner():
     assert got["p_holm"] < 0.01 and got["reading"] == "NOT SHOWN TO WIN"
 
 
+def test_a_market_that_never_moved_can_not_be_told():
+    coin = np.random.default_rng(5).choice([-1, 1], (250, 2))
+    got = judged_record(coin, np.zeros((250, 2)))
+    assert got["all_calls"]["varied_enough"] and got["all_calls"]["p"] == 1.0 and got["all_calls"]["t"] is None
+    assert got["all_calls"]["reading"] == "CANNOT TELL: its results do not vary, so there is nothing to test"
+    json.dumps(got, allow_nan=False)
+
+
+@pytest.mark.parametrize("x", [np.zeros(250), np.full(250, 0.01), 0.01 + np.random.default_rng(1).normal(0, 1e-15, 250), np.array([0.01, np.nan] * 125),
+                               np.array([0.01, np.inf] * 125), np.ones(3)])
+def test_nothing_to_test_gives_no_t(x):
+    assert n.timing_t(x, 5) is None
+
+
+def test_the_t_is_the_registered_one_otherwise():
+    x = np.random.default_rng(1).normal(0.001, 0.01, 250)
+    assert n.timing_t(x, 5) == n.newey_west_t(x, 5)
+
+
 def test_too_few_sessions_give_no_score():
     assert set(judged_record(np.ones((250, 2)), moves(), drop=26)) == {"result", "support"}
     assert judged_record(np.ones((250, 2)), moves(), drop=25)["result"] == "JUDGED"
@@ -336,6 +448,6 @@ def test_it_can_place_no_order_and_nothing_serves_it():
 def test_the_timer_fires_inside_both_windows():
     unit = (n.REPO / "deploy/systemd/grid-net-call-record.timer.template").read_text()
     for day, hour in ((MON, 15), (date(2026, 12, 24), 12)):
-        minutes = re.search(rf"^OnCalendar=Mon..Fri \*-\*-\* {hour}:([\d,]+):00 America/New_York$", unit, re.M).group(1)
+        minutes = re.search(rf"^OnCalendar=Mon..Fri \*-\*-\* {hour}:([\d,]+):00 America/New_York$", unit, re.MULTILINE).group(1)
         first, last = n.window(day, REG)
         assert all(first < at(day, hour, int(m)) < last for m in minutes.split(","))

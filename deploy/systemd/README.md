@@ -492,8 +492,9 @@ half days) and at 21:30 New York for results, Monday to Friday. Install,
 opening and stop steps are in the service template's header, and all of them
 wait for the owner's yes. `status` exits 1 when the job has stopped.
 
-A pinned file (`docs/paper_log/net-call-record-v1.json`) must not change while
-the record is open: the job refuses to run until it is put back. Changed rules
+The code the record rests on (`pinned` and `pinned_code` in
+`docs/paper_log/net-call-record-v1.json`) must not change while the record is
+open: the job refuses to run until it is put back. Changed rules
 are a version 2 with its own file. Never delete the record.
 
 ## `grid-e2-scoreboard.{service,timer}`

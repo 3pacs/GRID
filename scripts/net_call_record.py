@@ -1,9 +1,10 @@
 """The net-call paper record: GRID's one net call per ticker, logged before the close it is judged from.
 
     python -m scripts.net_call_record check                                    # read only: what it would have logged lately; no result
-    python -m scripts.net_call_record open   --log-dir DIR                     # once: starts the record
+    python -m scripts.net_call_record open   --log-dir DIR --anchor-copies WHERE   # once: starts the record
     python -m scripts.net_call_record run    --log-dir DIR                     # safe to repeat: logs what is due, and nothing else
     python -m scripts.net_call_record status --log-dir DIR [--anchor COPY]     # counts, never a score; exit 1 when behind
+    python -m scripts.net_call_record pin                                      # before the opening only: re-hash after a change
 
 Rules and pass marks: docs/paper_log/net-call-record-v1-preregistration.md. Numbers and hashes: docs/paper_log/net-call-record-v1.json.
 
@@ -23,7 +24,7 @@ import math
 import os
 import sys
 from collections.abc import Callable, Iterator
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from itertools import islice
 from pathlib import Path
 from statistics import median
@@ -33,10 +34,11 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 from analysis.research_forward_log import ForwardLog, canonical, lf_sha256, resolve_code_sha
-from evaluation.realized_outcomes import PostgresSettledMarket, session_close_utc, session_settled_utc, settled_path
-from ingestion.market_calendar import is_market_open
+from evaluation.realized_outcomes import PostgresSettledMarket, settled_path
+from ingestion.market_calendar import is_market_open, market_close_time
 from oracle.entry_price_policy import ABSTENTION_KIND_KEY, ABSTENTION_NO_QUALIFIED_QUOTE
-from oracle.net_calls import net_calls
+from oracle.net_calls import _clock, _day, net_calls
+from scripts.code_pins import closure
 from scripts.move_size_forward import _opened, drop_torn_tails
 from scripts.move_size_study import holm, newey_west_t
 from store.options_provenance import oracle_predictions_from
@@ -45,6 +47,8 @@ REPO = Path(__file__).resolve().parents[1]
 REGISTRATION = Path("docs/paper_log/net-call-record-v1.json")
 NEW_YORK = ZoneInfo("America/New_York")
 DAY = timedelta(days=1)
+FLAT = 1e-9                                                      # a daily return this small is rounding, not a result
+SETTLED = time(17)                                               # New York: a stored close received earlier is not a close (the grading rule's own)
 
 
 class Refused(RuntimeError):
@@ -52,41 +56,78 @@ class Refused(RuntimeError):
 
 
 def load_registration(repo: Path = REPO) -> tuple[dict, str]:
-    """``(registration, its sha256)``, refused when a file it pins is not the pinned one."""
+    """``(registration, its sha256)``, refused when a file, or a piece of code the result rests on, is not the pinned one."""
     raw = (repo / REGISTRATION).read_bytes()
     reg = json.loads(raw)
     for path, want in reg["pinned"].items():
         if lf_sha256((repo / path).read_bytes()) != want:
             raise Refused(f"{path} is not the registered file")
+    have, want = code_pins(repo, reg), reg["pinned_code"]
+    if have != want:
+        changed = sorted(k for k in have.keys() | want.keys() if have.get(k) != want.get(k))
+        raise Refused(f"not the registered code: {', '.join(changed)}")
     return reg, lf_sha256(raw)
 
 
-# --- the calendar -----------------------------------------------------------------------------------------------------------------
+def code_pins(repo: Path, reg: dict) -> dict[str, str]:
+    return closure(repo, "scripts/net_call_record.py", reg["not_pinned"])
+
+
+def pin(repo: Path = REPO) -> dict:
+    """Write the hashes as they are now into the registration. An opened record holds the old registration's hash and refuses the new one."""
+    reg = json.loads((repo / REGISTRATION).read_bytes())
+    reg["pinned"] = {p: lf_sha256((repo / p).read_bytes()) for p in reg["pinned"]}
+    reg["pinned_code"] = code_pins(repo, reg)
+    (repo / REGISTRATION).write_text(json.dumps(reg, indent=2) + "\n", encoding="utf-8")
+    return {"files": len(reg["pinned"]), "pieces_of_code": len(reg["pinned_code"])}
+
+
+# --- the registered calendar ------------------------------------------------------------------------------------------------------
+
+
+def is_session(day: date, reg: dict) -> bool:
+    cal = reg["calendar"]
+    if not date.fromisoformat(cal["first"]) <= day <= date.fromisoformat(cal["last"]):
+        raise Refused(f"{day} is outside the registered calendar")
+    return day.weekday() < 5 and day.isoformat() not in cal["closed"]
+
+
+def closes_at(day: date, reg: dict) -> time:
+    return time(13) if day.isoformat() in reg["calendar"]["half_days"] else time(16)
+
+
+def _at(day: date, clock: time) -> datetime:
+    return datetime.combine(day, clock, NEW_YORK).astimezone(timezone.utc)
+
+
+def as_registered(day: date, reg: dict) -> bool:
+    """Whether GRID's live calendar still has this session with its registered close. If not, no call is logged on it."""
+    return is_market_open(day) and market_close_time(day).replace(tzinfo=None) == closes_at(day, reg)
 
 
 def window(day: date, reg: dict) -> tuple[datetime, datetime]:
     """``(cutoff, last moment to log)`` of a session. Forecasts made after the cutoff do not count."""
-    close = session_close_utc("SPY", day)
+    close = _at(day, closes_at(day, reg))
     return tuple(close - timedelta(minutes=reg[k]) for k in ("cutoff_minutes_before_close", "logged_by_minutes_before_close"))
 
 
-def judged(day: date) -> bool:
+def judged(day: date, reg: dict) -> bool:
     """The Oracle's call is for the next calendar day. It has something left to be judged on only when that day is a session."""
-    return is_market_open(day + DAY)
+    return is_session(day + DAY, reg)
 
 
 def sessions_from(opened: datetime, reg: dict) -> Iterator[date]:
     """Every session whose cutoff comes after ``opened``."""
     day = opened.astimezone(NEW_YORK).date()
     while True:
-        if is_market_open(day) and window(day, reg)[0] > opened:
+        if is_session(day, reg) and window(day, reg)[0] > opened:
             yield day
         day += DAY
 
 
 def judged_sessions(opened: datetime, reg: dict) -> list[date]:
     """The sessions the verdict is about: the first ``judged_sessions`` after the opening, by the calendar alone."""
-    return list(islice((d for d in sessions_from(opened, reg) if judged(d)), reg["judged_sessions"]))
+    return list(islice((d for d in sessions_from(opened, reg) if judged(d, reg)), reg["judged_sessions"]))
 
 
 # --- reading GRID -----------------------------------------------------------------------------------------------------------------
@@ -104,10 +145,9 @@ def read_forecasts(conn: Any, day: date, reg: dict) -> list[Any]:
     """The day's one-day Oracle forecasts and abstentions for the registered tickers, made by the cutoff."""
     from sqlalchemy import bindparam, text
 
-    since = datetime(day.year, day.month, day.day, tzinfo=NEW_YORK).astimezone(timezone.utc)
     return conn.execute(text(_ROWS_SQL).bindparams(bindparam("tickers", expanding=True)), {
         "kind": ABSTENTION_KIND_KEY, "policy": reg["recording_policy"], "horizon": reg["horizon_days"], "expiry": day + DAY,
-        "tickers": reg["tickers"], "since": since, "cutoff": window(day, reg)[0]}).fetchall()
+        "tickers": reg["tickers"], "since": _at(day, time(0)), "cutoff": window(day, reg)[0]}).fetchall()
 
 
 def read_closes(conn: Any, ticker: str, first: date, last: date, known_at: datetime, reg: dict) -> dict[date, dict]:
@@ -120,12 +160,30 @@ def read_closes(conn: Any, ticker: str, first: date, last: date, known_at: datet
 # --- one call ---------------------------------------------------------------------------------------------------------------------
 
 
+def _seen(r: Any) -> dict:
+    """Every field of a stored row that the call rests on, in one fixed spelling."""
+    return {"id": str(r.id), "ticker": str(r.ticker), "model": str(r.model_name), "direction": str(r.direction),
+            "abstention_kind": None if r.abstention_kind is None else str(r.abstention_kind),
+            "created_at": _clock(r.created_at).isoformat(), "expiry": _day(r.expiry).isoformat(),
+            **{k: None if v is None else repr(float(v)) for k, v in
+               (("entry_price", r.entry_price), ("target_price", r.target_price), ("confidence", r.confidence))}}
+
+
+def _usable(r: Any) -> bool:
+    """Prices above zero and a confidence from 0 to 1, where they are given at all. Not a number is not usable."""
+    return (all(v is None or (math.isfinite(v) and v > 0) for v in (r.entry_price, r.target_price))
+            and (r.confidence is None or 0 <= r.confidence <= 1))
+
+
 def one_call(rows: list[Any], reg: dict) -> dict:
     """One ticker's net call from its rows of the day, with everything needed to check it.
 
     ``conviction`` is how far the votes lean to the called side: (for - against) / all, between one third and 1. It is not a chance of
-    being right. An abstention for want of a usable quote is left out: it says a price was missing, not that a model changed its mind."""
-    voting = [r for r in rows if r.abstention_kind != ABSTENTION_NO_QUALIFIED_QUOTE]
+    being right. An abstention for want of a usable quote is left out: it says a price was missing, not that a model changed its mind.
+    A model with an impossible number in any row of the day has no vote."""
+    broken = {str(r.model_name) for r in rows if not _usable(r)}
+    whole = [r for r in rows if str(r.model_name) not in broken]
+    voting = [r for r in whole if r.abstention_kind != ABSTENTION_NO_QUALIFIED_QUOTE]
     groups = net_calls(voting)
     if len(groups) > 1:
         raise Refused("more than one expiry or forecast day in one ticker's rows")
@@ -134,13 +192,11 @@ def one_call(rows: list[Any], reg: dict) -> dict:
     stated = sorted(float(r.confidence) for r in {"UP": up, "DOWN": down}.get(net, ()) if r.confidence is not None)
     conviction = round(abs(len(up) - len(down)) / votes, 6) if net else None
     strong = reg["strong"]
-    seen = [[str(r.id), str(r.created_at), str(r.direction), str(r.model_name), *(None if v is None else float(v) for v in
-             (r.entry_price, r.target_price, r.confidence))] for r in rows]
     return {"call": net or "NONE", "conviction": conviction, "votes_up": len(up), "votes_down": len(down),
             "strong": net is not None and votes >= strong["votes"] and conviction >= strong["conviction"],
             "stated_confidence": [stated[0], median(stated), stated[-1]] if stated else None,
-            "stored_rows": len(rows), "without_quote": len(rows) - len(voting), "row_ids": [str(r.id) for r in rows],
-            "rows_sha256": hashlib.sha256(json.dumps(seen, separators=(",", ":")).encode()).hexdigest()}
+            "stored_rows": len(rows), "without_quote": len(whole) - len(voting), "models_left_out": sorted(broken), "row_ids": [str(r.id) for r in rows],
+            "rows_sha256": hashlib.sha256(canonical([_seen(r) for r in rows])).hexdigest()}
 
 
 def day_calls(rows: list[Any], reg: dict) -> dict:
@@ -150,26 +206,38 @@ def day_calls(rows: list[Any], reg: dict) -> dict:
 # --- the log ----------------------------------------------------------------------------------------------------------------------
 
 
-def open_log(log_dir: Path, reg_sha: str) -> ForwardLog:
-    return ForwardLog(log_dir, log_filename="net_call_record_v1.jsonl", anchor_filename="net_call_record_v1.anchors.jsonl",
-                      lock_filename=".net_call_record_v1.lock", prereg_sha256=reg_sha)
+def open_log(log_dir: Path, reg: dict, reg_sha: str) -> ForwardLog:
+    """The one record, in its registered place. A copy elsewhere is refused, and so is one that others can read or that is not ours."""
+    if log_dir.resolve() != Path(reg["log_dir"]).resolve():
+        raise Refused(f"there is one record, in {reg['log_dir']}")
+    log = ForwardLog(log_dir, log_filename="net_call_record_v1.jsonl", anchor_filename="net_call_record_v1.anchors.jsonl",
+                     lock_filename=".net_call_record_v1.lock", prereg_sha256=reg_sha)
+    for path in (log_dir, log.path, log.anchor_path):
+        if path.exists() and (path.stat().st_uid != os.geteuid() or path.stat().st_mode & 0o077):
+            raise Refused(f"{path} must belong to the user running this and be closed to everyone else")
+    return log
 
 
-def _checked(log: ForwardLog, anchor: Path | None = None) -> list[dict]:
+def _checked(log: ForwardLog, reg: dict, anchor: Path | None = None) -> list[dict]:
     check = log.verify_chain(anchor)
     if not check["ok"]:
         raise Refused(f"the record does not add up: {check['detail']}")
     if not check["records"]:
         raise Refused("this record has not been opened here")
-    return log.read_all()
+    records = log.read_all()
+    if records[0].get("id") != reg["id"]:
+        raise Refused(f"this is not the record {reg['id']}")
+    return records
 
 
-def start(log_dir: Path, code_sha: str, clock: Callable[[], datetime], repo: Path = REPO) -> dict:
-    """Write the header. The first session is the next one whose cutoff is still ahead."""
+def start(log_dir: Path, code_sha: str, clock: Callable[[], datetime], anchor_copies: str, repo: Path = REPO) -> dict:
+    """Write the header. The first session is the next one whose cutoff is still ahead. ``anchor_copies`` says where the copies of the
+    anchor file go: without a place for them on another machine the record is not opened."""
     reg, reg_sha = load_registration(repo)
-    if log_dir.resolve() != Path(reg["log_dir"]).resolve():
-        raise Refused(f"there is one record, in {reg['log_dir']}")
-    log = open_log(log_dir, reg_sha)
+    if not anchor_copies.strip():
+        raise Refused("say where copies of the anchor file are kept, on another machine")
+    log = open_log(log_dir, reg, reg_sha)
+    log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     with log.locked():
         if _opened(log):                                         # what a crash left of an opening is moved aside
             raise Refused("this record has already been opened")
@@ -177,6 +245,7 @@ def start(log_dir: Path, code_sha: str, clock: Callable[[], datetime], repo: Pat
         days = judged_sessions(now, reg)
         return log.append_locked([{"kind": "header", "id": reg["id"], "prereg_sha256": reg_sha, "code_sha": code_sha,
                                    "first_judged": days[0].isoformat(), "last_judged": days[-1].isoformat(), "orders": False,
+                                   "anchor_copies": anchor_copies.strip(), "anchor_copy_days": reg["anchor_copy_days"],
                                    "promotion_allowed": False, "run_at": now.isoformat()}])[0]
 
 
@@ -188,7 +257,7 @@ def _outcomes(records: list[dict], closes: Callable, now: datetime, reg: dict) -
         if rec["kind"] != "call" or not rec["judged"] or rec["session"] in done:
             continue
         first = date.fromisoformat(rec["session"])
-        settled = session_settled_utc("SPY", first + DAY)
+        settled = _at(first + DAY, SETTLED)
         if now < settled:
             continue
         got = {t: closes(t, first, first + DAY, now) for t in reg["tickers"]}
@@ -203,10 +272,10 @@ def _outcomes(records: list[dict], closes: Callable, now: datetime, reg: dict) -
 def run(log_dir: Path, forecasts: Callable, closes: Callable, code_sha: str, clock: Callable[[], datetime], repo: Path = REPO) -> dict:
     """Append what is due: results, sessions that were missed, today's call inside its window, and at the end the verdict, once."""
     reg, reg_sha = load_registration(repo)
-    log = open_log(log_dir, reg_sha)
+    log = open_log(log_dir, reg, reg_sha)
     with log.locked():
         torn = drop_torn_tails(log)
-        records = _checked(log)
+        records = _checked(log, reg)
         if any(r["kind"] == "verdict" for r in records):
             return {"did": ["nothing: the verdict is in"]}
         opened, now = datetime.fromisoformat(records[0]["run_at"]), clock()
@@ -219,12 +288,16 @@ def run(log_dir: Path, forecasts: Callable, closes: Callable, code_sha: str, clo
                 break
             if day.isoformat() in dealt:
                 continue
-            base = {"session": day.isoformat(), "judged": judged(day)}
-            if now < last:
-                write.append({"kind": "call", **base, "cutoff": cutoff.isoformat(), "calls": day_calls(forecasts(day), reg)})
+            base = {"session": day.isoformat(), "judged": judged(day, reg)}
+            if not as_registered(day, reg):
+                write.append({"kind": "missed", **base, "why": "GRID's calendar no longer has this session as registered"})
+            elif now < last:
+                read_at = clock()                                # what GRID held from here on is what the call rests on, not what it held at the cutoff
+                write.append({"kind": "call", **base, "cutoff": cutoff.isoformat(), "read_at": read_at.isoformat(),
+                              "calls": day_calls(forecasts(day), reg)})
                 limit = last
             else:
-                write.append({"kind": "missed", **base})
+                write.append({"kind": "missed", **base, "why": "no call was logged in the window"})
         if limit is None:                                        # today's call goes first; its window is short and results can wait
             write += _outcomes(records, closes, now, reg)
         at = clock()                                            # after the work, just before the write
@@ -241,7 +314,7 @@ def run(log_dir: Path, forecasts: Callable, closes: Callable, code_sha: str, clo
 def status(log_dir: Path, now: datetime, anchor: Path | None = None, repo: Path = REPO) -> dict:
     """Counts, and the verdict once it is written; never a score before that. ``behind`` names sessions nobody dealt with in time."""
     reg, reg_sha = load_registration(repo)
-    records = _checked(open_log(log_dir, reg_sha), anchor)
+    records = _checked(open_log(log_dir, reg, reg_sha), reg, anchor)
     opened = datetime.fromisoformat(records[0]["run_at"])
     asked = judged_sessions(opened, reg)
     by = {k: [r for r in records if r["kind"] == k] for k in ("call", "missed", "outcome", "verdict")}
@@ -255,7 +328,7 @@ def status(log_dir: Path, now: datetime, anchor: Path | None = None, repo: Path 
     given_up = {r["session"] for r in by["outcome"]}
     late = timedelta(days=reg["give_up_days"] + 4)
     behind += [f"result of {r['session']}" for r in by["call"] if r["judged"] and r["session"] not in given_up
-               and now > session_settled_utc("SPY", date.fromisoformat(r["session"]) + DAY) + late]
+               and now > _at(date.fromisoformat(r["session"]) + DAY, SETTLED) + late]
     return {"id": reg["id"], "opened": records[0]["run_at"], "judged_sessions_needed": len(asked), "last_judged": asked[-1].isoformat(),
             "calls_logged": len(by["call"]), "judged_calls_logged": sum(r["judged"] for r in by["call"]), "results_in": len(by["outcome"]),
             "missed": [r["session"] for r in by["missed"]], "no_price": [r["session"] for r in by["outcome"] if not r["complete"]],
@@ -277,6 +350,20 @@ def _plain(x: Any) -> Any:
     return x
 
 
+def timing_t(x: np.ndarray, lags: int) -> float | None:
+    """Newey-West t, or None where there is nothing to test: a value that is not a number, or results that do not differ day to day."""
+    if len(x) <= lags or not np.isfinite(x).all() or np.ptp(x) < FLAT:
+        return None
+    try:
+        with np.errstate(all="ignore"):
+            t = newey_west_t(x, lags)
+    except (ValueError, ZeroDivisionError):                      # a variance at or below zero
+        return None
+    if not math.isfinite(t) or (t and abs(x.mean() / t) * math.sqrt(len(x)) < FLAT):
+        return None                                              # a variance that is only rounding
+    return t
+
+
 def judge(position: np.ndarray, move: np.ndarray, reg: dict) -> dict:
     """One rule over sessions x tickers: ``position`` is 1, -1 or 0 and ``move`` the close-to-close return.
 
@@ -286,9 +373,9 @@ def judge(position: np.ndarray, move: np.ndarray, reg: dict) -> dict:
     timing = ((position - position.mean(axis=0)) * move).mean(axis=1)
     earned = (position * move - reg["cost"] * np.abs(position)).mean(axis=1)
     varied = changes >= reg["bar"]["sessions_off_usual_side"]
-    t = newey_west_t(timing, reg["bar"]["newey_west_lags"]) if varied else None
+    t = timing_t(timing, reg["bar"]["newey_west_lags"]) if varied else None
     called = position != 0
-    return {"t": t, "p": math.erfc(t / math.sqrt(2)) / 2 if varied else 1.0, "varied_enough": varied, "sessions_off_usual_side": changes,
+    return {"t": t, "p": math.erfc(t / math.sqrt(2)) / 2 if t is not None else 1.0, "varied_enough": varied, "testable": t is not None, "sessions_off_usual_side": changes,
             "timing_mean": timing.mean(), "net_mean": earned.mean(), "calls": int(called.sum()), "calls_up": int((position > 0).sum()),
             "right": float((position * move > 0)[called].mean()) if called.any() else None}
 
@@ -312,6 +399,7 @@ def verdict(records: list[dict], asked: list[date], reg: dict) -> dict:
     for rule, p in zip(rules.values(), holm([r["p"] for r in rules.values()])):
         rule["p_holm"] = p
         rule["reading"] = ("CANNOT TELL: it hardly ever changed side" if not rule["varied_enough"]
+                           else "CANNOT TELL: its results do not vary, so there is nothing to test" if not rule["testable"]
                            else "WINNER" if p < reg["bar"]["alpha"] and rule["net_mean"] > 0 else "NOT SHOWN TO WIN")
     return _plain({"result": "JUDGED", "support": support, **rules, "always_up": {"net_mean": (move - reg["cost"]).mean(), "right": (move > 0).mean()}})
 
@@ -323,9 +411,9 @@ def check(forecasts: Callable, closes: Callable, now: datetime, reg: dict, back:
     """What the record would have logged on the last sessions, and whether their closes are stored. It reads no result."""
     day, out = now.astimezone(NEW_YORK).date(), []
     while len(out) < back:
-        if is_market_open(day) and window(day, reg)[0] <= now:
+        if is_session(day, reg) and window(day, reg)[0] <= now:
             calls = day_calls(forecasts(day), reg)
-            out.append({"session": day.isoformat(), "judged": judged(day), "record_bytes": len(canonical(calls)),
+            out.append({"session": day.isoformat(), "judged": judged(day, reg), "record_bytes": len(canonical(calls)),
                         "close_stored": all(day in closes(t, day, day, now) for t in reg["tickers"]),
                         "calls": {t: {k: v for k, v in c.items() if k not in ("row_ids", "rows_sha256")} for t, c in calls.items()}})
         day -= DAY
@@ -334,11 +422,12 @@ def check(forecasts: Callable, closes: Callable, now: datetime, reg: dict, back:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m scripts.net_call_record")
-    ap.add_argument("command", choices=["check", "open", "run", "status"])
+    ap.add_argument("command", choices=["check", "open", "run", "status", "pin"])
     ap.add_argument("--log-dir", type=Path)
     ap.add_argument("--anchor", type=Path, help="status: a copy of the anchor file kept on another machine")
+    ap.add_argument("--anchor-copies", default="", help="open: where copies of the anchor file are kept, on another machine")
     a = ap.parse_args(argv)
-    if a.command != "check" and a.log_dir is None:
+    if a.command not in ("check", "pin") and a.log_dir is None:
         ap.error(f"{a.command} needs --log-dir")
     os.umask(0o077)                                              # the owner's private view
 
@@ -348,8 +437,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.command == "status":
             out = status(a.log_dir, clock(), a.anchor)
+        elif a.command == "pin":
+            out = pin()
         elif a.command == "open":
-            out = start(a.log_dir, resolve_code_sha(REPO), clock)
+            out = start(a.log_dir, resolve_code_sha(REPO), clock, a.anchor_copies)
         else:
             from scripts.run_real_panel_scan import read_only_engine
 
