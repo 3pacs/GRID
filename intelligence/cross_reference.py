@@ -41,9 +41,9 @@ MINOR_DIVERGENCE_THRESHOLD: float = 1.0
 MAJOR_DIVERGENCE_THRESHOLD: float = 2.0
 CONTRADICTION_THRESHOLD: float = 3.0
 
-# Bilateral trade discrepancy thresholds
-TRADE_SUSPICIOUS_PCT: float = 0.10   # >10% bilateral gap = suspicious
-TRADE_RED_FLAG_PCT: float = 0.25     # >25% = red flag
+# Trade checks: yearly changes over this long a history, and no check on fewer than this many
+TRADE_LOOKBACK_DAYS: int = 15 * 365
+TRADE_MIN_YEARLY_CHANGES: int = 8
 
 # Rolling window for z-score computation (business days)
 ZSCORE_LOOKBACK_DAYS: int = 504  # ~2 years
@@ -502,27 +502,20 @@ def check_gdp_vs_physical(engine: Engine, country: str = "US") -> list[CrossRefC
     return checks
 
 
-# ── Trade Bilateral Mirror Stats ──────────────────────────────────────────
+# ── Trade Flow Anomalies ──────────────────────────────────────────────────
 
-# Bilateral trade pairs to check: (reporter_series, partner_series, label)
-_BILATERAL_TRADE_PAIRS: list[dict[str, str]] = [
-    {
-        "name": "US-China Trade Mirror",
-        "reporter_exports": "us_china_bilateral",
-        "partner_imports": "us_china_bilateral",   # mirror side from partner data
-        "implication": (
-            "When US says it exported $X to China but China says it imported $Y, "
-            "the difference reveals either capital flight disguised as trade, "
-            "transfer pricing manipulation, or outright misreporting. "
-            "Historically China under-reports imports from the US by 15-25%."
-        ),
-    },
-]
-
+# Each series here is one direction. ``us_china_bilateral`` is not read: its
+# rows are whichever direction came last, and the older ones don't say which.
+#
+# There is no mirror check (what the US says it sold against what China says it
+# bought). It used to run with ``us_china_bilateral`` on both sides, so it
+# compared a number with itself and always agreed. It needs China's own reported
+# imports, which no puller stores.
 _TRADE_FLOW_SERIES_IDS: tuple[str, ...] = (
-    "us_china_bilateral",
-    "us_exports_total",
     "korea_exports_total",
+    "us_china_exports",
+    "us_china_imports",
+    "us_exports_total",
 )
 
 
@@ -530,20 +523,24 @@ _TRADE_BILATERAL_CACHE: dict[str, Any] = {"data": None, "ts": 0.0}
 _TRADE_BILATERAL_TTL: float = 3600.0  # 1 hour
 
 
-def _configured_trade_series_ids() -> list[str]:
-    series_ids = set(_TRADE_FLOW_SERIES_IDS)
-    for pair in _BILATERAL_TRADE_PAIRS:
-        series_ids.add(pair["reporter_exports"])
-        series_ids.add(pair["partner_imports"])
-    return sorted(series_ids)
+def _yearly_changes(history: pd.Series) -> pd.Series:
+    """Change against the value dated one year earlier, whatever the series' own rhythm.
+
+    ``pct_change(periods=12)`` is a yearly change only for a monthly series: the
+    Comtrade series hold one value a year, so there it meant twelve years.
+    """
+    if history.empty:
+        return pd.Series(dtype=float)
+    values = pd.Series(history.to_numpy(dtype=float), index=pd.to_datetime(history.index)).sort_index()
+    before = values.reindex(values.index - pd.DateOffset(years=1), method="nearest", tolerance=pd.Timedelta(days=20))
+    before.index = values.index
+    return (values / before.where(before > 0) - 1).dropna()
 
 
 def check_trade_bilateral(engine: Engine) -> list[CrossRefCheck]:
-    """Compare country A's reported exports to country B's reported imports.
+    """Flag a trade series whose latest yearly change is far from its own history.
 
-    Uses UN Comtrade bilateral data. Flags discrepancies >10% as suspicious
-    and >25% as red flags. Also checks aggregate trade surplus vs partner
-    import data.
+    Uses UN Comtrade and Korean customs data, one direction per series.
 
     Function-level cache: the two series_id discovery queries use
     ``LIKE '%...%'`` patterns that can't use the btree index on
@@ -562,35 +559,19 @@ def check_trade_bilateral(engine: Engine) -> list[CrossRefCheck]:
         return _TRADE_BILATERAL_CACHE["data"]
 
     checks: list[CrossRefCheck] = []
-    all_trade_series = _configured_trade_series_ids()
-
-    # For each trade series, check for mirror discrepancies
-    for series_id in all_trade_series:
+    for series_id in _TRADE_FLOW_SERIES_IDS:
         try:
-            hist = _get_series_history(engine, series_id)
-            if hist.empty or len(hist) < 2:
-                continue
+            hist = _get_series_history(engine, series_id, TRADE_LOOKBACK_DAYS)
+            yoy = _yearly_changes(hist)
+            if len(yoy) < TRADE_MIN_YEARLY_CHANGES:
+                continue  # too little to say what is normal: no check, not a clean one
 
             val, obs_dt = _get_latest_value(engine, series_id)
             if val is None:
                 continue
 
-            # Compute YoY change as a sanity check
-            if len(hist) >= 12:
-                yoy = hist.pct_change(periods=12).dropna()
-                if not yoy.empty:
-                    current_yoy = yoy.iloc[-1]
-                    mean_yoy = yoy.mean()
-                    std_yoy = yoy.std()
-
-                    if std_yoy > 0:
-                        zscore = round((current_yoy - mean_yoy) / std_yoy, 2)
-                    else:
-                        zscore = 0.0
-                else:
-                    zscore = 0.0
-            else:
-                zscore = 0.0
+            current_yoy, spread = float(yoy.iloc[-1]), float(yoy.std())
+            zscore = round((current_yoy - float(yoy.mean())) / spread, 2) if spread > 0 else 0.0
 
             staleness = (date.today() - obs_dt).days if obs_dt else 90
             confidence = _compute_confidence(len(hist), len(hist), staleness)
@@ -601,7 +582,7 @@ def check_trade_bilateral(engine: Engine) -> list[CrossRefCheck]:
                 official_source=series_id,
                 official_value=val,
                 physical_source=f"{series_id}_yoy_norm",
-                physical_value=round(current_yoy, 4) if len(hist) >= 12 and not yoy.empty else 0.0,
+                physical_value=round(current_yoy, 4),
                 expected_relationship="positive_correlation",
                 zscore=zscore,
                 implication=(
@@ -615,58 +596,6 @@ def check_trade_bilateral(engine: Engine) -> list[CrossRefCheck]:
 
         except Exception as exc:
             log.warning("Trade cross-ref failed for {s}: {e}", s=series_id, e=str(exc))
-
-    # Check for configured bilateral mirror pairs
-    for pair in _BILATERAL_TRADE_PAIRS:
-        try:
-            reporter_hist = _get_series_history(engine, pair["reporter_exports"])
-            partner_hist = _get_series_history(engine, pair["partner_imports"])
-
-            if reporter_hist.empty and partner_hist.empty:
-                continue
-
-            rep_val, rep_date = _get_latest_value(engine, pair["reporter_exports"])
-            par_val, par_date = _get_latest_value(engine, pair["partner_imports"])
-
-            zscore = _compute_divergence_zscore(reporter_hist, partner_hist)
-
-            staleness = 0
-            if rep_date:
-                staleness = max(staleness, (date.today() - rep_date).days)
-            if par_date:
-                staleness = max(staleness, (date.today() - par_date).days)
-
-            confidence = _compute_confidence(
-                len(reporter_hist), len(partner_hist), staleness,
-            )
-
-            # Compute the bilateral discrepancy percentage
-            if rep_val and par_val and par_val != 0:
-                discrepancy_pct = abs(rep_val - par_val) / abs(par_val)
-                if discrepancy_pct > TRADE_RED_FLAG_PCT:
-                    zscore = max(zscore, CONTRADICTION_THRESHOLD)
-                elif discrepancy_pct > TRADE_SUSPICIOUS_PCT:
-                    zscore = max(zscore, MAJOR_DIVERGENCE_THRESHOLD)
-
-            check = _make_check(
-                name=pair["name"],
-                category="trade",
-                official_source=pair["reporter_exports"],
-                official_value=rep_val,
-                physical_source=pair["partner_imports"],
-                physical_value=par_val,
-                expected_relationship="positive_correlation",
-                zscore=zscore,
-                implication=pair["implication"],
-                confidence=confidence,
-            )
-            checks.append(check)
-
-        except Exception as exc:
-            log.warning(
-                "Bilateral trade check failed for {n}: {e}",
-                n=pair["name"], e=str(exc),
-            )
 
     log.info(
         "Trade bilateral: {n} checks, {r} red flags",

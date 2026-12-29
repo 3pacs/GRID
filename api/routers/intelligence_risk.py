@@ -1020,10 +1020,14 @@ def get_globe_data(
 # source_catalog names of the pullers that write bilateral trade series
 # (ingestion/trade/comtrade.py, ingestion/trade/cepii.py).
 GLOBE_TRADE_SOURCES = ("Comtrade", "CEPII_BACI")
-# Country pair -> the series that measures it (``ingestion/trade/comtrade.py``).
+# (seller, buyer) -> the series that measures it (``ingestion/trade/comtrade.py``).
 # By name, not by matching country codes inside ids: "in" matches "china", which
-# put the US-China value on the US-India arc.
-GLOBE_TRADE_SERIES = {("USA", "CHN"): "us_china_bilateral"}
+# put the US-China value on the US-India arc. One direction per series: the older
+# ``us_china_bilateral`` holds either, and doesn't always say which.
+GLOBE_TRADE_SERIES = {("USA", "CHN"): "us_china_exports", ("CHN", "USA"): "us_china_imports"}
+# The values are yearly, dated January 1 of their year, and a year is published
+# during the next one. So in December the newest can be nearly two years back.
+GLOBE_TRADE_MAX_AGE = timedelta(days=3 * 365)
 
 # Hotspots come from the cross-reference checks Hermes persists every 4 h.
 # Older than this, the globe recomputes the checks (without the narrative).
@@ -1037,7 +1041,6 @@ def _build_globe_data() -> dict[str, Any]:
     engine = get_db_engine()
     today = dt_date.today()
     one_month_ago = today - timedelta(days=30)
-    one_year_ago = today - timedelta(days=365)
 
     countries: list[dict[str, Any]] = []
     flows: list[dict[str, Any]] = []
@@ -1214,12 +1217,12 @@ def _build_globe_data() -> dict[str, Any]:
                 "AND pull_status = 'SUCCESS' "
                 "AND obs_date >= :d ORDER BY obs_date DESC, pull_timestamp DESC"
             ), {
-                "src": src_ids, "ids": list(GLOBE_TRADE_SERIES.values()), "d": one_year_ago,
+                "src": src_ids, "ids": list(GLOBE_TRADE_SERIES.values()), "d": today - GLOBE_TRADE_MAX_AGE,
             }).fetchall() if src_ids else []
 
         latest_trade: dict[str, tuple[float, Any]] = {}
         for sid, value, obs_date in trade_rows:
-            # The puller stored 0 for a record without a value until 2026-12-22: not a measured zero.
+            # Nothing sold in a year between these countries is a bad record, not a measured zero.
             if value is not None and float(value) > 0:
                 latest_trade.setdefault(sid, (float(value), obs_date))
 
@@ -1232,15 +1235,13 @@ def _build_globe_data() -> dict[str, Any]:
                 "to": to_id,
                 "type": "trade",
                 "volume": volume,
-                # The stored annual value is one side's total, imports or exports
-                # (``raw_payload`` says which, for rows stored since 2026-12-22),
-                # so it has no balance.
+                # What ``from`` sold to ``to`` that year. One arc holds no balance.
                 "direction": None,
                 "change_1y": None,
                 "as_of": obs_date.isoformat() if obs_date is not None else None,
             })
         if not flows:
-            flows_unavailable["trade"] = "no bilateral trade value stored in the last year"
+            flows_unavailable["trade"] = "no bilateral trade value stored in the last three years"
     except Exception as exc:
         log.warning("Globe trade flows failed: {e}", e=str(exc))
         flows_unavailable["trade"] = "the stored trade data could not be read"

@@ -12,6 +12,7 @@ from datetime import date
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+import pytest
 
 from intelligence.cross_reference import (
     LieDetectorReport,
@@ -281,6 +282,63 @@ class TestTradeBilateral:
 
         assert checks == []
         assert not any("LIKE :pattern" in sql for sql in engine.conn.statements)
+
+
+    @staticmethod
+    def _checks(monkeypatch, histories):
+        from intelligence import cross_reference as cr
+
+        asked = []
+
+        def history(_engine, series_id, lookback_days):
+            asked.append(series_id)
+            return histories.get(series_id, pd.Series(dtype=float))
+
+        def latest(_engine, series_id):
+            values = histories[series_id]
+            return float(values.iloc[-1]), values.index[-1]
+
+        monkeypatch.setitem(cr._TRADE_BILATERAL_CACHE, "data", None)
+        monkeypatch.setattr(cr, "_get_series_history", history)
+        monkeypatch.setattr(cr, "_get_latest_value", latest)
+        checks = check_trade_bilateral(object())
+        monkeypatch.setitem(cr._TRADE_BILATERAL_CACHE, "data", None)
+        return checks, asked
+
+    @staticmethod
+    def _annual(values, first_year=2012):
+        return pd.Series(values, index=[date(first_year + i, 1, 1) for i in range(len(values))], dtype=float)
+
+    def test_each_series_is_one_direction_and_none_is_checked_against_itself(self, monkeypatch):
+        steady = [100 * 1.05**i for i in range(12)]
+        checks, asked = self._checks(monkeypatch, {
+            "us_china_exports": self._annual(steady), "us_china_imports": self._annual(steady),
+            "us_china_bilateral": self._annual(steady),
+        })
+        assert "us_china_bilateral" not in asked  # its rows don't always say which direction they are
+        assert {c.name for c in checks} == {"Trade flow anomaly: us_china_exports", "Trade flow anomaly: us_china_imports"}
+        assert all(c.official_source != c.physical_source for c in checks)
+
+    def test_a_yearly_series_is_compared_with_the_year_before(self, monkeypatch):
+        # growth of 4 to 6 % a year, then a fall of 40 %
+        values = [100.0]
+        for i in range(11):
+            values.append(values[-1] * (1.04 if i % 2 else 1.06))
+        values.append(values[-1] * 0.6)
+        [check], _ = self._checks(monkeypatch, {"us_china_exports": self._annual(values)})
+        assert check.physical_value == pytest.approx(-0.4)
+        assert check.assessment == "contradiction" and check.actual_divergence < -3
+
+    def test_a_monthly_series_is_compared_with_the_same_month(self, monkeypatch):
+        months = pd.date_range("2023-01-01", periods=36, freq="MS")
+        values = [100 * (1.10 ** (i // 12)) * (1 + 0.3 * (i % 12 == 11)) for i in range(36)]
+        history = pd.Series(values, index=[m.date() for m in months])
+        [check], _ = self._checks(monkeypatch, {"korea_exports_total": history})
+        assert check.physical_value == pytest.approx(0.10)  # December against December, not against November
+
+    def test_too_little_history_gives_no_check_instead_of_a_clean_one(self, monkeypatch):
+        checks, _ = self._checks(monkeypatch, {"us_exports_total": self._annual([100, 40])})
+        assert checks == []
 
 
 class TestRunAllChecks:

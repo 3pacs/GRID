@@ -13,7 +13,7 @@ result sets for every query.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import MagicMock
 
 from api.routers import intelligence_risk as ir
@@ -74,7 +74,9 @@ def _trade_engine(rows=(), error=None):
                 raise error
             res.fetchall.return_value = [(7,)]
         elif "source_id = ANY" in sql:
-            assert params["ids"] == ["us_china_bilateral"] and "pull_status = 'SUCCESS'" in sql
+            assert params["ids"] == ["us_china_exports", "us_china_imports"] and "pull_status = 'SUCCESS'" in sql
+            # yearly values are dated January 1 and published the next year
+            assert params["d"] <= date.today() - timedelta(days=2 * 365)
             res.fetchall.return_value = list(rows)
         return res
 
@@ -99,15 +101,24 @@ def test_a_failed_trade_read_means_no_arcs_and_a_reason(monkeypatch):
     assert flows == [] and "could not be read" in why["trade"]
 
 
-def test_a_measured_pair_keeps_its_own_value_and_claims_no_balance(monkeypatch):
-    rows = [("us_china_bilateral", 582.4e9, date(2026, 1, 1)), ("us_china_bilateral", 575.0e9, date(2025, 12, 31))]
-    [flow], why = _flows(monkeypatch, _trade_engine(rows))
+def test_each_direction_is_its_own_arc_from_seller_to_buyer(monkeypatch):
+    rows = [
+        ("us_china_imports", 440.0e9, date(2025, 1, 1)), ("us_china_exports", 143.5e9, date(2025, 1, 1)),
+        ("us_china_exports", 148.0e9, date(2024, 1, 1)),
+    ]
+    flows, why = _flows(monkeypatch, _trade_engine(rows))
     # Not on the USA-IND arc, where matching "in" inside "china" used to put it.
-    assert (flow["from"], flow["to"], flow["type"], flow["volume"]) == ("USA", "CHN", "trade", 582.4e9)
-    assert flow["direction"] is None and flow["as_of"] == "2026-01-01"
+    assert [(f["from"], f["to"], f["type"], f["volume"], f["as_of"]) for f in flows] == [
+        ("USA", "CHN", "trade", 143.5e9, "2025-01-01"), ("CHN", "USA", "trade", 440.0e9, "2025-01-01")]
+    assert [f["direction"] for f in flows] == [None, None]
     assert why["trade"] is None
 
 
+def test_one_measured_direction_is_shown_alone(monkeypatch):
+    [flow], why = _flows(monkeypatch, _trade_engine([("us_china_imports", 440.0e9, date(2025, 1, 1))]))
+    assert (flow["from"], flow["to"]) == ("CHN", "USA") and why["trade"] is None
+
+
 def test_a_stored_zero_is_a_missing_record_not_a_measured_zero(monkeypatch):
-    flows, why = _flows(monkeypatch, _trade_engine([("us_china_bilateral", 0.0, date(2026, 1, 1))]))
+    flows, why = _flows(monkeypatch, _trade_engine([("us_china_exports", 0.0, date(2025, 1, 1))]))
     assert flows == [] and why["trade"]
