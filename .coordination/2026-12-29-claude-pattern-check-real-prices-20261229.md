@@ -5,3 +5,4 @@
   - Calls: `MIN_STATE_COVERAGE` = 0.5. With 4 of 12 inputs there is no estimate, so `confidence_signal` stays 0.0 and no verdict moves.
   - Verified: `tests/test_pattern_library.py` (whole check over stored rows, replay unchanged by later rows), gateway tests.
   - Left: build or drop the eight inputs; that is what would switch the check on, and it needs a replay first. The 287 stored decisions are untouched.
+  - After the review of 0779534f: an input dated after the decision's New York day is dropped (the UTC day is ahead in the evening), values pulled at one instant go by the highest row id, and each report states its `state_history_basis` (latest revision held, not first published). Main fb2b7dd6 merged in; #1921 is on it.

@@ -70,6 +70,10 @@ MAX_STATE_AGE_DAYS: int = 14
 # check claims. The past outcomes are still reported.
 MIN_STATE_COVERAGE: float = 0.5
 
+# Stated in every report: which version of the market inputs past days are
+# compared on.
+STATE_HISTORY_BASIS: str = "latest_revision_held_at_decision_from_modeled_publication_day"
+
 # A window ends on the first close at or after its horizon. Past this many days
 # there is a hole in the prices and the window is unknown.
 FORWARD_GRACE_DAYS: int = 4
@@ -273,6 +277,8 @@ class PatternMatchReport:
     # and this check is optional.
     missing_inputs: tuple[str, ...] = ()
     no_estimate_reason: str | None = None
+    # Past days are not on the values first published then.
+    state_history_basis: str = STATE_HISTORY_BASIS
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -289,6 +295,7 @@ class PatternMatchReport:
             "independent_windows": self.independent_windows,
             "missing_inputs": list(self.missing_inputs),
             "no_estimate_reason": self.no_estimate_reason,
+            "state_history_basis": self.state_history_basis,
         }
 
 
@@ -648,10 +655,12 @@ def load_state_inputs(
 ) -> tuple[StateInput, ...]:
     """Every market input as GRID held it at ``as_of_ts``, one per feature.
 
-    Only values pulled by then count, the newest pull of each date. Never
-    raises: an input that can't be read says why in ``missing``.
+    Only values pulled by then count, the newest pull of each date, and only
+    for dates that had begun in New York: the UTC day is ahead in the evening.
+    Never raises: an input that can't be read says why in ``missing``.
     """
     cutoff = as_of_ts.astimezone(timezone.utc)
+    today = as_of_ts.astimezone(_NEW_YORK).date()
     start = cutoff.date() - timedelta(days=lookback_days + ZSCORE_LOOKBACK_DAYS)
     out: list[StateInput] = []
     for spec in STATE_VECTOR_FEATURES:
@@ -663,9 +672,10 @@ def load_state_inputs(
             with engine.connect() as conn:
                 rows = read_window_known_at(
                     conn, sid, as_of=cutoff.date(), lag=STATE_PUBLICATION_LAGS.get(sid),
-                    start=start, as_of_ts=cutoff,
+                    start=start, as_of_ts=cutoff, id_tiebreak=True,
                 )
-            out.append(StateInput.of([(o.obs_date, o.known_at, o.value) for o in rows]))
+            out.append(StateInput.of(
+                [(o.obs_date, o.known_at, o.value) for o in rows if o.obs_date <= today]))
         except MixedSourceError:
             out.append(StateInput(missing="stored by more than one source"))
         except Exception as exc:  # noqa: BLE001

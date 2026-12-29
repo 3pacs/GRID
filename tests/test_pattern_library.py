@@ -92,15 +92,16 @@ class FakeDB:
         if self.fail and self.fail in p["sid"]:
             raise RuntimeError("relation does not exist")
         upto = p.get("as_of", p.get("end"))
-        rows = [r for r in self.rows
+        rows = [(*r, i) for i, r in enumerate(self.rows)
                 if r[0] == p["sid"]
                 and (p.get("source") is None or r[4].lower() == p["source"].lower())
                 and (p["start"] is None or r[1] >= p["start"])
                 and (upto is None or r[1] <= upto)
                 and (p["as_of_ts"] is None or r[3] <= p["as_of_ts"])]
-        rows.sort(key=lambda r: (r[1], -r[3].timestamp()))
-        extra = (None,) if "raw_payload" in sql else ()
-        return SimpleNamespace(fetchall=lambda: [(r[1], r[2], r[3], r[4], *extra) for r in rows])
+        by_id = "r.id" in sql
+        rows.sort(key=lambda r: (r[1], -r[3].timestamp(), -r[5] if by_id else 0))
+        return SimpleNamespace(fetchall=lambda: [
+            (*r[1:5], *((r[5],) if by_id else (None,) if "raw_payload" in sql else ())) for r in rows])
 
 
 # ── Cosine similarity ─────────────────────────────────────────────────────
@@ -499,6 +500,27 @@ class TestStateInputs:
         _daily(db, "VIXCLS", pulled=NOW + timedelta(minutes=1))
         assert build_state_vector(load_state_inputs(db, NOW), TODAY).coverage == 0.0
 
+    def test_an_evening_decision_does_not_see_tomorrows_label(self):
+        # 19:30 in New York on Dec 28 is already Dec 29 in UTC.
+        db = FakeDB()
+        _daily(db, "VIXCLS", last=date(2026, 12, 24), level=20.0)
+        evening = datetime(2026, 12, 29, 0, 30, tzinfo=timezone.utc)
+        db.add("VIXCLS", date(2026, 12, 28), 30.0, ny(date(2026, 12, 28), 18), "FRED")
+        with_today = load_state_inputs(db, evening)[AT["VIXCLS"]]
+        assert (with_today.dates[-1], with_today.values[-1]) == (date(2026, 12, 28), 30.0)
+        db.add("VIXCLS", date(2026, 12, 29), 90.0, ny(date(2026, 12, 28), 19), "FRED")
+        assert load_state_inputs(db, evening)[AT["VIXCLS"]] == with_today
+        next_day = load_state_inputs(db, ny(date(2026, 12, 29), 0, 1))[AT["VIXCLS"]]
+        assert next_day.values[-1] == 90.0
+
+    def test_two_values_pulled_at_one_instant_go_by_the_highest_id(self):
+        d = date(2026, 1, 14)
+        for first, second in ((21.0, 22.0), (22.0, 21.0)):
+            db = FakeDB()
+            for value in (first, second):
+                db.add("VIXCLS", d, value, ny(d, 20), "FRED")
+            assert load_state_inputs(db, NOW)[AT["VIXCLS"]].values == (second,)
+
     def test_a_past_day_sees_only_what_was_public_before_it(self):
         db = FakeDB()
         # Backfilled long after: the publication lag decides, not the pull.
@@ -708,6 +730,7 @@ class TestOnStoredData:
         report = self._report(_stored_market(self.NUMERIC), horizon_days=2)
         assert report.query_state.coverage == pytest.approx(11 / 12)
         assert report.analog_count == DEFAULT_K_NEAREST
+        assert report.to_dict()["state_history_basis"].startswith("latest_revision_held_at_decision")
         assert report.base_rates[7].win_pct == 0.0 and report.base_rates[7].loss_pct == 1.0
         assert report.base_rates[7].median_return_pct == pytest.approx(-3.0, abs=0.7)
         assert report.independent_windows >= MIN_ANALOGS_FOR_BASE_RATE
