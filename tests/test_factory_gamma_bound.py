@@ -250,6 +250,20 @@ def test_an_ask_cap_at_the_gamma_peak_reaches_the_peak():
             assert (g_hi >= top * (1 - 1e-12)) is at_peak
 
 
+def test_an_ask_at_or_below_the_floor_price_caps_nothing_and_cannot_make_a_sign():
+    S, K, T = 100.0, 101.0, 0.001
+    floor = float(fo._bs_price(S, K, T, fo.IV_LO, False, LEVELS.RATE, LEVELS.DIVY))
+    assert floor > 0.5  # the put is in the money, so 0.5 is under its no-arbitrage value
+    for ask in (0.5, floor):
+        assert gb.ask_iv(LEVELS, S, K, T, ask, False) == math.inf
+        put = row("put", K, 1000, ask=ask)
+        lo, hi, src = gb.row_interval(LEVELS, put, S, T, T)
+        assert lo == 0.0 and src == "model_bound" and hi == pytest.approx(gb.gamma_upper(LEVELS, S, K, T), rel=1e-12)
+        res = gb.sign_bound([row("call", S, 100, iv=0.2), put], S, T)
+        assert (res["status"], res["reason"]) == ("UNAVAILABLE", "interval_straddles_zero")
+        assert res["lo"] < 0 < res["hi"] and res["by_source"]["model_bound"] == 1
+
+
 def test_point_and_model_exposures_are_the_closed_form():
     spot, T = 400.3, 0.001
     k = LEVELS.MULT * spot * spot * 0.01 / 1e6

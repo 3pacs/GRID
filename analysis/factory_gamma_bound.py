@@ -125,13 +125,14 @@ def ask_iv(levels, S: float, K: float, T_iv: float, ask: float, is_call: bool) -
     quote allows. The upper end of the bisection bracket, for the ask plus the price's rounding slack; the midpoint
     :func:`~analysis.factory_options.implied_vols` returns can sit just below the root, which would cut the range short.
 
-    An ask at or below the price at the bisection floor caps the IV at that floor; an ask at or above the price at
-    the bisection ceiling gives no cap (``inf``: the model bound applies)."""
+    An ask at or below the price at the bisection floor (an in-the-money ask under its no-arbitrage value) is not a
+    usable cap, and neither is an ask that with its rounding slack is at or above the price at the bisection ceiling:
+    both give ``inf``, so the model bound applies."""
     r, q = levels.RATE, levels.DIVY
     lo_px = float(fo._bs_price(S, K, T_iv, fo.IV_LO, is_call, r, q))
     hi_px = float(fo._bs_price(S, K, T_iv, fo.IV_HI, is_call, r, q))
     if ask <= lo_px:
-        return fo.IV_LO
+        return math.inf  # no IV the model allows prices this ask, so it caps nothing
     target = ask + ROUNDING_ULPS * math.ulp(max(S, K))
     if target >= hi_px:
         return math.inf
