@@ -1,5 +1,7 @@
 # D0 admission signatures
 
+**Is an idea ready to sign? Run `python -m analysis.d0_readiness`.** It prints `READY TO SIGN: none` or the ids, then each idea's count against its floor. Only that answers the question. The two registered keys don't, and neither does `python -m analysis.d0_manifest` printing OK: with nothing labelled `ADMITTED` it has nothing to refuse. Signing comes after an idea has collected its full count, never before.
+
 These files feed the D0 admission verifier, `analysis/d0_admission.py` (contract §8, §9 G14).
 
 - `allowed_signers`: the public keys trusted to admit a hypothesis. It lists the `reviewer` key (added 2026-12-21) and the `operator` key (added 2026-12-22). Both principals' signatures are still required for each hypothesis, with every check below. The reviewer and the operator each add their own key, under the principal `reviewer` or `operator`, in a reviewed commit. A key is never added on someone else's behalf. Under contract revision 8 (section 10.7), the reviewer is an independent Claude reviewer session: the `reviewer` key is created once by a reviewer session on the operator's one-time approval and is used only for reviewer statements, and the `operator` key is passphrase-protected or hardware-backed so that no agent can use it. Before the operator signs an admission, the operator confirms that `reviewer.session_id` names a session whose ACCEPT is posted at that exact head and manifest digest and that is not among the authors. Removing a key from this file makes every signature it made fail verification; the affected hypotheses are refused until re-checked and re-signed.
@@ -18,6 +20,8 @@ A hypothesis is admitted only when all of these hold:
 5. Both principals have signed the hypothesis's statement. The statement names the owner's, the reviewer's and the admission dates, so relabelling any of them after signing is refused.
 
 ## Signing one hypothesis
+
+Only for an idea that `python -m analysis.d0_readiness` lists as ready to sign.
 
 Signing comes last: set every manifest field first, including `reviewer.signed_at`, because any later manifest edit invalidates the signatures. Only the reviewer fields `signed` and `manifest_sha256` are excluded from the digest, so only they can be recorded afterwards.
 
