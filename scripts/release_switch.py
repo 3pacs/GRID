@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Checks around stepping GRID back to an older release (deploy.yml, input ``rollback_to``).
 
-Standard library, plus psycopg2 for one read of ``alembic_version``. Writes nothing on the
-server except the ``--state`` file the caller names.
+Standard library, plus psycopg2 for reading ``alembic_version`` in a read-only session.
 
     release_switch.py preflight --live-path P --to SHA --state F [--accept CODE]
         Compares the release to go to with the one being left and prints every difference
@@ -12,16 +11,17 @@ server except the ``--state`` file the caller names.
           - services running the release being left that the usual restarts skip: one set to
             the live path is restarted by ``restart-others``, one pinned to a release stays
           - an activation marker left by a deploy that never finished
-        Exit 0 when there is none, or when CODE is the code printed for exactly this list.
+        Exit 0 when there is none, or when CODE is the code printed for exactly this state.
         Exit 5 when there are some and CODE is missing or is for another list.
         Exit 1 when the switch cannot be made at all.
     release_switch.py switch --live-path P --state F
-        Makes the switch the preflight approved, through deploy_release_rollback.sh.
+        Compares again and refuses if anything changed, then makes the switch through
+        deploy_release_rollback.sh, which checks the deploy records once more under its lock.
     release_switch.py restart-others --live-path P --state F
-        Restarts the services the preflight listed for it.
+        Restarts the services the preflight listed for it. Exit 1 if one could not be.
     release_switch.py census --live-path P --state F [--wait S]
-        After the restarts: exit 1 while a service still runs the release that was left,
-        unless the preflight listed it as pinned.
+        After the restarts: exit 1 unless every service that had to move is up on the new
+        release, and none is on the one that was left except those listed as staying.
     release_switch.py report --live-path P
         Warns about services set to the live path that run another release. Always exit 0.
 
@@ -41,6 +41,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any, NamedTuple
 
 SHA = re.compile(r"[0-9a-f]{40}")
 # Restarted by deploy.yml on every deploy, when active and set to the live path.
@@ -55,7 +56,11 @@ PACKAGE_FILES = (
     "deploy/python314/requirements-runtime.txt",
     "deploy/python314/constraints-3.14.txt",
 )
-SHOWN = "MainPID,WorkingDirectory,Type,UnitFileState"
+SHOWN = "MainPID,WorkingDirectory,Type,UnitFileState,ActiveState,SubState"
+UNREADABLE = "unreadable"
+# In the releases folder. The order is shared with deploy_release_rollback.sh.
+STATE_FILES = (".activation-in-progress", ".previous-release", ".last-switch")
+SAVED_SERVICES = ".last-switch-services"
 
 
 class Refused(Exception):
@@ -179,14 +184,14 @@ def database_differences(target: dict, left: dict, stamped: set[str] | None) -> 
     return out
 
 
-def package_differences(target: Path, left: Path) -> list[str]:
-    def content(root: Path, name: str) -> bytes | None:
+def package_hashes(release: Path) -> dict[str, str]:
+    out = {}
+    for name in PACKAGE_FILES:
         try:
-            return (root / name).read_bytes()
+            out[name] = hashlib.sha256((release / name).read_bytes()).hexdigest()
         except FileNotFoundError:
-            return None
-    return [f"packages: {name} differs, and the installed packages stay as they are"
-            for name in PACKAGE_FILES if content(target, name) != content(left, name)]
+            out[name] = "absent"
+    return out
 
 
 def _systemctl(*args: str) -> str:
@@ -196,8 +201,8 @@ def _systemctl(*args: str) -> str:
     return done.stdout
 
 
-def _cwd(pid: str, proc: str) -> str:
-    link = f"{proc}/{pid}/cwd"
+def _cwd(pid: str) -> str:
+    link = f"/proc/{pid}/cwd"
     try:
         return os.readlink(link)
     except PermissionError:
@@ -207,33 +212,50 @@ def _cwd(pid: str, proc: str) -> str:
         return ""
 
 
-def running_services(live_path: Path, proc: str = "/proc") -> dict[str, tuple[str, str, bool]]:
-    """unit -> (release its main process runs in, configured directory, enabled), daemons only.
+class Service(NamedTuple):
+    release: str  # the release its main process runs in, or UNREADABLE
+    workdir: str
+    enabled: bool
+    state: str  # ActiveState/SubState
 
-    A daemon whose process folder cannot be read is given the release "unreadable": it must
-    not pass for one that has moved.
-    """
+
+def on_live_path(workdir: str, live_path: Path) -> bool:
+    return workdir == str(live_path) or workdir.startswith(f"{live_path}/")
+
+
+def _show(unit: str) -> dict[str, str]:
+    text = _systemctl("show", f"--property={SHOWN}", "--", unit)
+    return dict(line.partition("=")[::2] for line in text.splitlines())
+
+
+def running_services(live_path: Path) -> dict[str, Service]:
+    """GRID daemons that run from a release, or are set to. One whose process folder is gone,
+    unreadable or elsewhere is UNREADABLE: it must not pass for one that has moved."""
     releases = f"{live_path}.releases/"
     listed = _systemctl("list-units", "--type=service", "--state=active,activating", "--plain",
                         "--no-legend", "--no-pager", "grid-*", "astrogrid-*")
-    out: dict[str, tuple[str, str, bool]] = {}
+    out: dict[str, Service] = {}
     for unit in sorted({line.split()[0] for line in listed.splitlines() if line.split()}):
-        shown = dict(line.partition("=")[::2] for line in
-                     _systemctl("show", f"--property={SHOWN}", "--", unit).splitlines())
+        shown = _show(unit)
         pid, workdir = shown.get("MainPID", ""), shown.get("WorkingDirectory", "")
-        if shown.get("Type") == "oneshot" or not pid.isdigit() or pid == "0":
+        if shown.get("Type") == "oneshot":
             continue
-        cwd, enabled = _cwd(pid, proc), shown.get("UnitFileState") == "enabled"
+        cwd = _cwd(pid) if pid.isdigit() and pid != "0" else ""
         if cwd.startswith(releases):
-            out[unit] = (cwd[len(releases):].split("/")[0].removesuffix(" (deleted)"), workdir, enabled)
-        elif not cwd and (workdir == str(live_path) or workdir.startswith(releases)):
-            out[unit] = ("unreadable", workdir, enabled)
+            release = cwd[len(releases):].split("/")[0].removesuffix(" (deleted)")
+        elif on_live_path(workdir, live_path) or workdir.startswith(releases):
+            release = UNREADABLE
+        else:
+            continue
+        out[unit] = Service(release, workdir, shown.get("UnitFileState") == "enabled",
+                            f"{shown.get('ActiveState')}/{shown.get('SubState')}")
     return out
 
 
-def usual_restart(unit: str, workdir: str, enabled: bool, live_path: Path) -> bool:
+def usual_restart(unit: str, service: Service, live_path: Path) -> bool:
     """Whether the deploy steps, or the service itself, take it to the new release."""
-    return workdir == str(live_path) and (unit in SELF_RESTARTING or (unit in RESTARTED and enabled))
+    return service.workdir == str(live_path) and (
+        unit in SELF_RESTARTING or (unit in RESTARTED and service.enabled))
 
 
 def left_marker(releases: Path) -> str | None:
@@ -245,68 +267,130 @@ def left_marker(releases: Path) -> str | None:
     return found[1] if found else "unknown"
 
 
-def preflight(live_path: Path, target: str, accept: str, state: Path) -> int:
+def deploy_state(releases: Path) -> str:
+    """Hash of the exact deploy records. deploy_release_rollback.sh computes the same one under
+    the lock and refuses when it differs, so an acceptance never covers a newer marker."""
+    lines = ""
+    for name in STATE_FILES:
+        try:
+            lines += f"{name} {hashlib.sha256((releases / name).read_bytes()).hexdigest()}\n"
+        except FileNotFoundError:
+            lines += f"{name} absent\n"
+    return hashlib.sha256(lines.encode()).hexdigest()
+
+
+def compare(live_path: Path, target: str) -> dict[str, Any]:
+    """Everything the switch depends on, read now. ``code`` changes when any of it does."""
     if not SHA.fullmatch(target):
         raise Refused("rollback_to must be the full 40-character commit of a release")
     releases = Path(f"{live_path}.releases")
+    state = deploy_state(releases)
     left = release_left(live_path, target)
     check_release(releases / target, target)
     if not (releases / left).is_dir():
         raise Refused(f"release {left}, the one being left, is not on this server")
 
+    stamped = database_revisions()
+    packages = {sha: package_hashes(releases / sha) for sha in (target, left)}
     differences = database_differences(
-        read_revisions(releases / target), read_revisions(releases / left), database_revisions())
-    differences += package_differences(releases / target, releases / left)
-    stay, restart = [], []
-    for unit, (release, workdir, enabled) in running_services(live_path).items():
-        if release in (left, "unreadable") and not usual_restart(unit, workdir, enabled, live_path):
-            (restart if workdir == str(live_path) else stay).append(unit)
+        read_revisions(releases / target), read_revisions(releases / left), stamped)
+    differences += [f"packages: {name} differs, and the installed packages stay as they are"
+                    for name in PACKAGE_FILES if packages[target][name] != packages[left][name]]
+
+    required, restart, stay, older = [], [], [], {}
+    services = running_services(live_path)
+    for unit, service in services.items():
+        if not on_live_path(service.workdir, live_path):
+            if service.release in (left, UNREADABLE):
+                stay.append(unit)
+        elif usual_restart(unit, service, live_path) or service.release == target:
+            required.append(unit)
+        elif service.release in (left, UNREADABLE):
+            required.append(unit)
+            restart.append(unit)
+        else:
+            older[unit] = service.release
+    down = [unit for unit in earlier_required(live_path, left, target) if unit not in services]
     differences += [f"service: {unit} is restarted too, which cuts off what it is doing" for unit in restart]
-    differences += [f"service: {unit} is pinned to the release being left and stays on it" for unit in stay]
+    differences += [f"service: {unit} is pinned to the release being left, or cannot be read, and is not touched"
+                    for unit in stay]
+    differences += [f"service: {unit} ran before this switch was first tried and is not running now; "
+                    "start it by hand, or accept that it stays down" for unit in down]
     marker = left_marker(releases)
     if marker is not None:
         differences.append(f"deploy: the activation of {marker} never finished; "
                            "check that no deploy or rollback is running")
+    bound = [left, target, state, sorted(stamped or ()), packages, differences]
+    return {"from": left, "to": target, "state": state, "marker": marker is not None,
+            "database": sorted(stamped or ()), "required": required, "restart": restart, "stay": stay,
+            "older": older, "down": down, "differences": differences,
+            "code": hashlib.sha256(json.dumps(bound, sort_keys=True).encode()).hexdigest()[:12]}
 
-    print(f"from {left}\nto   {target}")
-    if differences:
-        code = hashlib.sha256("\n".join([left, target, *differences]).encode()).hexdigest()[:12]
+
+def earlier_required(live_path: Path, left: str, target: str) -> list[str]:
+    """The services the first try of this same switch had to move. One that died in it is no
+    longer running, so a second try would not see it."""
+    if live_path.resolve().name != target:
+        return []
+    try:
+        saved = json.loads(Path(f"{live_path}.releases", SAVED_SERVICES).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        raise Refused(f"cannot read {SAVED_SERVICES}, the services the first try had to move") from exc
+    return saved["required"] if (saved["from"], saved["to"]) == (left, target) else []
+
+
+def preflight(live_path: Path, target: str, accept: str, state: Path) -> int:
+    plan = compare(live_path, target)
+    print(f"from {plan['from']}\nto   {plan['to']}")
+    print(f"database at {', '.join(plan['database']) or 'an unknown revision'}")
+    for unit, release in plan["older"].items():
+        print(f"::warning::{unit} already runs another release, {release}, and is left alone")
+    if plan["differences"]:
         print("Switching files does not undo these differences:")
-        for line in differences:
+        for line in plan["differences"]:
             print(f"  - {line}")
-        if accept != code:
+        if accept != plan["code"]:
             print(f"::error::Refused, nothing was changed. If each line above was checked and is acceptable, "
-                  f"run again with rollback_accept={code}")
+                  f"run again with rollback_accept={plan['code']}")
             return 5
         print("::warning::Going on: rollback_accept names exactly these differences.")
     elif accept:
         print("rollback_accept was given, but there is nothing to accept.")
     else:
         print("No database, package or service difference found.")
-    state.write_text(json.dumps({"from": left, "to": target, "stay": stay,
-                                 "restart": restart, "marker": marker is not None}),
-                     encoding="utf-8")
+    state.write_text(json.dumps(plan), encoding="utf-8")
     return 0
 
 
 def switch(live_path: Path, state: Path) -> int:
     plan = json.loads(state.read_text(encoding="utf-8"))
+    if compare(live_path, plan["to"])["code"] != plan["code"]:
+        raise Refused("something changed since the check (database, packages, services or deploy records); "
+                      "nothing was switched, run it again")
+    first = earlier_required(live_path, plan["from"], plan["to"])
+    Path(f"{live_path}.releases", SAVED_SERVICES).write_text(json.dumps(
+        {"from": plan["from"], "to": plan["to"], "required": sorted({*first, *plan["required"]})}), encoding="utf-8")
     script = Path(__file__).resolve().parent / "deploy_release_rollback.sh"
     # --schema-compatible: the preflight compared the database, or its list was accepted.
     return subprocess.run(["bash", str(script), str(live_path), "--schema-compatible",
                            *(["--override-stuck-activation"] if plan["marker"] else []),
-                           "--switch", plan["from"], plan["to"]], check=False).returncode
+                           "--switch", plan["from"], plan["to"], plan["state"]], check=False).returncode
 
 
 def restart_others(live_path: Path, state: Path) -> int:
     plan = json.loads(state.read_text(encoding="utf-8"))
-    for unit, (release, workdir, _) in running_services(live_path).items():
-        # Look again: one that stopped or moved since the preflight is left alone.
-        if unit in plan["restart"] and release in (plan["from"], "unreadable") and workdir == str(live_path):
-            print(f"restarting {unit}")
+    failed = 0
+    for unit, service in running_services(live_path).items():
+        # Look again: one that stopped, moved or was pinned since the preflight is left alone.
+        if (unit in plan["restart"] and service.release in (plan["from"], UNREADABLE)
+                and on_live_path(service.workdir, live_path)):
+            print(f"restarting {unit}", flush=True)
             if subprocess.run(["sudo", "systemctl", "try-restart", "--", unit], check=False).returncode:
                 print(f"::error::{unit} could not be restarted")
-    return 0  # the census decides
+                failed = 1
+    return failed
 
 
 def census(live_path: Path, state: Path, wait: float) -> int:
@@ -314,31 +398,46 @@ def census(live_path: Path, state: Path, wait: float) -> int:
     until = time.monotonic() + wait
     while True:
         services = running_services(live_path)
-        behind = sorted(u for u, (release, _, _) in services.items()
-                        if release in (plan["from"], "unreadable") and u not in plan["stay"])
-        if not behind or time.monotonic() >= until:
+        # Every one that had to move, and any other found on the release that was left.
+        wrong = [unit for unit in plan["required"]
+                 if unit not in services or services[unit].release != plan["to"]
+                 or services[unit].state != "active/running"]
+        wrong += [unit for unit, service in services.items()
+                  if service.release in (plan["from"], UNREADABLE) and unit not in (*wrong, *plan["stay"])]
+        if not wrong or time.monotonic() >= until:
             break
         time.sleep(3)
-    for unit, (release, _, _) in services.items():
-        print(f"{unit}: {release}")
+    for unit, service in services.items():
+        print(f"{unit}: {service.release} ({service.state})")
     for unit in plan["stay"]:
-        if services.get(unit, ("",))[0] in (plan["from"], "unreadable"):
-            print(f"::warning::{unit} still runs {plan['from']}, as listed before the rollback")
-    for unit in behind:
-        print(f"::error::{unit} does not run the release that is now live. "
-              "Run the same rollback again once it is idle.")
-    return 1 if behind else 0
+        if unit in services:
+            print(f"::warning::{unit} runs {services[unit].release}, as listed before the switch")
+    for unit in plan["older"]:
+        if unit in services and unit not in wrong:
+            print(f"::warning::{unit} runs {services[unit].release} and was left alone")
+    for unit in plan["down"]:
+        if unit not in services:
+            print(f"::warning::{unit} is not running, as accepted")
+    for unit in wrong:
+        if unit in services:
+            found = f"runs {services[unit].release} ({services[unit].state})"
+        else:
+            shown = _show(unit)
+            found = f"is not running ({shown.get('ActiveState')}/{shown.get('SubState')})"
+        print(f"::error::{unit} {found}, not the release that is now live. "
+              "Run the same rollback again once that is fixed or the service is idle.")
+    return 1 if wrong else 0
 
 
 def report(live_path: Path) -> int:
     try:
         live = live_path.resolve().name
-        for unit, (release, workdir, _) in running_services(live_path).items():
-            if workdir == str(live_path) and release != live:
-                print(f"::warning::{unit} is set to the live release but runs {release}; "
+        for unit, service in running_services(live_path).items():
+            if on_live_path(service.workdir, live_path) and service.release != live:
+                print(f"::warning::{unit} is set to the live release but runs {service.release}; "
                       "it needs a restart by hand")
-    except Refused as exc:
-        print(f"::warning::services not compared: {exc}")
+    except (Refused, OSError) as exc:
+        print(f"::warning::services not compared ({type(exc).__name__})")
     return 0
 
 

@@ -43,18 +43,21 @@ if verb == "list-units":
 elif verb == "show":
     props = [p for a in args for p in a.removeprefix("--property=").split(",") if a.startswith("--property=")]
     value = "--value" in args
-    if "-p" in args:
+    if "-p" in args:  # systemctl show -p X --value unit
         props = [args[args.index("-p") + 1]]
     _, unit = load([a for a in args[1:] if not a.startswith("-") and a not in props][-1])
     known = {{"MainPID": str(unit["pid"]), "WorkingDirectory": unit["wd"], "Type": unit["type"],
-             "ActiveState": "active", "SubState": "running", "UnitFileState": unit["enabled"]}}
+             "ActiveState": "active" if unit["pid"] else "failed", "SubState": "running" if unit["pid"] else "failed", "UnitFileState": unit["enabled"]}}
     for p in props:
         print(known[p] if value else f"{{p}}={{known[p]}}")
 elif verb in ("restart", "try-restart"):
     path, unit = load(args[-1])
     os.kill(unit["pid"], signal.SIGKILL)
-    unit["pid"] = start(unit)
+    broken = unit.get("broken")
+    unit["pid"] = 0 if broken else start(unit)
     path.write_text(json.dumps(unit))
+    if broken:
+        sys.exit(1)
     with open(os.environ["RESTART_LOG"], "a") as log:
         log.write(path.name + "\\n")
 """
@@ -145,11 +148,11 @@ class Server:
         return sha
 
     def unit(self, name: str, wd: Path | None = None, runs: str | None = None, kind: str = "simple",
-             enabled: str = "enabled") -> None:
+             enabled: str = "enabled", broken: bool = False) -> None:
         started_in = self.releases / runs if runs else (wd or self.live).resolve()
         pid = subprocess.Popen(["sleep", "300"], cwd=started_in, start_new_session=True).pid
         (self.units / f"{name}.service").write_text(json.dumps(
-            {"pid": pid, "wd": str(wd or self.live), "type": kind, "enabled": enabled}))
+            {"pid": pid, "wd": str(wd or self.live), "type": kind, "enabled": enabled, "broken": broken}))
 
     def runs(self, name: str) -> str:
         pid = json.loads((self.units / f"{name}.service").read_text())["pid"]
@@ -181,8 +184,10 @@ class Server:
 
     def stop(self) -> None:
         for path in self.units.iterdir():
+            pid = json.loads(path.read_text())["pid"]
             try:
-                os.kill(json.loads(path.read_text())["pid"], signal.SIGKILL)
+                if pid:  # 0 would be this process group
+                    os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
 
@@ -261,18 +266,22 @@ def test_services_a_deploy_does_not_restart(make) -> None:
     server = make()
     server.unit("grid-extractor")
     server.unit("grid-scheduler", wd=server.releases / server.new)
-    server.unit("grid-backlinker", runs=server.old)
+    third = "d" * 40
+    (server.releases / third).mkdir()
+    server.unit("grid-backlinker", runs=third)
     server.unit("grid-nightly", kind="oneshot")
     refused = server.check(server.old)
     assert refused.returncode == 5
     assert "grid-extractor.service is restarted too" in refused.stdout
     assert "grid-scheduler.service is pinned" in refused.stdout
-    assert "grid-backlinker" not in refused.stdout and "grid-nightly" not in refused.stdout
+    assert f"::warning::grid-backlinker.service already runs another release, {third}" in refused.stdout
+    assert "grid-nightly" not in refused.stdout
     assert server.check(server.old, _code(refused)).returncode == 0
     assert server.switch(server.old).returncode == 0
     done = server.finish(server.old)
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "::warning::grid-scheduler.service still runs" in done.stdout
+    assert f"::warning::grid-scheduler.service runs {server.new}" in done.stdout
+    assert f"::warning::grid-backlinker.service runs {third} and was left alone" in done.stdout
     assert server.log.read_text().split() == ["grid-extractor.service"]
     assert server.runs("grid-extractor") == server.old and server.runs("grid-scheduler") == server.new
 
@@ -284,7 +293,7 @@ def test_a_busy_worker_left_behind_fails_and_the_run_can_be_repeated(make) -> No
     deferred = server.step("Restart grid-worker", server.old)
     assert deferred.returncode == 0 and "restart deferred" in deferred.stdout
     done = server.finish(server.old)
-    assert done.returncode == 1 and "::error::grid-worker.service does not run" in done.stdout
+    assert done.returncode == 1 and f"::error::grid-worker.service runs {server.new}" in done.stdout
     # the same dispatch again, once it is idle
     assert server.check(server.old).returncode == 0 and server.switch(server.old).returncode == 0
     subprocess.run(["systemctl", "try-restart", "grid-worker"], env=server.env, check=True)
@@ -301,6 +310,61 @@ def test_a_leftover_marker_is_refused_kept_and_can_be_accepted(make) -> None:
     assert server.switch(server.old).returncode == 0
     clear = _step("Clear activation-in-progress marker")["if"]
     assert "always()" in clear and "steps.release_switch.outcome == 'success'" in clear
+
+
+def test_an_accepted_marker_does_not_cover_a_newer_one(make) -> None:
+    server = make()
+    marker = server.releases / ".activation-in-progress"
+    marker.write_text("label=a swapped_at=x\n")
+    assert server.check(server.old, _code(server.check(server.old))).returncode == 0
+    marker.write_text("label=b swapped_at=x\n")
+    assert server.switch(server.old).returncode == 1
+    # and once more under the lock, for one that arrives after the second comparison
+    plan = json.loads((server.tmp / "release-switch.json").read_text())
+    locked = ["bash", str(server.work / "scripts" / "deploy_release_rollback.sh"), str(server.live),
+              "--schema-compatible", "--override-stuck-activation", "--switch", server.new, server.old, plan["state"]]
+    assert subprocess.run(locked, capture_output=True, check=False).returncode == 7
+    assert server.live.resolve().name == server.new and marker.read_text().startswith("label=b ")
+    marker.write_text("label=a swapped_at=x\n")
+    assert subprocess.run(locked, capture_output=True, check=False).returncode == 0
+    assert server.live.resolve().name == server.old
+
+
+def test_a_database_change_between_check_and_switch_refuses(make) -> None:
+    server = make(migrate=True)
+    assert server.check(server.old, _code(server.check(server.old))).returncode == 0
+    server.env["FAKE_DB"] = "one"
+    refused = server.switch(server.old)
+    assert refused.returncode == 1 and "changed since the check" in refused.stdout
+    assert server.live.resolve().name == server.new
+
+
+def test_a_service_that_dies_in_its_restart_fails_this_run_and_the_next(make) -> None:
+    server = make()
+    server.unit("grid-extractor", broken=True)
+    assert server.check(server.old, _code(server.check(server.old))).returncode == 0
+    assert server.switch(server.old).returncode == 0
+    done = server.finish(server.old)
+    assert done.returncode == 1 and "grid-extractor.service could not be restarted" in done.stdout
+    assert "::error::grid-extractor.service is not running (failed/failed)" in done.stdout
+    again = server.check(server.old)
+    assert again.returncode == 5 and "grid-extractor.service ran before this switch" in again.stdout
+    # accepting that it stays down, or having started it, lets the second run finish
+    assert server.check(server.old, _code(again)).returncode == 0
+    assert server.switch(server.old).returncode == 0
+    assert "is not running, as accepted" in server.finish(server.old).stdout
+    server.unit("grid-extractor")
+    assert server.check(server.old).returncode == 0 and server.switch(server.old).returncode == 0
+    assert server.finish(server.old).returncode == 0
+
+
+def test_a_deploy_service_that_stopped_is_not_passed_over(make) -> None:
+    server = make()
+    server.unit("grid-coordinator", broken=True)
+    assert server.check(server.old).returncode == 0 and server.switch(server.old).returncode == 0
+    subprocess.run(["systemctl", "try-restart", "grid-coordinator"], env=server.env, check=False)
+    done = server.finish(server.old)
+    assert done.returncode == 1 and "::error::grid-coordinator.service is not running" in done.stdout
 
 
 def test_a_switch_that_died_before_the_move_can_be_repeated(make) -> None:
@@ -349,7 +413,7 @@ def test_a_deploy_that_lands_in_between_is_not_undone(make) -> None:
     (server.releases / third).mkdir()
     server.live.unlink()
     server.live.symlink_to(server.releases / third)
-    assert server.switch(server.old).returncode == 7
+    assert server.switch(server.old).returncode == 1
     assert server.live.resolve().name == third
 
 
@@ -360,6 +424,10 @@ def test_report_names_a_service_left_on_an_old_release(make) -> None:
     done = server.step("Report services left on another release", server.new)
     assert done.returncode == 0
     assert "::warning::grid-extractor.service" in done.stdout and "grid-api" not in done.stdout
+    assert _step("Report services left on another release")["continue-on-error"] is True
+    (server.bin / "systemctl").write_text("#!/bin/sh\nexit 1\n")
+    broken = server.step("Report services left on another release", server.new)
+    assert broken.returncode == 0 and "services not compared" in broken.stdout
 
 
 def test_revisions_of_this_repository_are_readable() -> None:

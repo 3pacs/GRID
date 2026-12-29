@@ -54,7 +54,7 @@
 # that no deploy is actually running -- never inferred from elapsed time.
 #
 # Usage: deploy_release_rollback.sh <live_path> --schema-compatible [--override-stuck-activation]
-#                                   [--switch <from_sha> <to_sha>]
+#                                   [--switch <from_sha> <to_sha> <state>]
 #
 # This script only repoints <live_path>. It restarts nothing, so every running
 # service keeps the code it started with. To step GRID back and have the
@@ -69,7 +69,10 @@
 # already live because of the last --switch, only the marker below is renewed,
 # so a run whose restarts failed can be repeated. It records the move in
 # <live_path>.releases/.last-switch and writes .activation-in-progress for
-# <to_sha>; the caller clears that marker, as after a deploy.
+# <to_sha>; the caller clears that marker, as after a deploy. <state> is the
+# hash of .activation-in-progress, .previous-release and .last-switch as they
+# were checked (deploy_state in scripts/release_switch.py). It is compared under
+# the lock, so --override-stuck-activation covers that marker and no newer one.
 #
 # Reads <live_path>.releases/.previous-release (written by
 # deploy_release_swap.sh after every successful swap) and repoints
@@ -90,7 +93,7 @@
 set -euo pipefail
 
 if [ "$#" -lt 1 ]; then
-  echo "usage: $0 <live_path> --schema-compatible [--override-stuck-activation] [--switch <from_sha> <to_sha>]" >&2
+  echo "usage: $0 <live_path> --schema-compatible [--override-stuck-activation] [--switch <from_sha> <to_sha> <state>]" >&2
   exit 2
 fi
 
@@ -101,21 +104,27 @@ SCHEMA_ACK="false"
 OVERRIDE_STUCK="false"
 SWITCH_FROM=""
 SWITCH_TO=""
+SWITCH_STATE=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --schema-compatible) SCHEMA_ACK="true" ;;
     --override-stuck-activation) OVERRIDE_STUCK="true" ;;
     --switch)
       if [[ ! "${2:-}" =~ ^[0-9a-f]{40}$ ]] || [[ ! "${3:-}" =~ ^[0-9a-f]{40}$ ]] || [ "$2" = "$3" ]; then
-        echo "--switch needs two different 40-character commits: <from_sha> <to_sha>" >&2
+        echo "--switch needs two different 40-character commits: <from_sha> <to_sha> <state>" >&2
+        exit 2
+      fi
+      if [[ ! "${4:-}" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "--switch needs the hash of the deploy records that were checked: <from_sha> <to_sha> <state>" >&2
         exit 2
       fi
       SWITCH_FROM="$2"
       SWITCH_TO="$3"
-      shift 2
+      SWITCH_STATE="$4"
+      shift 3
       ;;
     *)
-      echo "usage: $0 <live_path> --schema-compatible [--override-stuck-activation] [--switch <from_sha> <to_sha>]" >&2
+      echo "usage: $0 <live_path> --schema-compatible [--override-stuck-activation] [--switch <from_sha> <to_sha> <state>]" >&2
       echo "unrecognized argument: $1" >&2
       exit 2
       ;;
@@ -170,6 +179,19 @@ fi
 
 LAST_SWITCH="${RELEASES_DIR}/.last-switch"
 if [ -n "$SWITCH_TO" ]; then
+  state_now="$(
+    for name in .activation-in-progress .previous-release .last-switch; do
+      if [ -e "${RELEASES_DIR}/${name}" ]; then
+        echo "$name $(sha256sum < "${RELEASES_DIR}/${name}" | cut -d' ' -f1)"
+      else
+        echo "$name absent"
+      fi
+    done | sha256sum | cut -d' ' -f1
+  )"
+  if [ "$state_now" != "$SWITCH_STATE" ]; then
+    echo "refusing to switch: a deploy record in $RELEASES_DIR changed since it was checked" >&2
+    exit 7
+  fi
   live_now="$(readlink -f "$LIVE_PATH" 2>/dev/null || true)"
   recorded="$(cat "$MARKER" 2>/dev/null || true)"
   switched="$(cat "$LAST_SWITCH" 2>/dev/null || true)"

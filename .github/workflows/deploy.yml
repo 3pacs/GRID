@@ -55,7 +55,7 @@ on:
         required: false
         default: false
       rollback_to:
-        description: 'Go back to a release that is still on the server instead of deploying: its full 40-character commit. Builds nothing and never touches the database. Leave empty for a deploy. See docs/SERVER-SERVICES.md, "Going back to an older release".'
+        description: 'Go back to a release that is still on the server instead of deploying: its full 40-character commit. Builds nothing and runs no database migration. Leave empty for a deploy. See docs/SERVER-SERVICES.md, "Going back to an older release".'
         type: string
         required: false
         default: ''
@@ -250,6 +250,7 @@ jobs:
         if: ${{ inputs.rollback_to }}
         run: |
           set -euo pipefail
+          . "$GITHUB_WORKSPACE/scripts/source_grid_env.sh"
           python3 scripts/release_switch.py switch --live-path "$DEPLOY_PATH" --state "$RUNNER_TEMP/release-switch.json"
 
       # Installed units silently kept stale ExecStart/Environment lines after a
@@ -1484,10 +1485,13 @@ jobs:
         if: ${{ always() && steps.release_switch.outcome == 'success' }}
         run: |
           set -euo pipefail
-          python3 scripts/release_switch.py restart-others --live-path "$DEPLOY_PATH" --state "$RUNNER_TEMP/release-switch.json"
-          python3 scripts/release_switch.py census --live-path "$DEPLOY_PATH" --state "$RUNNER_TEMP/release-switch.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=0
+          python3 scripts/release_switch.py restart-others --live-path "$DEPLOY_PATH" --state "$RUNNER_TEMP/release-switch.json" || rc=1
+          python3 scripts/release_switch.py census --live-path "$DEPLOY_PATH" --state "$RUNNER_TEMP/release-switch.json" | tee -a "$GITHUB_STEP_SUMMARY" || rc=1
+          exit "$rc"
 
       - name: Report services left on another release
+        continue-on-error: true  # a report never fails a healthy deploy
         if: ${{ !inputs.rollback_to && (github.event_name == 'push' || inputs.do_restart == true) }}
         run: python3 scripts/release_switch.py report --live-path "$DEPLOY_PATH"
 

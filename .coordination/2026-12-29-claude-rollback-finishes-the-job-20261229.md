@@ -11,7 +11,8 @@
   against that commit. Normal deploys gain one warning-only report.
 - `scripts/release_switch.py` (new): the comparison before a switch, the restart of services a
   deploy leaves alone, and the check of what each service runs afterwards.
-- `scripts/deploy_release_rollback.sh`: `--switch <from> <to>`, used by the workflow. Without it the
+- `scripts/deploy_release_rollback.sh`: `--switch <from> <to> <state>`, used by the workflow.
+  It refuses under the lock when a deploy record differs from the one that was checked. Without it the
   script behaves as before, and now says that it restarted nothing.
 - `docs/SERVER-SERVICES.md`, `docs/DEPLOY.md`.
 

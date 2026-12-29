@@ -28,22 +28,27 @@ debugging on the server).
 ## Going back to an older release
 
 Dispatch `.github/workflows/deploy.yml` on `main` with `rollback_to` set to the full commit of the
-release to go to. It needs the owner's word, like any release. It builds nothing and never touches
-the database. It:
+release to go to. It needs the owner's word, like any release. It builds nothing and runs no database
+migration (the restarted services read and write as usual). It:
 
 1. **Compares** the older release with the live one (`scripts/release_switch.py preflight`) and
    refuses, changing nothing, when switching files would leave a difference: database changes the
    older code does not know or needs and lacks (or an unreadable database), Python package files
    (all releases share the installed packages), services the usual restarts skip, or a deploy that
    never finished. The refusal prints the list and a code. Once each line has been checked, run it
-   again with `rollback_accept=<code>`; the code is only good for exactly that list.
+   again with `rollback_accept=<code>`. The code is bound to that list, the database revision, the
+   package files and the exact deploy records, so any change needs a new look and a new code.
 2. **Switches** `/data/grid_v4/grid_release` under the deploy lock
-   (`scripts/deploy_release_rollback.sh --switch`). A deploy that landed in between makes it refuse.
+   (`scripts/deploy_release_rollback.sh --switch`), after comparing once more. A deploy, a marker or
+   anything else that changed in between makes it refuse.
 3. **Restarts and checks** the same services as a deploy, each against the older commit.
 4. **Moves the rest.** Another service set to the live path that ran the abandoned release is
    restarted too. One pinned to that release (grid-scheduler, grid-intelligence, grid-realtime)
-   stays on it with a warning. The run fails if any other service still runs the abandoned release,
-   for example a grid-worker too busy to be drained; dispatch the same rollback again once it is idle.
+   stays on it with a warning, and one that already ran another release is named and left alone. The
+   run fails unless every other service that was running is up on the older release. A grid-worker too
+   busy to be drained fails it, for example; dispatch the same rollback again once it is idle. A
+   service that died in the first try is listed in the second, and has to be started by hand or
+   accepted as down.
 
 It can go to the release before the live one, and forward again to the release it left (same
 dispatch, with that commit), without a rebuild.
