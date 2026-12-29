@@ -373,3 +373,17 @@ def test_capture_hold_is_the_routine_pulls_hold() -> None:
 def test_flag_combinations_are_refused(argv: list[str], tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         bf.main([*argv, "--report-out", str(tmp_path / "r.json")])
+
+
+def test_a_forward_test_keeps_its_names_until_its_verdict_day(tmp_path: Path) -> None:
+    (tmp_path / "forward-1.json").write_text(json.dumps({"verdict_on": "2027-06-15", "etfs": ["SPY"], "stocks": ["GONE", "BRK-B"]}))
+    (tmp_path / "forward-2.json").write_text("not json")
+    assert TiingoPuller.forward_test_tickers(date(2027, 6, 15), tmp_path) == ["BRK-B", "GONE", "SPY"]
+    assert TiingoPuller.forward_test_tickers(date(2027, 6, 16), tmp_path) == []
+    assert TiingoPuller.forward_test_tickers(date(2027, 6, 15), tmp_path / "none") == []
+
+
+def test_the_routine_list_holds_the_forward_tests_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert len(TiingoPuller.forward_test_tickers(date(2027, 1, 4))) == 505
+    monkeypatch.setattr(TiingoPuller, "forward_test_tickers", staticmethod(lambda: ["LEFTIDX"]))
+    assert "LEFTIDX" in TiingoPuller.default_tickers()

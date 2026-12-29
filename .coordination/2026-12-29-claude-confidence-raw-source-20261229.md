@@ -4,3 +4,4 @@
   - Changed after Codex's review at 57664356: the first version stated unproven calls at 0.5 or lower. That would have skipped the guard's high-confidence checks and scored a label as a 50% forecast, so it is gone.
   - Verified: unit tests, both scorecard replays, the guard, and the rebuild on a local PostgreSQL 16.
   - Left: the operational curve still learns from its own output; replacing it is a separate reviewed change. Codex's accept, the coordinator's ACK and Anik's yes.
+  - After #1948, #1943 and #1947: main e95d76ed is merged in. #1948 and this branch each added one file to the PostgreSQL manifest, so its three stated counts are now 66 files in 65 databases. No product code changed in the merge.

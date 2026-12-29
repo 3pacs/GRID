@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 
 from contracts.financial_signal_guard import is_financial_divergence_signal
-from contracts.handlers import journal, oracle_signals, trust
+from contracts.handlers import journal
 from contracts.schemas import SignalFired
 
 
@@ -36,8 +36,8 @@ _BLOCKED_MARKERS = [
         id="conflicting-type-and-source",
     ),
 ]
-_HANDLERS = [oracle_signals.on_signal_fired, trust.on_signal_fired, journal.on_signal_fired]
-_HANDLER_IDS = ["oracle", "trust", "journal"]
+_HANDLERS = [journal.on_signal_fired]
+_HANDLER_IDS = ["journal"]
 
 
 @pytest.mark.parametrize("markers", _BLOCKED_MARKERS)
@@ -123,30 +123,11 @@ def test_unrelated_events_keep_existing_mocked_effects(
     assert not is_financial_divergence_signal(event)
     handler(event, engine=engine)
 
-    if handler is trust.on_signal_fired:
-        register.assert_called_once()
-        args, kwargs = register.call_args
-        assert args == (engine,)
-        assert kwargs["source_type"] == source
-        assert kwargs["signal_type"] == ("BUY" if strength > 0 else "SELL")
-        assert kwargs["signal_value"] is None
-        assert kwargs["metadata"]["strength"] == strength
-        assert engine.mock_calls == []
-    elif handler is oracle_signals.on_signal_fired:
-        register.assert_not_called()
-        engine.begin.assert_called_once()
-        conn.execute.assert_called_once()
-        statement, params = conn.execute.call_args.args
-        assert "INSERT INTO signal_sources" in str(statement)
-        assert params["st"] == "holder_overlap"
-        assert params["si"] == source
-        assert params["d"] == ("BUY" if strength > 0 else "SELL")
-    else:
-        register.assert_not_called()
-        engine.begin.assert_called_once()
-        assert conn.execute.call_count == 2
-        statement, params = conn.execute.call_args.args
-        assert "INSERT INTO decision_journal" in str(statement)
-        assert params["state"] == "PROVISIONAL_HOLDER_OVERLAP"
-        assert json.loads(params["cf"])["source"] == source
-        assert params["cid"] == str(event.event_id)
+    register.assert_not_called()
+    engine.begin.assert_called_once()
+    assert conn.execute.call_count == 2
+    statement, params = conn.execute.call_args.args
+    assert "INSERT INTO decision_journal" in str(statement)
+    assert params["state"] == "PROVISIONAL_HOLDER_OVERLAP"
+    assert json.loads(params["cf"])["source"] == source
+    assert params["cid"] == str(event.event_id)

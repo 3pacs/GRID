@@ -9,12 +9,9 @@ that class. Heavy behaviour stays in ``intelligence/trust_scorer.py``.
 """
 from __future__ import annotations
 
-from datetime import timezone
 from typing import TYPE_CHECKING
 
 from loguru import logger as log
-
-from contracts.financial_signal_guard import is_financial_divergence_signal
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Engine
@@ -22,19 +19,8 @@ if TYPE_CHECKING:
     from contracts.schemas import (
         PostmortemCompleted,
         PredictionScored,
-        SignalFired,
     )
 
-
-#: Threshold below which a SignalFired contract is treated as registration
-#: only — we still write the row to the trust scorer's tracking table but
-#: do not nudge ``SIGNAL_TRUST_DELTA``.
-_TRUST_REGISTER_MIN_STRENGTH: float = 0.0  # always register
-
-#: Mapping from contract ``signal_type`` to trust scorer's BUY/SELL idiom.
-#: Anything else is registered as a generic event row (no direction).
-_BUY_SIGNAL_TYPES: frozenset = frozenset({"BUY", "buy", "LONG", "long"})
-_SELL_SIGNAL_TYPES: frozenset = frozenset({"SELL", "sell", "SHORT", "short"})
 
 #: A weak ``EdgeValidated`` lowers cross_lens trust once, in
 #: ``contracts.handlers.edges.on_edge_validated`` (owner decision 2026-12-22).
@@ -104,110 +90,3 @@ def on_postmortem_completed(
         "trust.on_postmortem_completed: {pid}: {w} wrong, {r} right, {n} lowered",
         pid=evt.prediction_id, w=len(grades.wrong), r=len(grades.right), n=lowered,
     )
-
-
-def on_signal_fired(
-    evt: "SignalFired", *, engine: "Engine"
-) -> None:
-    """Register a fired signal into the trust scorer's signal_sources table.
-
-    The §7.3 design names this as the third handler on ``SignalFired``
-    (after ``oracle_signals`` and ``journal``). It delegates to
-    ``trust_scorer.register_signal`` so the Bayesian beta posterior has a
-    row to deposit outcomes against once the prediction is scored.
-
-    ``signal_value`` is deliberately left ``None``. On ``register_signal``
-    that argument is the *price at signal time* — ``score_pending_signals``
-    reads it back as the entry price of the outcome return — so the
-    scorer must fetch the point-in-time close itself. The signed strength
-    travels in ``metadata["strength"]`` only.
-
-    Best-effort: ``register_signal`` already swallows DB failures and
-    returns ``None`` on unrecognised source types.
-    """
-    # Block delayed/replayed financial events before imports or side effects.
-    # Producer suppression alone cannot stop already-created contracts.
-    if is_financial_divergence_signal(evt):
-        return
-
-    from intelligence.trust_scorer import register_signal
-
-    source = getattr(evt, "source", "") or ""
-    signal_type_raw = getattr(evt, "signal_type", "") or ""
-    ticker = getattr(evt, "ticker", None)
-    strength = float(getattr(evt, "strength", 0.0) or 0.0)
-    raw_row_ids = list(getattr(evt, "raw_row_ids", None) or [])
-
-    if not source or not ticker:
-        log.debug(
-            "trust.on_signal_fired: missing source/ticker, skipping "
-            "(src={s}, t={t})",
-            s=source, t=ticker,
-        )
-        return
-
-    # Normalise signal_type to BUY/SELL for register_signal which requires
-    # a direction. If we cannot infer one, derive from sign of strength.
-    if signal_type_raw in _BUY_SIGNAL_TYPES:
-        direction = "BUY"
-    elif signal_type_raw in _SELL_SIGNAL_TYPES:
-        direction = "SELL"
-    elif strength > 0:
-        direction = "BUY"
-    elif strength < 0:
-        direction = "SELL"
-    else:
-        log.debug(
-            "trust.on_signal_fired: cannot infer direction (sig_type={st}, "
-            "strength=0.0), skipping",
-            st=signal_type_raw,
-        )
-        return
-
-    source_id = signal_type_raw or source
-    metadata = {
-        "contract_event_id": str(getattr(evt, "event_id", "")),
-        "contract_signal_id": str(getattr(evt, "signal_id", "")),
-        "raw_row_ids": raw_row_ids,
-        "strength": strength,
-    }
-
-    # Date the row by when the signal fired, not by when this handler ran: a
-    # delayed or replayed event must be priced and scored from its own time.
-    # In UTC, because register_signal takes the calendar day off this value.
-    fired_at = getattr(evt, "timestamp", None)
-    if fired_at is not None:
-        fired_at = (
-            fired_at.replace(tzinfo=timezone.utc)
-            if fired_at.tzinfo is None
-            else fired_at.astimezone(timezone.utc)
-        )
-
-    # Never pass the strength as ``signal_value``: the scorer would price
-    # the row off a 0-1 "close", so every BUY scored CORRECT and every SELL
-    # WRONG whatever the market did. ``None`` makes register_signal fetch
-    # the PIT close for ``signal_date``.
-    try:
-        row_id = register_signal(
-            engine,
-            source_type=source,
-            source_id=source_id,
-            ticker=ticker,
-            signal_type=direction,
-            signal_date=fired_at,
-            signal_value=None,
-            metadata=metadata,
-        )
-    except Exception as exc:
-        log.warning(
-            "trust.on_signal_fired({src}/{t}): {e}",
-            src=source, t=ticker, e=str(exc),
-        )
-        return
-
-    log.info(
-        "trust.on_signal_fired: src={s} t={t} dir={d} strength={x:+.3f} "
-        "row_id={r}",
-        s=source, t=ticker, d=direction, x=strength, r=row_id,
-    )
-
