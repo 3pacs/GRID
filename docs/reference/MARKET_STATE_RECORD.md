@@ -1,4 +1,4 @@
-# Market-state record (market-state/7)
+# Market-state record (market-state/8)
 
 One machine-readable row per session in `market_state_daily`: every state variable reported against its own trailing
 baseline, so each reads as "this far above or below its normal". Code: `intelligence/regime/market_state.py`
@@ -81,6 +81,7 @@ display only (owner's decision, bring-up plan rev 100).
   | `fred_vintages` (`load(fetched_by=)`) | `fetched_at` at or before the cutoff. Each version's live interval is rebuilt from the versions known then: it ends the day before the next one, or is open. The stored `realtime_end` is never read, because a later refresh extends it in place. |
   | `dealer_gex_daily` | `created_at` at or before the cutoff; a row without one is not known |
   | desk `desk_state` (market-state/6) | the row's `computed_at` at or before the cutoff; the desk writer's own clock, not proof of visibility (see "Sectors group") |
+  | S&P 500 member file (market-state/8) | not cut. The file keeps no history, so breadth under a cutoff uses the members the file lists now; the member closes are `raw_series` rows and are cut as above |
   | resolved `spy_full` | not read. `resolved_series` has no write clock (the resolver stamps `release_date` with the raw pull date), so SPY comes from `YF:SPY:close` by `pull_timestamp`. That is the record's own fallback basis, and `spy_basis` names it. |
 
   A read with no clock that can prove GRID held a row by the cutoff is not used. A later quarantine
@@ -338,9 +339,9 @@ with them. Code: `intelligence/regime/spells.py`; tests `tests/test_market_state
 | policy_response | stress_front_end_eased / _partly_eased / _not_eased / no_stress / unknown | VIX z beside mean easing z of ust_2y_change_5d and fed_path_change_5d, one window of closes; descriptive | — |
 | volatility | variance_risk_premium (market-state/4) | CBOE:VIX² − 252 × mean squared SPY log return over the trailing 21 returns (22 closes) × 100², squared vol points; trailing, not a forecast | daily fast |
 | cross_asset | stock_bond_corr (market-state/4) | 60-session correlation of SPY and TLT daily returns, each return taken between consecutive dates on which both closes are stored; TLT = `YF:TLT:adj_close`, TIINGO only (yfinance's TLT rows hold another instrument's prices). The legs are on different price bases (SPY on the record's `spy_basis`, TLT on Tiingo's adjusted close), so dividends can enter one leg and not the other; on daily returns the gap is small but not zero | daily fast |
-| pending | breadth (#1311) | share of S&P 500 members above their 50-session average: `features/true_breadth.py` computes it, but the record has no known-at constituent price panel to read yet | — |
+| breadth | breadth (market-state/8) | share of S&P 500 members above their 50-session average (`features/true_breadth.py`), from the members' TIINGO `YF:<T>:adj_close` rows on the pinned XNYS sessions; see "Breadth" | daily fast |
 
-Pending (listed in every record as `pending`): release surprise (no consensus source yet), earnings surprise, breadth.
+Pending (listed in every record as `pending`): release surprise (no consensus source yet), earnings surprise.
 
 A variable with some history but less than its baseline needs is `no_baseline`: value and observation date, no z or
 label. Dealer gamma reads that way until ~120 sessions of registered captures exist (around spring 2027).
@@ -396,6 +397,66 @@ read from a published schedule. A date the session table cannot derive is left o
 - **Not included.** The Treasury refunding dates (their own block, next section), the auction schedule and official
   release times of day: each needs a published source, not a rule.
 - Rows written before market-state/5 have no `flow_events`.
+
+## Breadth (market-state/8, #1311)
+
+`breadth` is the share of S&P 500 members whose close is above their own 50-session average, between 0 and 1. The
+arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies the prices and the sessions.
+
+- **Prices.** Every ticker that was a member on any day of the last 480 calendar days (252 sessions of baseline plus
+  the 50-session average) is read once: `YF:<T>:adj_close`, TIINGO only, through `read_window_known_at` with the
+  same next-business-day modeled lag as the record's other daily closes. A class share is stored with a dash
+  (`BRK.B` is `YF:BRK-B:adj_close`).
+- **Share basis (basis-break/1).** A stored member close is on the basis of the day it was first pulled
+  (`docs/reference/PRICE_PANEL_BASIS.md`, "First-pull semantics"). A later split is not in the earlier rows, and
+  rows backfilled in one pull share that pull's basis, so one ticker's closes can change basis inside a
+  50-session window.
+  - **Removed:** the first session after a recorded split (`YF:<T>:split_factor`, any source, pulled by the
+    record's cutoff). That leaves the ticker without a 50-session average, and so not observed, until 50 sessions
+    on one basis follow. The receipt lists each one (`sessions_removed`).
+  - **Kept and reported:** a close below 0.7 or above 1.4 times the ticker's previous stored close, with no
+    recorded split at that close or the one before or after it. It may be an unrecorded split or a real one-day
+    move, and a real fall is information, so the ticker stays in the series. The receipt lists each one with its
+    ratio (`unverified_jumps`) and gives the reported session's breadth with those tickers left unobserved as
+    well (`reported_session_with_jumps_also_removed`), so a reader sees how much rides on them.
+  - **Limits, also in the receipt:** if a kept jump is an unrecorded split, that one ticker is misread for up to
+    49 sessions (about 0.2 points of breadth); a split too small to be a jump and not recorded in time is not
+    seen at all; a recorded split inside rows that already share one basis (one backfill pull) is removed all the
+    same, because the rule cannot tell the two cases apart; dividends are not re-based, so the closes behave as
+    unadjusted closes around an ex-dividend date.
+- **Sessions.** The closes are put on the pinned XNYS sessions before anything rolls. A stored row dated a closed
+  day is dropped and counted (`off_session_rows_dropped`, which keeps the count and the newest five dates): a vendor can serve a carried bar on a holiday, and one
+  extra row would shift every later 50-row window by a day. A session a ticker has no close for stays empty, so
+  that ticker has no 50-session average until 50 full sessions follow and counts as not observed.
+- **Members.** Each day counts the members of that day, from `config/sp500_membership.json`. The file is read
+  once per record: the bytes hashed in the receipt are the members used, even if the file is replaced mid-read. A day past the
+  file's last known day (the later of `covers_to` and `checked_through`) has no members and no value. Nothing runs
+  the file's builder on a schedule yet, so that day moves only when someone runs it.
+- **Unknown, never guessed.** Below 95 % of members observed, the day has no value (478 of 503 passes, 477 does
+  not). The variable then shows the last day that had one, and reads `stale` once that is more than 2 sessions old.
+  In `source_lineage.member_panel`, `latest_session` gives the record's own session (member count, observed
+  count and reason) and `reported_session` gives the same for the session the variable reports.
+- **Timing.** The record for a session reads to the end of that UTC day. The members' closes for the session are
+  pulled after that, so the newest breadth in a decision record is normally the session before (1 session old).
+- **Receipt.** `source_lineage.member_panel` (`market-state-member-panel/1`) is one receipt for the whole panel:
+  tickers read, rows read on sessions, a sha256 over every one of those rows (series, date, value, source, pull
+  time, known-at time and basis; by ticker, then date; a close later removed as a basis break is still counted
+  and hashed), how many rows were pulled against modeled, the calendar, and the member
+  file's sha256, `covers_to` and `checked_through`. It is a fingerprint of what was selected, not custody.
+- **The member file is a current view.** It keeps only its newest state: it does not say what it listed on an
+  earlier day, and a change its source lists late rewrites days already read. The receipt says so (`view:
+  current`). A live read may use it. A read that grades a past decision cannot prove these were the members GRID
+  knew then, and must say so or withhold breadth.
+- **Cost, measured read-only on production on 2026-12-29:** 542 tickers and 175,500 rows used. Dates stored before
+  May 2026 hold about 63 identical copies each from repeated backfill pulls; later dates hold one row. About 35 to 50
+  seconds with the pages in memory and about 5 minutes cold. The read runs for every record computed: the nightly
+  one, the provisional one at the close, and each day of a `--from`/`--to` range.
+- **History.** The lookback fixes how much history a record sees: the first session that can have a value is the
+  50th session of the 480-day window, so each record holds about 280 values, which is above the 252-session
+  baseline. On production the record dated 2026-12-28 had 281, from 2025-11-12; 15 sessions were removed as
+  recorded splits and 10 jumps were kept and listed, all more than 50 sessions old, so the reported value was the
+  same with and without them. Rows written before market-state/8 have no `breadth`, and none is rewritten to
+  add it.
 
 ## Treasury dates (treasury-calendar/1, market-state/7, #1310)
 
