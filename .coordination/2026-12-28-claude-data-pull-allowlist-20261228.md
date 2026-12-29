@@ -1,0 +1,4 @@
+- 2026-12-28 claude, branch `claude/data-pull-allowlist-20261228`, base origin/main 19e73cee. Closes the `DATA_PULL` follow-up in `docs/security/compute-coordinator-auth.md` §7:
+  - `scripts/worker.py`: `run_data_pull` runs only names in `DATA_PULL_SCRIPTS`, which is empty. Nothing in the repo submits this job type.
+  - Tests: `tests/test_worker_data_pull_allowlist.py`.
+  - Left: review, Codex's accept, coordinator ACK, Anik's word. The merge deploys and restarts `grid-worker` on grid-svr. Check first that no `DATA_PULL` job from outside the repo is expected to run.

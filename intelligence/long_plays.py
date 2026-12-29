@@ -530,7 +530,7 @@ def _why(
     else:
         tailwind = "no named tailwind"
     runway = _finite(runway_months)
-    if runway is not None and runway > 0:
+    if runway is not None and runway >= 0:
         tailwind = f"{tailwind}; runway {runway:.0f} mo"
     if projection_3y:
         p50 = projection_3y.get("p50_multiple")

@@ -1,0 +1,7 @@
+- 2026-12-29 claude, branch `claude/conviction-card-colours-20261229`, base origin/main c0d6e4d22. PWA source and tests only. Two follow-ups of GRID #1926.
+  - Why: the conviction card took `colors.success`, `colors.warning` and `colors.danger` from `styles/shared.js`, and the sweep panel took `colors.primary`. None of the four exists, so those badges, the error text and the selected sweep row had no colour, and nothing failed.
+  - `DetailPanel.jsx`: high is green, medium yellow, no trade red, the error red. Low is plain text colour, because the muted grey it had is below 4.5:1 on its badge. The model counts say "of the 10 heaviest (14 in all)" when the server's counts cover fewer models than the total.
+  - `SweepPanel.jsx`: the selected row uses the accent colour.
+  - `paletteNames.test.js` (new): every `colors.<name>` a file reads from the shared palette must exist in every theme, and the verdict badges keep 4.5:1 in all three.
+  - Not changed: verdicts, tickets, thresholds, the API. Muted grey text elsewhere in the panel is below 4.5:1 too and stays as it was.
+  - Not verified where this was written: `npm test` and `npm run build` (no `node_modules`), and a real browser. The palette check itself was run with plain node.

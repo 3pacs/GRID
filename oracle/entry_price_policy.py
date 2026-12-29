@@ -112,6 +112,8 @@ def is_divisible_entry_price(entry_price: Any) -> bool:
 # A delayed, observed benchmark is not an executable fill. Legacy prices are
 # never admitted by inferring a quote clock from their date or capture rows.
 QUOTE_REFERENCE_POLICY = "oracle_observed_reference_v1"
+# ``options_recommendations.entry_reference`` (:func:`entry_reference`).
+ENTRY_REFERENCE_POLICY = "options_entry_reference_v1"
 # Why a prediction abstained, on the row itself (``flow_context``). The Oracle
 # writes this kind when it had no qualified entry quote at the decision: the
 # one case a fresh capture a few minutes later can change. Any other reason to
@@ -243,6 +245,58 @@ def load_quote_reference(
     if reason:
         receipt.update(status="unavailable", reason=reason)
     return receipt
+
+
+def read_entry_quotes(conn: Any, tickers: list[str] | None = None) -> dict[str, dict[str, Any]]:
+    """The stock quote receipts readable now, by ticker, for a decision that is about to be made.
+
+    Read them, then stamp the decision: ``read_observed_at`` is then the proof that a quote was visible
+    at the decision, which ``registered_at`` alone can't give. Only a capture completed within the quote
+    age limit can qualify, so other tickers are left out.
+    """
+    as_of = datetime.now(timezone.utc)
+    rows = conn.execute(visible_sql("""
+        SELECT DISTINCT ticker FROM """ + VISIBLE_CAPTURE_BATCHES + """ b
+        WHERE capture_completed_at >= :oldest AND capture_completed_at <= :as_of
+    """), {"oldest": as_of - timedelta(seconds=QUOTE_MAX_AGE_SECONDS), "as_of": as_of}).fetchall()
+    captured = {row[0] for row in rows}
+    if tickers is not None:
+        captured &= set(tickers)
+    return {ticker: load_quote_reference(conn, ticker, as_of=as_of) for ticker in sorted(captured)}
+
+
+def entry_reference(receipt: dict[str, Any] | None, *, underlying_price: Any, decided_at: datetime) -> dict[str, Any]:
+    """What a recommendation stores: the price it was decided on and the receipt read before that, sound or not.
+
+    :func:`validate_entry_reference` says whether it proves the stock's price at the decision.
+    """
+    return {
+        "policy": ENTRY_REFERENCE_POLICY, "underlying_price": underlying_price,
+        "decided_at": decided_at.isoformat(),
+        "receipt": receipt or {"status": "unavailable", "policy": QUOTE_REFERENCE_POLICY,
+                               "reason": "no recent quote was read before the decision"},
+    }
+
+
+def validate_entry_reference(reference: Any, *, ticker: str, decided_at: datetime) -> str | None:
+    """Why a stored entry reference is not the stock's proven price at the decision, or None.
+
+    The receipt must hold at the decision itself, its own database read included: a quote registered
+    before the decision and read after it may have become visible in between.
+    """
+    if not isinstance(reference, dict) or reference.get("policy") != ENTRY_REFERENCE_POLICY:
+        return "no entry reference was stored with the recommendation"
+    decided = _aware_clock(reference.get("decided_at"))
+    if decided is None or decided != _aware_clock(decided_at):
+        return "the stored entry reference is not of this decision"
+    receipt = reference.get("receipt")
+    reason = validate_quote_reference(receipt, as_of=decided, ticker=ticker)
+    if reason:
+        return "stored entry reference: " + reason
+    price = reference.get("underlying_price")
+    if not is_divisible_entry_price(price) or round(float(price), 4) != round(float(receipt["price"]), 4):
+        return "the stored quote is not the price the recommendation was decided on"
+    return None
 
 
 def tracking_reference_return(

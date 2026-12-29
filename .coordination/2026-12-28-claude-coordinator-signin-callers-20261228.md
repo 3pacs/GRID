@@ -1,0 +1,6 @@
+- 2026-12-28 claude, branch `claude/coordinator-signin-callers-20261228`, base origin/main 19e73cee. Source left to do before coordinator sign-in can be enforced (`docs/security/compute-coordinator-auth.md` §5, step 1). Sign-in stays `off`; no key, setting or service was touched:
+  - `scripts/edge_ui.py` signs its six calls. A result the coordinator refuses now stays open and the page says so; before, it was shown as completed.
+  - `scripts/compute_coordinator.py`: `complete_job` checks the job's owner before the `already_recorded` acknowledgement (the note left open in the review of #1877). `off` is unchanged.
+  - `scripts/coordinator_keys.py`: issues, rotates and revokes keys, sets the mode and prints the sign-in report, without showing a secret.
+  - Design page: edge_ui done, the assimilator retired, and each host's release to be checked before its key is issued.
+  - Left: review, Codex's accept, coordinator ACK, Anik's word. Keys, `report` and `enforce` are Anik's.

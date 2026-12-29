@@ -1,5 +1,14 @@
 # Synthesis evidence failure boundary
 
+> **Changed 2026-12-28 (3pacs/agent-handoffs#9, item 4).** A missing or invalid
+> *stress* check no longer turns a verdict into `no_trade`. It is unknown: the
+> verdict is kept, the reasons say it was not stress-tested, and the failure stays
+> in `stage_errors`. A call with no measured signal to perturb is the same case:
+> no score, label `unknown` (it used to read as robust at 1.00). The ticket stage's
+> own refusals are unchanged. The red team is
+> advisory since 2026-11-22. A failed prediction, provenance or pattern stage still
+> blocks. The rest of this page is the 2026-11-09 text.
+
 This source-only correction extends existing decision gateway and freshness code.
 It does not introduce a parallel intake, synthesis or evaluation architecture.
 It complements #1083 and #1090; validation protocol work remains under #960.

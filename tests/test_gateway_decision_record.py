@@ -307,14 +307,15 @@ def test_required_stage_failure_replays_to_the_same_no_trade(
     resp = dg.should_i_trade(MagicMock(), "NVDA", account_size_usd=1.0)
     assert resp.unified_verdict == "no_trade"
     (record,) = captured
-    assert record["outcome"]["required_errors"] == ["counterfactual_stress", "prediction", "provenance"]
+    assert record["outcome"]["required_errors"] == ["prediction", "provenance"]
+    assert "counterfactual_stress" in record["outcome"]["stage_errors"]  # recorded, not a veto
     assert record["decision_clock"]["status"] == "no_prediction"
     assert record["provenance"]["verdict"] is None and record["provenance"]["verdict_inputs"] is None
     replay = gdr.replay_record(_round_trip(record))
     assert replay.provenance_matches is None
     assert replay.unified_matches and replay.reasons_match
     assert replay.replayed_reasons[-1] == dg.required_stage_error_reason(
-        ["counterfactual_stress", "prediction", "provenance"]
+        ["prediction", "provenance"]
     )
 
 
@@ -337,7 +338,7 @@ def test_a_nonfinite_stress_score_is_stored_as_a_marker_and_replays(
 ) -> None:
     _stub_gateway(monkeypatch, stress_score=math.nan)
     resp = dg.should_i_trade(MagicMock(), "NVDA", account_size_usd=1.0)
-    assert resp.unified_verdict == "no_trade"
+    assert resp.unified_verdict == "medium"  # high, pattern 0.2 disagrees; stress unknown
     (record,) = captured
     assert record["stress"]["score"] == {"nonfinite": "nan"}
     text = gdr.canonical_json(record)  # allow_nan=False: would raise on a bare NaN

@@ -313,10 +313,12 @@ def detect_overlap_for_deal(
                 else None
             )
 
-            weaker = min(
-                v for v in (acq_val, tgt_val) if v is not None
-            ) if (acq_val is not None and tgt_val is not None) else 0.0
-            pre_flag = weaker >= min_position_usd
+            # An unknown leg cannot be shown to clear the floor; it is not 0.
+            pre_flag = (
+                acq_val is not None
+                and tgt_val is not None
+                and min(acq_val, tgt_val) >= min_position_usd
+            )
 
             quick_exit = False
             if pre_flag:
@@ -378,15 +380,20 @@ def _build_narrative(
     pre_flag: bool,
     quick_exit: bool,
 ) -> str:
-    """Human-readable summary for the dashboard drawer."""
-    acq_s = f"${acq_val / 1e6:.1f}M" if acq_val else "unknown"
-    tgt_s = f"${tgt_val / 1e6:.1f}M" if tgt_val else "unknown"
+    """Human-readable summary for the dashboard drawer.
+
+    A leg of unknown value (its filing's value unit is unsettled) was not
+    measured against the floor, so it is not called below it.
+    """
+    acq_s = f"${acq_val / 1e6:.1f}M" if acq_val is not None else "unknown"
+    tgt_s = f"${tgt_val / 1e6:.1f}M" if tgt_val is not None else "unknown"
     days_s = f"{days_before}d" if days_before is not None else "unknown"
-    verdict = (
-        "PRE-POSITIONED"
-        if pre_flag
-        else "overlap-below-threshold"
-    )
+    if pre_flag:
+        verdict = "PRE-POSITIONED"
+    elif acq_val is None or tgt_val is None:
+        verdict = "overlap-value-unknown"
+    else:
+        verdict = "overlap-below-threshold"
     exit_s = " + QUICK EXIT" if quick_exit else ""
     return (
         f"{filer} held {acquirer} ({acq_s}) and {target} ({tgt_s}) "

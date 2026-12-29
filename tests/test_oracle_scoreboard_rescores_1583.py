@@ -181,3 +181,18 @@ def test_the_api_exposes_the_basis() -> None:
     assert {m["name"]: m["rescored"] for m in board["models"]} == {"flow": 1, "macro": 0}
     assert {t["lookup_ticker"]: t["rescored"] for t in board["by_ticker"]} == {"AAPL": 1, "MSFT": 0}
     assert board["recording_cohorts"]["legacy"]["rescored"] == 1
+
+
+def test_always_up_reads_the_scoreboards_own_rows_and_rescores() -> None:
+    eng = _engine()
+    with eng.begin() as c:
+        c.execute(text("ALTER TABLE oracle_predictions ADD COLUMN direction TEXT"))
+        c.execute(text("ALTER TABLE oracle_predictions ADD COLUMN expected_move_pct REAL"))
+        c.execute(text("UPDATE oracle_predictions SET direction = 'PUT'"))
+    overall = sb.build_oracle_ticker_rollup(eng)["overall"]
+    with eng.connect() as c:
+        base = sb.always_up_baseline(c)
+    assert base["scored"] == base["compared"] == overall["scored"] == 6
+    assert base["oracle"]["accuracy"] == overall["accuracy"]
+    assert round(base["oracle"]["mean_signed_return_pct"], 2) == overall["mean_signed_return_pct"]
+    assert (base["always_up"]["hits"], base["always_up"]["partials"], base["down_calls"]) == (0, 0, 6)

@@ -654,6 +654,9 @@ export default function Globe() {
                                             </span>
                                             <span style={{ color: colors.text, fontFamily: colors.mono, fontWeight: 600 }}>
                                                 {fmtB(f.volume)}
+                                                {f.as_of && (
+                                                    <span style={{ color: colors.textMuted, fontWeight: 400 }}> {f.as_of.slice(0, 4)}</span>
+                                                )}
                                             </span>
                                         </div>
                                     );

@@ -1402,6 +1402,7 @@ class OracleEngine:
         """
         try:
             from oracle.model_factory import ModelFactory
+            from oracle.vote_size import signed_vote_size
             factory = ModelFactory(self.engine)
             raw = factory.get_signals_for_model(
                 model.name, datetime.now(timezone.utc), ticker=ticker,
@@ -1412,7 +1413,7 @@ class OracleEngine:
             signals = []
             for s in raw:
                 direction = s.get("direction", "neutral")
-                z = float(s.get("z_score") or s.get("value") or 0)
+                z = signed_vote_size(s)
                 conf = float(s.get("confidence", 0.5))
                 name = s.get("source_module", "unknown")
                 family = name.split(":")[1] if ":" in name else name

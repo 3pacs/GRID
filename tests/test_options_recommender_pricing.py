@@ -303,6 +303,65 @@ def test_decision_instant_is_generated_at_and_reaches_cross_asset(monkeypatch: p
     assert seen == {"run_date": RUN_WED, "decision_ts": decided}
 
 
+def test_the_entry_reference_holds_the_decided_price_and_the_quote_read_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timezone
+
+    decided = datetime(2026, 11, 18, 16, 0, tzinfo=timezone.utc)
+
+    def build(**kw):
+        rec_engine, db, gex = _gated_engine(monkeypatch, CROSS_ASSET={"status": "PASS", "reason": "aligned"})
+        return rec_engine._build_recommendation(_make_opp(spot=100.0), gex, db, run_date=RUN_WED, **kw)
+
+    quote = {"status": "measured", "price": 100.0}
+    ticker = build().ticker
+    rec = build(decision_ts=decided, entry_quotes={ticker: quote, "OTHER": {}})
+    assert rec.entry_reference == {
+        "policy": "options_entry_reference_v1", "underlying_price": 100.0, "decided_at": decided.isoformat(),
+        "receipt": quote,
+    }
+    # No recent quote for this ticker: that is stored too, with its reason.
+    assert build(decision_ts=decided, entry_quotes={}).entry_reference["receipt"]["status"] == "unavailable"
+    # Quotes were not read, or a replay of a date has no decision instant.
+    assert build(decision_ts=decided).entry_reference is None
+    assert build(entry_quotes={ticker: quote}).entry_reference is None
+
+
+def test_quotes_are_read_before_a_live_decision_is_stamped_and_never_stop_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    import discovery.options_scanner as scanner_mod
+    import trading.options_recommender as mod
+    from datetime import datetime, timezone
+
+    calls: list = []
+
+    class _NoIdeas:
+        def __init__(self, db_engine):
+            pass
+
+        def scan_all(self, tickers=None, min_score=0.0):
+            calls.append("scan")
+            return []
+
+    decided = datetime(2026, 11, 18, 16, 0, tzinfo=timezone.utc)
+    real = mod.decision_time
+    monkeypatch.setattr(scanner_mod, "OptionsScanner", _NoIdeas)
+    monkeypatch.setattr(mod, "decision_time", lambda *a: calls.append("decide") or real(*a))
+    monkeypatch.setattr(mod, "read_entry_quotes", lambda _conn, tickers: calls.append(("read", tickers)) or {})
+    rec_engine = OptionsRecommender(_FakeDb(_FakeConn(snapshots=[])))
+    rec_engine.generate_recommendations(tickers=["AAA"])
+    assert calls == [("read", ["AAA"]), "decide", "scan"]
+
+    calls.clear()
+    rec_engine.generate_recommendations(run_date=RUN_WED, decision_ts=decided)
+    assert calls == ["decide", "scan"]  # the instant is given, so a read now would come after it
+
+    def unreadable(*_a):
+        raise RuntimeError("capture registry unreadable")
+
+    calls.clear()
+    monkeypatch.setattr(mod, "read_entry_quotes", unreadable)
+    assert rec_engine.generate_recommendations() == [] and calls == ["decide", "scan"]
+
+
 # ── Defect 1: Target price must reprice via Black-Scholes (not delta=1) ─────
 
 
@@ -499,7 +558,7 @@ def test_defect4_optional_checks_constant_and_skip_allowed() -> None:
     optional = getattr(recommender_mod, "OPTIONAL_CHECKS", None)
     assert optional is not None
     assert "DATA_QUALITY" not in optional
-    assert "LLM_REVIEW" in optional
+    assert "DEALER_FLOW" in optional
     assert "HISTORICAL_ANALOG" in optional
 
     rec_ok = OptionsRecommendation(
@@ -532,6 +591,7 @@ def _gated_engine(monkeypatch: pytest.MonkeyPatch, **checks: dict) -> tuple[Opti
         "DATA_QUALITY": "_sanity_data_quality",
         "DEALER_FLOW": "_sanity_dealer_flow",
         "CROSS_ASSET": "_sanity_cross_asset",
+        "LLM_REVIEW": "_sanity_llm_review",
         "HISTORICAL_ANALOG": "_sanity_historical_analog",
     }
     defaults = {"DATA_QUALITY": {"status": "PASS", "reason": "ok"},
@@ -544,11 +604,11 @@ def _gated_engine(monkeypatch: pytest.MonkeyPatch, **checks: dict) -> tuple[Opti
     return rec_engine, db, gex
 
 
-def test_check_classes_are_disjoint_and_cross_asset_is_shadow() -> None:
+def test_check_classes_are_disjoint_and_shadow_checks_are_named() -> None:
     required = recommender_mod.REQUIRED_CHECKS
     optional = recommender_mod.OPTIONAL_CHECKS
     shadow = recommender_mod.SHADOW_CHECKS
-    assert shadow == frozenset({"CROSS_ASSET"})
+    assert shadow == frozenset({"CROSS_ASSET", "LLM_REVIEW"})
     assert not (required & optional) and not (required & shadow) and not (optional & shadow)
     assert "DEALER_FLOW" in optional  # its FAIL still rejects
 
@@ -615,15 +675,52 @@ def test_pipeline_log_counts_shadow_fail_separately(monkeypatch: pytest.MonkeyPa
     finally:
         logger.remove(sink)
     pipeline = [line for line in lines if line.startswith("Sanity pipeline for")]
-    assert pipeline and pipeline[-1].strip().endswith("2 PASS, 2 SKIP, 0 FAIL, 1 shadow FAIL")
+    assert pipeline and pipeline[-1].strip().endswith("2 PASS, 1 SKIP, 0 FAIL, 1 shadow FAIL")
 
 
-def _without_cross_asset(rec: OptionsRecommendation) -> dict:
+def _without_check(rec: OptionsRecommendation, name: str) -> dict:
     from dataclasses import asdict
 
     out = asdict(rec)
-    out["sanity_status"] = {k: v for k, v in out["sanity_status"].items() if k != "CROSS_ASSET"}
+    out["sanity_status"] = {k: v for k, v in out["sanity_status"].items() if k != name}
     return out
+
+
+def _without_cross_asset(rec: OptionsRecommendation) -> dict:
+    return _without_check(rec, "CROSS_ASSET")
+
+
+# ── LLM_REVIEW is a shadow check: a model's opinion is advice, as in the gateway ──
+
+
+@pytest.mark.parametrize("verdict", [
+    {"status": "FAIL", "reason": "Thesis makes no logical sense"},
+    {"status": "SKIP", "reason": "LLM not available for review"},
+], ids=["FAIL", "SKIP"])
+def test_llm_review_never_changes_the_recommendation(monkeypatch: pytest.MonkeyPatch, verdict) -> None:
+    from datetime import datetime, timezone
+
+    decided = datetime(2026, 11, 18, 16, 0, tzinfo=timezone.utc)
+    built = []
+    for llm in ({"status": "PASS", "reason": "plausible"}, verdict):
+        rec_engine, db, gex = _gated_engine(monkeypatch, LLM_REVIEW=llm)
+        rec = rec_engine._build_recommendation(_make_opp(), gex, db, run_date=RUN_WED, decision_ts=decided)
+        assert rec is not None and rec.all_sanity_passed is True and rec_engine.last_rejection_counts == {}
+        built.append(rec)
+    assert _without_check(built[0], "LLM_REVIEW") == _without_check(built[1], "LLM_REVIEW")
+    assert built[1].sanity_status["LLM_REVIEW"] == {**verdict, "shadow": True}
+
+
+@pytest.mark.parametrize(("check", "entry", "code"), [
+    ("DATA_QUALITY", {"status": "FAIL", "reason": "spread too wide"}, "sanity_failed:DATA_QUALITY"),
+    ("DEALER_FLOW", {"status": "FAIL", "reason": "long gamma"}, "sanity_failed:DEALER_FLOW"),
+    ("HISTORICAL_ANALOG", {"status": "FAIL", "reason": "similar setups lost"}, "sanity_failed:HISTORICAL_ANALOG"),
+])
+def test_an_llm_pass_does_not_rescue_another_failed_check(monkeypatch: pytest.MonkeyPatch, check, entry, code) -> None:
+    for llm in ({"status": "PASS", "reason": "plausible"}, {"status": "FAIL", "reason": "no"}):
+        rec_engine, db, gex = _gated_engine(monkeypatch, LLM_REVIEW=llm, **{check: entry})
+        assert rec_engine._build_recommendation(_make_opp(), gex, db) is None
+        assert rec_engine.last_rejection_counts == {code: 1}
 
 
 @pytest.mark.parametrize("verdict", [
@@ -720,7 +817,7 @@ def test_date_only_reconstruction_never_vetoes_even_outside_shadow(monkeypatch: 
     Simulates CROSS_ASSET promoted out of SHADOW_CHECKS into OPTIONAL_CHECKS:
     a FAIL fenced at a decision instant then rejects, a date-only one does not.
     """
-    monkeypatch.setattr(recommender_mod, "SHADOW_CHECKS", frozenset())
+    monkeypatch.setattr(recommender_mod, "SHADOW_CHECKS", recommender_mod.SHADOW_CHECKS - {"CROSS_ASSET"})
     monkeypatch.setattr(recommender_mod, "OPTIONAL_CHECKS", recommender_mod.OPTIONAL_CHECKS | {"CROSS_ASSET"})
     live_fail = {"status": "FAIL", "reason": "contradict CALL", "basis": "decision_time"}
     replay_fail = {"status": "FAIL", "reason": "contradict CALL", "basis": "date_only_reconstruction"}
