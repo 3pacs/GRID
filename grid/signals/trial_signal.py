@@ -654,9 +654,11 @@ class TrialGemSignal:
 
         Order: ticker_metrics_daily → company_profiles.profile.market_cap →
         FMP profile (key required) → None.
-        Runway from company_profiles.profile (cash_runway_months, or
-        cash / quarterly_burn * 3). A cash figure of 0 is known: 0 months,
-        whatever the burn. Never raises.
+        Runway from company_profiles.profile: the stored cash and quarterly
+        burn decide it, cash / quarterly_burn * 3. Cash of 0 is 0 months whatever
+        the burn, and a burn of 0 has no month count. The stored
+        cash_runway_months was derived from an earlier pair, so it only stands
+        in when the pair can't say, never against it. Never raises.
         """
         as_of = as_of or datetime.date.today()
         profile = self._profile(ticker)
@@ -672,18 +674,22 @@ class TrialGemSignal:
 
         cash = _nonneg_float(profile.get("cash"))
         burn = _nonneg_float(profile.get("quarterly_burn"))
-        runway = _nonneg_float(profile.get("cash_runway_months"))
-        if runway is None and cash == 0:
+        if cash == 0:
             runway = 0.0
-        elif runway is None and cash is not None and burn is not None and burn > 0:
+        elif burn == 0:
+            runway = None
+        elif cash is not None and burn is not None:
             runway = round(cash / max(burn, 1.0) * 3.0, 1)
+        else:
+            runway = _nonneg_float(profile.get("cash_runway_months"))
 
+        no_burn = cash is not None and cash > 0 and burn == 0
         return {
             "market_cap_mm": round(mcap_usd / 1e6, 2) if mcap_usd else None,
             "market_cap_source": source,
             "cash_runway_months": runway,
-            "no_cash_burn": cash is not None and cash > 0 and burn == 0,
-            "cash_runway_missing": None if runway is not None else _runway_missing_reason(profile),
+            "no_cash_burn": no_burn,
+            "cash_runway_missing": None if no_burn or runway is not None else _runway_missing_reason(profile, cash, burn),
             "pipeline_depth": _int_or_none(profile.get("pipeline_depth")),
             "cash": cash,
             "quarterly_burn": burn,
@@ -888,8 +894,11 @@ class TrialGemSignal:
 
 
 def _nonneg_float(value: Any) -> Optional[float]:
-    """Finite float >= 0 or None, for figures where 0 is a fact (cash, burn, runway)."""
-    if value is None or value == "":
+    """Finite float >= 0 or None, for figures where 0 is a fact (cash, burn, runway).
+
+    A bool is not a figure: ``False`` is not 0 cash.
+    """
+    if value is None or value == "" or isinstance(value, bool):
         return None
     try:
         f = float(value)
@@ -905,13 +914,13 @@ def _pos_float(value: Any) -> Optional[float]:
     return _nonneg_float(value) or None
 
 
-def _runway_missing_reason(profile: dict) -> str:
+def _runway_missing_reason(profile: dict, cash: Optional[float], burn: Optional[float]) -> str:
     """Why ``company_profiles.profile`` gives no cash runway, as a red-flag label."""
     if not profile.get("enriched_at"):
         return "cash_runway_unknown_not_enriched"
-    if profile.get("cash") is None:
+    if cash is None:
         return "cash_runway_unknown_no_cash_figure"
-    if profile.get("quarterly_burn") is None:
+    if burn is None:
         return "cash_runway_unknown_no_burn_figure"
     return "cash_runway_unknown_no_cash_figure"
 
