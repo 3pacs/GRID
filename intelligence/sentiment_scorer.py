@@ -129,6 +129,9 @@ DEFAULT_WEIGHTS = {
 # still carries weights for social_sentiment and fear_greed.
 MOOD_ONLY_COMPONENTS = frozenset({"social_sentiment", "fear_greed", "news_tone"})
 
+# Added to each mood detail, which the briefing prompt prints as it is.
+_MOOD_NOTE = "mood only: not part of the score, not a reason for it, not a forecast"
+
 # Which components may enter the score. Separate from weights_version, which only
 # counts learned weights: scores made under different policies are not comparable.
 COMPOSITE_POLICY = "mood-excluded-20261229"
@@ -1122,7 +1125,11 @@ def compute_sentiment(engine: Engine) -> SentimentResult:
     # renormalized to sum to 1.0 so missing/unsigned proxies carry zero weight.
     active_raw: list[tuple[SentimentComponent, float]] = []
     for comp in components:
-        if comp.name in MOOD_ONLY_COMPONENTS or _is_unavailable_component(comp):
+        if comp.name in MOOD_ONLY_COMPONENTS:
+            comp.weight = 0.0
+            comp.detail = f"{comp.detail} [{_MOOD_NOTE}]"
+            continue
+        if _is_unavailable_component(comp):
             comp.weight = 0.0
             continue
         w = float(weights.get(comp.name, 0.0))

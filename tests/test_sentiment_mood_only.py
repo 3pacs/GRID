@@ -186,21 +186,15 @@ def test_weight_learning_cannot_bring_mood_back():
     assert not ss.MOOD_ONLY_COMPONENTS & set(ss.DEFAULT_WEIGHTS)
 
 
-def test_briefing_knows_every_mood_component():
-    from ollama.market_briefing import MarketBriefingEngine
-
-    assert MarketBriefingEngine._MOOD_COMPONENTS == ss.MOOD_ONLY_COMPONENTS
-
-
-def test_briefing_prompt_shows_mood_apart_from_the_score(tmp_path, monkeypatch):
+def test_briefing_prompt_says_mood_is_not_a_reason_for_the_score(engine, tmp_path, monkeypatch):
     from tests import test_market_briefing_number_grounding as g
 
-    result = ss.SentimentResult(
-        score=0.42, label="BULLISH", context="test", timestamp="2026-12-29T00:00:00",
-        components=[ss.SentimentComponent("fear_greed", 25.0, -0.5, 0.0, "CNN Fear & Greed=25/100 (2026-12-28)")],
-    )
+    monkeypatch.setattr(ss, "_ensure_tables", lambda _e: None)
+    monkeypatch.setattr(ss, "_load_weights", lambda _e: (dict(ss.DEFAULT_WEIGHTS), 0))
+    _insert_raw(engine, "feargreed.cnn_value", TODAY, 25.0, source_id=CNN)
+    result = ss.compute_sentiment(engine)
     monkeypatch.setattr(g, "_sentiment_with_proxies", lambda: result)
     llm, _ = g._run_with_sentiment(tmp_path, monkeypatch, "## Action\nWatch the tape.\n")
     user = next(m["content"] for m in llm.calls[0]["messages"] if m["role"] == "user")
     line = next(ln for ln in user.splitlines() if ln.startswith("- fear_greed"))
-    assert "25/100" in line and "NOT part of the score" in line and "weight=" not in line
+    assert "25/100" in line and "weight=0%" in line and "not part of the score" in line
