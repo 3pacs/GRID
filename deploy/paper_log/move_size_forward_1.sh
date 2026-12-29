@@ -24,9 +24,11 @@
 #
 #   5. Have something look at MOVE_SIZE_FORWARD_COMMAND=status once a day. It exits 1 and names the sessions when the job has stopped.
 #
-#   If the exchange stays shut on a day it was due to open, record it that day from the installed copy, with the exchange's own notice.
-#   Without the record the day counts as missing data, and the model has no forecasts for about 22 sessions:
-#        python -m scripts.move_size_forward closure --log-dir /data/grid/paper_log/move_size_forward_1 --session <day> --source <https notice>
+#   If the exchange announces that it stays shut on a day it was due to open, save its notice and record it from the installed copy
+#   before the next scheduled session opens. After that, or without a notice that names the day, the day counts as missing data, and
+#   the model has no forecasts for about 22 sessions:
+#        python -m scripts.move_size_forward closure --log-dir /data/grid/paper_log/move_size_forward_1 --session <day> \
+#            --source <https address of the notice> --notice <the saved page> --checked-by <name>
 #
 # Uninstall: delete those lines. Never delete the log: it is the permanent record.
 # ============================================================

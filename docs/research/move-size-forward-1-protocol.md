@@ -68,8 +68,9 @@ name. The rule is the default. The model is offered only if it fits and beats th
 - Stored Tiingo days are not revised, so a wrong price stays wrong for all of them.
 - The model reads 22 sessions without a gap, as in the exams. A price that never arrives costs that name about five weeks of forecasts. One that is only late costs nothing once it is in.
 - The registered sessions stay the registered sessions. Missing prices, for one name or for all of them, are missing data and count against the test. A session leaves the count
-  only if the exchange did not open: a `closure` record in the log names the day and the notice on nyse.com, nasdaqtrader.com or sec.gov, carries the time it was written, comes before the
-  verdict, and holds only while no price or VIX for that day is stored. Forecasts lost before it was recorded stay lost. The verdict lists every such day.
+  only if the exchange did not open, and that has to be proven at the time by its own notice about that very day. `closure` takes the saved page from nyse.com, nasdaqtrader.com or sec.gov and refuses it
+  unless it names the date and says the market is closed then. The log keeps the address, the page's hash, the words, who checked it and when. It has to be written before the next scheduled session
+  opens. Later than that, or without such a notice, the day stays in the count as missing. A price or VIX stored for the day voids the record. The verdict lists every day taken out.
 - One four-month stretch is one kind of market.
 
 ## Not started by merging

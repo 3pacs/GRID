@@ -2,6 +2,7 @@
 scores come from what was saved. Made-up prices only; no result file and no database is read."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import shutil
@@ -503,6 +504,11 @@ def test_too_little_saved_gives_no_score(world):
 
 
 NOTICE = "https://www.nyse.com/trader-update/history#1"
+PAGE = "<html><style>p {{}}</style><p>The New York Stock Exchange will be <b>closed</b> on Thursday,\n{} to honor a national day of mourning.</p>"
+
+
+def record(world, day: str, said: str, source: str = NOTICE, page: str = PAGE, by: str = "A. Reader") -> dict:
+    return fwd.closure(world.dir, day, source, page.format(said).encode(), by, world.clock, world.repo)
 
 
 def test_an_outage_of_every_source_is_missing_data_and_no_closure(world):
@@ -521,37 +527,72 @@ def test_a_closure_the_exchange_announced_is_no_session(world):
     world.gone |= {(n, "2027-02-04") for n in (*NAMES, "VIX")}
     world.through("2027-02-03")
     world.now = at("2027-02-04", 12)
-    got = fwd.closure(world.dir, "2027-02-04", NOTICE, world.clock, world.repo)
-    assert got["run_at"] == world.now.isoformat() and got["source"] == NOTICE and got["prev_sha256"]
+    got = record(world, "2027-02-04", "February 4, 2027")
+    assert got["run_at"] == world.now.isoformat() and got["source"] == NOTICE and got["prev_sha256"] and got["checked_by"] == "A. Reader"
+    assert "closed on Thursday, February 4, 2027 to honor" in got["notice_says"]
+    assert hashlib.sha256((world.dir / got["notice_file"]).read_bytes()).hexdigest() == got["notice_sha256"]
     for d in world.days:
         if "2027-02-04" < d <= "2027-02-22":
             world.run(d)
-    assert world.status()["closures"] == ["2027-02-04"]
+    assert [c["session"] for c in world.status()["closures"]] == ["2027-02-04"]
     world.run("2027-02-23")
     v = world.of("verdict")[0]
     assert v["support"]["closed"] == ["2027-02-04"] and v["support"]["sessions_asked"] == v["support"]["sessions_saved"] == 9
     assert v["result"] == "JUDGED" and v["support"]["by_horizon"]["5"]["scored"] == 54
     assert all(x[0] is not None for r in world.of("forecast") for f in r["forecasts"].values() for x in f.values())
     with pytest.raises(fwd.Refused, match="verdict is in"):
-        fwd.closure(world.dir, "2027-02-22", NOTICE, world.clock, world.repo)
+        record(world, "2027-02-23", "February 23, 2027")
 
 
-def test_a_closure_needs_a_notice_a_past_session_and_no_prices(world):
+def test_a_closure_needs_the_right_place_day_and_reader(world):
+    world.open()
+    world.gone |= {(n, "2027-02-02") for n in (*NAMES, "VIX")}
+    world.run("2027-02-01")
+    world.now = at("2027-02-02", 12)
+    before, said = world.log(), "February 2, 2027"
+    for day, k, why in (("2027-02-02", {"source": "http://www.nyse.com/a"}, "notice itself"), ("2027-02-02", {"source": "https://nyse.com.example.org/a"}, "notice itself"),
+                        ("2027-02-02", {"source": "https://notnyse.com/a"}, "notice itself"), ("2027-02-02", {"source": "https://www.nyse.com/"}, "notice itself"),
+                        ("2027-02-02", {"by": " "}, "whoever checked"), ("2027-02-06", {}, "not a session"), ("2027-01-14", {}, "not a session"), ("2027-02-01", {}, "was open")):
+        with pytest.raises(fwd.Refused, match=why):
+            record(world, day, said, **k)
+    assert world.log() == before and not list(world.dir.glob("closure-*"))
+    record(world, "2027-02-02", said)
+    with pytest.raises(fwd.Refused, match="already recorded"):
+        record(world, "2027-02-02", said)
+
+
+@pytest.mark.parametrize("page, ok", [
+    ("Markets will be closed Tuesday, February 2, 2027.", True), ("The Exchange will not open on Feb. 2, 2027.", True), ("Market closure: 02/02/2027", True),
+    ("NYSE closed 2027-02-02", True), ("All markets closed on 2 February 2027", True), ("The market will close on February 2nd, 2027 in tribute.", True),
+    ("The market will be closed on February 3, 2027.", False), ("Closed on February 2, 2026.", False), ("Closed on February 22, 2027.", False),
+    ("Closed 12/02/2027.", False), ("Fee change effective February 2, 2027.", False), ("The market will close early, at 1:00 p.m., on February 2, 2027.", False),
+    ("The market will close at 1:00 p.m. on February 2, 2027.", False), ("Early closing: February 2, 2027", False),
+    ("As announced early today, the market is closed on February 2, 2027.", True),
+    ("Closed for Good Friday. " + "x " * 200 + "Fee filing of February 2, 2027.", False), ("<script>closed February 2, 2027</script>Welcome", False), ("", False)])
+def test_the_notice_has_to_say_the_market_is_closed_that_very_day(page, ok):
+    assert (fwd._notice_says_closed(page.encode(), "2027-02-02") is not None) is ok
+
+
+def test_a_notice_about_another_day_takes_nothing_out(world):
     world.open()
     world.gone |= {(n, "2027-02-02") for n in (*NAMES, "VIX")}
     world.run("2027-02-01")
     world.now = at("2027-02-02", 12)
     before = world.log()
-    for day, source, why in (("2027-02-02", "http://www.nyse.com/a", "notice"), ("2027-02-02", "https://nyse.com.example.org/a", "notice"),
-                             ("2027-02-02", "https://notnyse.com/a", "notice"), ("2027-02-02", "https://www.nyse.com/", "notice"),
-                             ("2027-02-06", NOTICE, "not a session"), ("2027-01-14", NOTICE, "not a session"), ("2027-02-03", NOTICE, "not come"),
-                             ("2027-02-01", NOTICE, "was open")):
-        with pytest.raises(fwd.Refused, match=why):
-            fwd.closure(world.dir, day, source, world.clock, world.repo)
+    with pytest.raises(fwd.Refused, match="does not say"):
+        record(world, "2027-02-02", "January 9, 2025")
     assert world.log() == before
-    fwd.closure(world.dir, "2027-02-02", NOTICE, world.clock, world.repo)
-    with pytest.raises(fwd.Refused, match="already recorded"):
-        fwd.closure(world.dir, "2027-02-02", NOTICE, world.clock, world.repo)
+
+
+def test_nothing_is_taken_out_once_the_next_session_has_opened(world):
+    world.open()
+    world.gone |= {(n, "2027-02-02") for n in (*NAMES, "VIX")}
+    world.run("2027-02-01")
+    world.now = at("2027-02-03", 9, 30)
+    with pytest.raises(fwd.Refused, match="stays in the count"):
+        record(world, "2027-02-02", "February 2, 2027")
+    world.now -= timedelta(seconds=1)
+    assert record(world, "2027-02-02", "February 2, 2027")["session"] == "2027-02-02"
 
 
 @pytest.mark.parametrize("came", ["AAA", "VIX"])
@@ -560,7 +601,7 @@ def test_a_price_that_turns_up_for_a_closed_day_voids_the_closure(world, came):
     world.gone |= {(n, "2027-02-02") for n in (*NAMES, "VIX")}
     world.run("2027-02-01")
     world.now = at("2027-02-02", 12)
-    fwd.closure(world.dir, "2027-02-02", NOTICE, world.clock, world.repo)
+    record(world, "2027-02-02", "February 2, 2027")
     base = fwd.load_base(world.dir, world.log()[0]["base_sha256"])
     assert fwd.panel(base, world.log(), "2027-02-03")["closed"] == ["2027-02-02"]
     world.gone.discard((came, "2027-02-02"))
