@@ -4,6 +4,8 @@
     python scripts/kill_switch.py on  --by anik --reason "why"
     python scripts/kill_switch.py off --by anik --reason "why"
 
+Run it as the user that runs the GRID services.
+
 The state is one database row, so a change reaches every GRID process at its
 next check and stays through restarts and deploys. ``off`` also works when the
 row is missing: it writes a new one.

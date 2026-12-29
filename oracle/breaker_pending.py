@@ -13,14 +13,23 @@ answer was lost is never counted twice.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
+import math
 import os
+import stat
+import time
 import uuid
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 _ALERTED = "outage-alerted"
+
+# Longer than one database step under the lock can take (its own timeouts are 5 s each).
+LOCK_WAIT_S = 20.0
 
 
 @dataclass(frozen=True)
@@ -38,37 +47,91 @@ class BreakerEvent:
     at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
-def _event_from_json(raw: str) -> BreakerEvent:
+def _event_from_file(name: str, raw: str) -> BreakerEvent:
     event = BreakerEvent(**json.loads(raw))
-    uuid.UUID(event.id)
+    if f"{uuid.UUID(event.id)}.json" != name:
+        raise ValueError("the file has another event's name")
     if event.kind not in ("stop", "outcome"):
         raise ValueError("unknown kind")
+    if not all(isinstance(text, str) for text in (event.reason, event.by, event.regime)):
+        raise ValueError("not a text")
     for number in (event.pnl, event.position_delta, event.price):
-        if isinstance(number, bool) or not isinstance(number, (int, float)):
+        if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number):
             raise ValueError("not a number")
+    if datetime.fromisoformat(event.at).tzinfo is None:
+        raise ValueError("the time has no zone")
     return event
 
 
 class PendingEvents:
-    """The folder of events that still have to reach the database."""
+    """The folder of events that still have to reach the database.
+
+    Only the user that runs GRID may open it, and it must be a real folder,
+    not a link. A folder that is gone is an error, not an empty one: the
+    database remembers that it was there (``BreakerState.folder_ready``).
+    """
 
     def __init__(self, folder: str | Path) -> None:
         self.folder = Path(folder)
+        self._lock_file = self.folder.with_name(self.folder.name + ".lock")
+
+    @contextlib.contextmanager
+    def locked(self, wait_s: float = LOCK_WAIT_S) -> Iterator[None]:
+        """Hold the one lock on this server for the switch. Taken before the database's row lock, never after.
+
+        Raises TimeoutError (an OSError) when another process keeps it.
+        """
+        self.folder.parent.mkdir(parents=True, exist_ok=True)
+        handle = os.open(self._lock_file, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            deadline = time.monotonic() + wait_s
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("another process holds the kill switch lock") from None
+                    time.sleep(0.02)
+            yield
+        finally:
+            os.close(handle)  # also lets go of the lock
+
+    def create(self) -> None:
+        """Make the folder if it is not there."""
+        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._sync(self.folder.parent)
+        self._check_folder()
+
+    def _check_folder(self) -> None:
+        info = os.lstat(self.folder)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise PermissionError("the folder must be a real one that only the user running GRID can open")
+
+    @staticmethod
+    def _sync(folder: Path) -> None:
+        handle = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
 
     def save(self, event: BreakerEvent) -> None:
         """Write one event so that it survives a crash. Raises OSError if it can't."""
-        self.folder.mkdir(parents=True, exist_ok=True)
+        self.create()
         part = self.folder / f".{event.id}.part"
-        with open(part, "w", encoding="utf-8") as handle:
-            json.dump(asdict(event), handle, allow_nan=False)
-            handle.flush()
-            os.fsync(handle.fileno())
+        handle = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with open(handle, "w", encoding="utf-8") as out:
+            json.dump(asdict(event), out, allow_nan=False)
+            out.flush()
+            os.fsync(out.fileno())
         os.replace(part, self.folder / f"{event.id}.json")
-        folder = os.open(self.folder, os.O_RDONLY)
-        try:
-            os.fsync(folder)
-        finally:
-            os.close(folder)
+        self._sync(self.folder)
+
+    def names(self) -> list[str]:
+        """The waiting files. Raises FileNotFoundError when the folder is gone."""
+        self._check_folder()
+        return [n for n in os.listdir(self.folder) if n.endswith(".json")]
 
     def load(self) -> list[BreakerEvent]:
         """Every waiting event, oldest first.
@@ -76,28 +139,26 @@ class PendingEvents:
         Raises OSError when the folder cannot be read and ValueError when a
         file makes no sense: both mean stopped.
         """
-        try:
-            names = [n for n in os.listdir(self.folder) if n.endswith(".json")]
-        except FileNotFoundError:
-            return []
         events = []
-        for name in names:
+        for name in self.names():
             try:
-                events.append(_event_from_json((self.folder / name).read_text(encoding="utf-8")))
+                handle = os.open(self.folder / name, os.O_RDONLY | os.O_NOFOLLOW)
+                with open(handle, encoding="utf-8") as source:
+                    events.append(_event_from_file(name, source.read()))
             except FileNotFoundError:
                 continue  # another process has just saved it
-            except (TypeError, ValueError):
+            except (AttributeError, TypeError, ValueError):
                 raise ValueError(f"unreadable file {self.folder / name}") from None
-        return sorted(events, key=lambda e: e.at)
+        return sorted(events, key=lambda e: datetime.fromisoformat(e.at))
 
     def remove(self, event: BreakerEvent) -> None:
         (self.folder / f"{event.id}.json").unlink(missing_ok=True)
+        self._sync(self.folder)
 
     def claim_outage_alert(self) -> bool:
         """True for the first process to report an outage, so it is e-mailed once."""
         try:
-            self.folder.mkdir(parents=True, exist_ok=True)
-            os.close(os.open(self.folder / _ALERTED, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            os.close(os.open(self.folder / _ALERTED, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600))
         except FileExistsError:
             return False
         except OSError:

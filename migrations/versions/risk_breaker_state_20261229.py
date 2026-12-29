@@ -15,7 +15,8 @@ Creates a one-row table and puts that row in, switched off, and the table of
 every change to it. No process can hold a stop when this first runs: before
 this revision no code outside tests called ``activate_kill_switch`` or the
 breaker's ``record_outcome``, the only two ways to set one, and there was no
-command or endpoint for it. The row has to exist:
+command or endpoint for it. The same must be checked on the live tree before
+the first run (``.coordination``, "Before the merge"). The row has to exist:
 ``oracle.breaker_store`` treats a missing row as stopped, so a row that is lost
 later stops new tickets. A re-run never touches a row that is there.
 
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS risk_breaker_state (
     daily_pnl     DOUBLE PRECISION NOT NULL DEFAULT 0,
     total_pnl     DOUBLE PRECISION NOT NULL DEFAULT 0,
     positions     JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(positions) = 'object'),
+    folder_ready  BOOLEAN NOT NULL DEFAULT FALSE,
     changed_by    TEXT NOT NULL DEFAULT '',
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 )
@@ -47,7 +49,7 @@ CREATE TABLE IF NOT EXISTS risk_breaker_state (
 EVENTS = """
 CREATE TABLE IF NOT EXISTS risk_breaker_events (
     id             UUID PRIMARY KEY,
-    kind           TEXT NOT NULL CHECK (kind IN ('stop', 'reset', 'outcome')),
+    kind           TEXT NOT NULL CHECK (kind IN ('stop', 'reset', 'outcome', 'folder')),
     reason         TEXT NOT NULL,
     changed_by     TEXT NOT NULL,
     regime         TEXT NOT NULL DEFAULT '',

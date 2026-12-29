@@ -23,9 +23,11 @@ code paths: without a store it lives in memory only and sends no alert.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import threading
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -305,6 +307,8 @@ class CircuitBreaker:
     ) -> None:
         self._store = store
         self._lock = threading.RLock()
+        self._holding = False  # the lock that all processes on this server share
+        self._folder_ready = False
         # Changes that neither the database nor the disk took. They stop this process only.
         self._unsaved: list[BreakerEvent] = []
         self._unreadable: str | None = None
@@ -357,7 +361,7 @@ class CircuitBreaker:
             if recommended_action in ("HOLD",):
                 return RiskCheckResult(passed=True, reason="HOLD — no new exposure")
 
-            with self._lock:
+            with self._guard():
                 return self._check_new_exposure(
                     regime, recommended_action, position_size, current_price
                 )
@@ -504,7 +508,7 @@ class CircuitBreaker:
             if self._risk_mgr.is_kill_switch_active():
                 self._last_halt_time = datetime.now(timezone.utc)
 
-        with self._lock:
+        with self._guard(adds_stop=True):
             self._change(change, event)
             if self._risk_mgr.is_kill_switch_active():
                 self._record_event("kill_switch", f"Kill switch triggered by P&L update (pnl={pnl})")
@@ -526,7 +530,7 @@ class CircuitBreaker:
         server when it was saved to disk, or StopNotConfirmed when only this
         process is stopped.
         """
-        with self._lock:
+        with self._guard(adds_stop=True):
             self._change(lambda: self._halt(reason), BreakerEvent("stop", reason, by))
             self._record_event("kill_switch", reason)
         log.warning("Kill switch ACTIVATED by {b} — {r}", b=by, r=reason)
@@ -535,11 +539,17 @@ class CircuitBreaker:
     def reset_kill_switch(self, reason: str = "Manual reset", by: str = "unknown") -> bool:
         """Turn the kill switch off. Loss limits and the cooldown still apply.
 
-        Refused with BreakerStateUnavailable while a stop or a loss is still
-        waiting to be saved: a reset must not erase one.
+        Refused with BreakerStateUnavailable when a stop or a loss was still
+        waiting to be saved, also if that worked just now: whoever resets has
+        not seen it yet. A folder for them that was lost is made again here.
         """
-        with self._lock:
-            self._save_waiting()
+        with self._guard():
+            if self._store is not None and not self._store.pending.folder.exists():
+                self._make_folder()
+            if late := self._save_waiting():
+                raise BreakerStateUnavailable(
+                    f"a waiting {late[-1].kind} was only saved now ({late[-1].reason}). Look at it, then reset again"
+                )
             self._change(
                 lambda: self._risk_mgr.reset_kill_switch("RESET KILL SWITCH"), BreakerEvent("reset", reason, by),
             )
@@ -551,16 +561,23 @@ class CircuitBreaker:
     @property
     def is_halted(self) -> bool:
         """Check if trading is currently halted. True when that cannot be known."""
-        with self._lock:
-            return not self._refresh() or self._risk_mgr.is_kill_switch_active()
+        try:
+            with self._guard():
+                return not self._refresh() or self._risk_mgr.is_kill_switch_active()
+        except BreakerStateUnavailable:
+            return True
 
     # ── Status / audit ────────────────────────────────────────────────
 
     def get_status(self) -> dict[str, Any]:
         """Get current circuit breaker status."""
-        with self._lock:
-            readable = self._refresh()
-            return self._status(readable)
+        try:
+            with self._guard():
+                return self._status(self._refresh())
+        except BreakerStateUnavailable as exc:
+            with self._lock:
+                self._unreadable = str(exc)
+                return self._status(False)
 
     def _status(self, readable: bool) -> dict[str, Any]:
         summary = self._risk_mgr.get_positions_summary()
@@ -595,25 +612,78 @@ class CircuitBreaker:
     def _load(self, state: BreakerState) -> None:
         self._risk_mgr.restore(state)
         self._last_halt_time = state.last_halt_at
+        self._folder_ready = state.folder_ready
+
+    @contextlib.contextmanager
+    def _guard(self, adds_stop: bool = False) -> Iterator[None]:
+        """Let no other process save, clear or read the switch in between.
+
+        One lock per server covers the files on disk and the database row, so
+        a check or a reset never misses a stop that is being saved. Raises
+        BreakerStateUnavailable when the lock cannot be had, except for a
+        change that can only stop trading: that one goes ahead.
+        """
+        with self._lock:
+            if self._store is None or self._holding:
+                yield
+                return
+            with contextlib.ExitStack() as stack:
+                try:
+                    stack.enter_context(self._store.pending.locked())
+                except OSError as exc:
+                    if not adds_stop:
+                        raise BreakerStateUnavailable(
+                            f"no lock on {self._store.pending.folder} ({type(exc).__name__}). "
+                            "Is this the user that runs GRID?"
+                        ) from None
+                self._holding = True
+                try:
+                    yield
+                finally:
+                    self._holding = False
 
     def _refresh(self) -> bool:
         """Take over the saved state. False when it cannot be read: treat that as stopped."""
         if self._store is None:
             return True
         try:
-            self._save_waiting()
-            self._load(self._store.read())
+            state = self._store.read()
+            if not state.folder_ready:
+                self._make_folder()
+            if self._save_waiting():
+                state = self._store.read()
+            self._load(state)
+            if self._store.pending.names():  # saved by a process that could not get the lock
+                raise BreakerStateUnavailable("a stop or loss has just been saved to disk")
+        except OSError as exc:
+            return self._no_state(f"{self._store.pending.folder} cannot be read ({type(exc).__name__})")
         except BreakerStateUnavailable as exc:
-            first = self._unreadable is None
-            self._unreadable = str(exc)
-            if first:  # once per outage, not once per ticket
-                log.error("Kill switch state unavailable, treated as on — {e}", e=str(exc))
-                if self._store.pending.claim_outage_alert():  # and once for all processes
-                    self._alert("Kill switch state unavailable, treated as ON", str(exc))
-            return False
+            return self._no_state(str(exc))
         self._unreadable = None
         self._store.pending.end_outage()
         return True
+
+    def _no_state(self, why: str) -> bool:
+        first = self._unreadable is None
+        self._unreadable = why
+        if first:  # once per outage, not once per ticket
+            log.error("Kill switch state unavailable, treated as on — {e}", e=why)
+            if self._store.pending.claim_outage_alert():  # and once for all processes
+                self._alert("Kill switch state unavailable, treated as ON", why)
+        return False
+
+    def _make_folder(self) -> None:
+        """Make the folder for unsaved stops, and save that it exists. From then on, a missing one means stopped."""
+        folder = self._store.pending.folder
+        try:
+            self._store.pending.create()
+        except OSError as exc:
+            raise BreakerStateUnavailable(f"{folder} cannot be used ({type(exc).__name__})") from None
+
+        def ready(state: BreakerState) -> BreakerState:
+            return replace(state, folder_ready=True)
+
+        self._store.update(ready, BreakerEvent("folder", f"made {folder}", "breaker"))
 
     def _halt(self, reason: str) -> None:
         self._risk_mgr.manual_kill_switch(reason)
@@ -627,20 +697,26 @@ class CircuitBreaker:
             pnl_delta=event.pnl,
         )
 
-    def _save_waiting(self) -> None:
-        """Move every stop and loss that is still waiting into the database.
+    def _save_waiting(self) -> list[BreakerEvent]:
+        """Move every stop and loss that is still waiting into the database, and return them.
 
         Raises BreakerStateUnavailable while one is left. A file is removed
         only after its commit, and its id keeps it from counting twice.
         """
         if self._store is None:
-            return
+            return []
         pending = self._store.pending
         try:
-            for event in [*pending.load(), *self._unsaved]:
+            waiting = [*pending.load(), *self._unsaved]
+            for event in waiting:
                 self._save_late(event)
                 pending.remove(event)
                 self._unsaved = [e for e in self._unsaved if e.id != event.id]
+            return waiting
+        except FileNotFoundError:
+            raise BreakerStateUnavailable(
+                f"{pending.folder} is gone, and stops may have been in it. Check, then turn the switch off to make it again"
+            ) from None
         except (OSError, ValueError) as exc:
             detail = str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__} in {pending.folder}"
             raise BreakerStateUnavailable(f"a stop or loss on disk could not be handled: {detail}") from None
@@ -660,7 +736,7 @@ class CircuitBreaker:
         def apply(state: BreakerState) -> BreakerState:
             self._load(state)
             change()
-            return self._risk_mgr.snapshot(self._last_halt_time, event.by)
+            return replace(self._risk_mgr.snapshot(self._last_halt_time, event.by), folder_ready=self._folder_ready)
 
         self._load(self._store.update(apply, event))
 

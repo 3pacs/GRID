@@ -8,5 +8,15 @@
   - Verified on a local PostgreSQL 16: `tests/test_kill_switch_state_pg.py`. Unit: `tests/test_kill_switch_state.py`, three restart cases and an unreadable-state case in `tests/test_trade_ticket_generator_risk_gate.py`. The alert is proven up to the SMTP call, not in a real inbox.
   - Limits found, not changed here: only `trading/trade_ticket_generator.py` checks this switch. The venue connectors, the paper engine and `trading/contagion_to_ticket.py` do not. Nothing in production calls `record_outcome`, so the loss limits see no losses. `trading/circuit_breaker.py` (the per-strategy breaker) imports `alerts.email.send_failure_alert`, which does not exist, so its alert is silently dropped.
   - Review of 8a0d8c6c (GitHub comment 8202486871), answered in the second commit: the file for unsaved stops and losses, "global stop not confirmed" when that fails too, database errors named by type and SQLSTATE only, one alert per outage, and checks on dates, prices and sums.
+  - Review of 89190a02 (GitHub comment 8202873040), answered in the third commit: one lock file per server (`<folder>.lock`, taken before the database row lock) covers saving a stop, moving waiting events, reading and resetting, so none of them can miss a stop that is being saved. A stop goes ahead even when the lock can't be had, and a check looks at the folder again after its read. The folder must be a real one, owned by the user that runs GRID and closed to others. Once it was made (`risk_breaker_state.folder_ready`), a missing folder means stopped until someone resets. A reset is refused when a waiting stop was only saved during it. Waiting events are checked for number, time, kind and name. Tests: two processes at once, missing folder, linked or open folder, bad fields, a lock that is never freed.
+  - Before the merge: the row starts switched off, and that is only right if nothing on the server can have stopped trading in memory. The source has no such call, but source is not proof of what is installed. Someone with server access records the output of this read-only check here first. Every line that calls (not defines) `activate_kill_switch` or `record_outcome` on this breaker, or a local edit to those files, means: don't merge, start stopped instead.
+
+        for u in $(systemctl list-units 'grid-*' 'astrogrid-*' --type=service --state=running --plain --no-legend | awk '{print $1}'); do
+          d=$(readlink -f "$(systemctl show -p WorkingDirectory --value "$u")"); echo "== $u $d $(git -C "$d" rev-parse HEAD 2>&1)"
+          git -C "$d" status --short -- '*.py' 2>&1 | head
+          grep -rnE 'activate_kill_switch|record_outcome|get_global_circuit_breaker' --include='*.py' --exclude-dir=tests --exclude-dir=.venv "$d"
+        done
+
+    Receipt: not taken yet.
   - Overlap: #1951 also adds a migration on `holdings_replace_20261228` and a line to the PostgreSQL manifest. Whichever merges second points its `down_revision` at the other and adds up the counts.
-  - Left: Codex's accept, the coordinator's ACK and Anik's yes.
+  - Left: the receipt above, Codex's accept, the coordinator's ACK and Anik's yes.
