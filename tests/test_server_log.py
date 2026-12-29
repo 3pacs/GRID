@@ -141,7 +141,7 @@ class TestGitSinkWrite:
         sanitizer = Sanitizer(secret_values=["my-secret-pass"])
 
         from server_log.git_sink import GitSink
-        sink = GitSink(repo_root=tmp_path, sanitizer=sanitizer, push_interval=9999)
+        sink = GitSink(repo_root=tmp_path, sanitizer=sanitizer)
 
         # Simulate a loguru record
         record = {
@@ -171,16 +171,15 @@ class TestGitSinkWrite:
         assert "my-secret-pass" not in lines[0]
         assert "[REDACTED]" in entry["message"]
 
-    def test_pending_count_increments(self, tmp_path):
-        """Each write increments the pending count for batched commits."""
+    def test_each_distinct_error_is_written(self, tmp_path):
+        """Two different errors make two lines."""
         (tmp_path / ".git").mkdir()
         from server_log.git_sink import GitSink
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
+        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer())
 
         # GitSink now collapses identical (module, function, line, message)
-        # entries within a 10-minute window (PR #61 dedup). To test that
-        # the counter increments per distinct write, use two different
-        # messages so neither is suppressed.
+        # entries within a 10-minute window (PR #61 dedup), so use two different
+        # messages and neither is suppressed.
         def _record(message: str) -> MagicMock:
             level = MagicMock()
             level.name = "ERROR"
@@ -197,14 +196,14 @@ class TestGitSinkWrite:
 
         sink.write(_record("error 1"))
         sink.write(_record("error 2"))
-        assert sink._pending_count == 2
+        assert len((tmp_path / ".server-logs" / "errors.jsonl").read_text().splitlines()) == 2
 
     def test_self_prefixed_messages_are_dropped(self, tmp_path):
         """Sink-internal loguru messages must not recurse into errors.jsonl."""
         (tmp_path / ".git").mkdir()
         from server_log.git_sink import GitSink
 
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
+        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer())
         level = MagicMock()
         level.name = "ERROR"
         message = MagicMock()
@@ -221,7 +220,6 @@ class TestGitSinkWrite:
 
         errors_file = tmp_path / ".server-logs" / "errors.jsonl"
         assert not errors_file.exists()
-        assert sink._pending_count == 0
 
 
 class TestGitSinkDedup:
@@ -258,7 +256,7 @@ class TestGitSinkDedup:
         (tmp_path / ".git").mkdir()
         from server_log.git_sink import GitSink
 
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
+        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer())
         for _ in range(5):
             sink.write(self._record())
 
@@ -266,15 +264,13 @@ class TestGitSinkDedup:
         assert errors_file.exists()
         lines = [ln for ln in errors_file.read_text().splitlines() if ln.strip()]
         assert len(lines) == 1, "dedup window must collapse identical records"
-        # Only the first write counts toward the pending push batch
-        assert sink._pending_count == 1
 
     def test_distinct_messages_are_not_deduped(self, tmp_path):
         """Different message bodies bypass the dedup key and each persist."""
         (tmp_path / ".git").mkdir()
         from server_log.git_sink import GitSink
 
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
+        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer())
         sink.write(self._record(message="alpha"))
         sink.write(self._record(message="beta"))
         sink.write(self._record(message="gamma"))
@@ -282,14 +278,13 @@ class TestGitSinkDedup:
         errors_file = tmp_path / ".server-logs" / "errors.jsonl"
         lines = [ln for ln in errors_file.read_text().splitlines() if ln.strip()]
         assert len(lines) == 3
-        assert sink._pending_count == 3
 
     def test_window_expiry_emits_suppressed_count(self, tmp_path):
         """When the dedup window expires, the next write reports suppressed N."""
         (tmp_path / ".git").mkdir()
         from server_log.git_sink import GitSink
 
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
+        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer())
         sink.write(self._record())  # first write — record created
         for _ in range(7):
             sink.write(self._record())  # suppressed inside the window
@@ -313,7 +308,7 @@ class TestGitSinkDedup:
         (tmp_path / ".git").mkdir()
         from server_log.git_sink import GitSink
 
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
+        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer())
         sink.write(self._record(line=10))
         sink.write(self._record(line=20))
 
@@ -330,7 +325,7 @@ class TestGitSinkRotation:
         (tmp_path / ".git").mkdir()
         from server_log.git_sink import GitSink
 
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
+        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer())
         errors_file = tmp_path / ".server-logs" / "errors.jsonl"
         errors_file.write_text("x" * 1024)  # 1KB
 
@@ -346,7 +341,7 @@ class TestGitSinkRotation:
         (tmp_path / ".git").mkdir()
         from server_log.git_sink import GitSink
 
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
+        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer())
         errors_file = tmp_path / ".server-logs" / "errors.jsonl"
         errors_file.write_text("small")
 
@@ -358,7 +353,7 @@ class TestGitSinkRotation:
         (tmp_path / ".git").mkdir()
         from server_log.git_sink import GitSink
 
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
+        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer())
         old = tmp_path / ".server-logs" / "errors_19990101_000000.jsonl"
         recent = tmp_path / ".server-logs" / (
             f"errors_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.jsonl"
@@ -373,209 +368,44 @@ class TestGitSinkRotation:
         assert recent.exists()
 
 
-class TestGitSinkCommit:
-    """GitSink commit+push cycle works correctly."""
+class TestGitSinkStaysLocal:
+    """The error log is per machine: it is written, rotated and never put in git."""
 
-    @patch.dict("os.environ", {"GIT_SINK_PUSH_ENABLED": "true"})
-    @patch("server_log.git_sink._git")
-    def test_commit_and_push(self, mock_git, tmp_path):
-        """Commit+push is called with correct args when entries are pending."""
-        (tmp_path / ".git").mkdir()
-        from server_log.git_sink import GitSink
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
-        sink._pending_count = 3
+    def test_logging_an_error_starts_no_thread_and_no_process(self, tmp_path):
+        import subprocess
+        import threading
 
-        # Mock git commands to succeed
-        mock_git.return_value = (0, "ok")
-
-        sink._commit_and_push()
-
-        # Should have called git add, git commit, git rev-parse, git push
-        assert mock_git.call_count >= 3
-        # Pending count should be reset
-        assert sink._pending_count == 0
-
-    @patch("server_log.git_sink._git")
-    def test_no_commit_when_empty(self, mock_git, tmp_path):
-        """No git operations when nothing is pending."""
-        (tmp_path / ".git").mkdir()
-        from server_log.git_sink import GitSink
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
-        sink._pending_count = 0
-
-        sink._commit_and_push()
-        mock_git.assert_not_called()
-
-    @patch("server_log.git_sink.subprocess.run")
-    def test_git_invocation_passes_author_identity(self, mock_run, tmp_path):
-        """`_git` always passes -c user.name / -c user.email so commits don't
-        fail with 'Author identity unknown' on hosts with empty git config."""
-        (tmp_path / ".git").mkdir()
-        mock_run.return_value = MagicMock(returncode=0, stdout="ok", stderr="")
-
-        from server_log.git_sink import _git
-        rc, _ = _git(["status"], tmp_path)
-        assert rc == 0
-
-        # The first positional arg is the argv list. Find -c user.name=*
-        # and -c user.email=* before the actual git subcommand.
-        argv = mock_run.call_args[0][0]
-        assert argv[0] == "git"
-        # Identity must be set BEFORE the subcommand ("status") so it
-        # applies to commit/log/etc.
-        sub_idx = argv.index("status")
-        prelude = argv[1:sub_idx]
-        assert "-c" in prelude
-        assert any(a.startswith("user.name=") for a in prelude)
-        assert any(a.startswith("user.email=") for a in prelude)
-
-    @patch("server_log.git_sink.subprocess.run")
-    def test_git_invocation_honours_env_overrides(self, mock_run, tmp_path):
-        """GRID_GIT_SINK_AUTHOR_{NAME,EMAIL} override the defaults."""
-        (tmp_path / ".git").mkdir()
-        mock_run.return_value = MagicMock(returncode=0, stdout="ok", stderr="")
-
-        from server_log.git_sink import _git
-        with patch.dict(
-            "os.environ",
-            {
-                "GRID_GIT_SINK_AUTHOR_NAME": "Custom Bot",
-                "GRID_GIT_SINK_AUTHOR_EMAIL": "bot@example.com",
-            },
-        ):
-            _git(["status"], tmp_path)
-
-        argv = mock_run.call_args[0][0]
-        assert "user.name=Custom Bot" in argv
-        assert "user.email=bot@example.com" in argv
-
-    @patch("server_log.git_sink._git")
-    def test_stale_index_lock_is_removed_and_add_is_retried(self, mock_git, tmp_path):
-        """A stale .git/index.lock should not permanently block log commits."""
-        import os
-
-        (tmp_path / ".git").mkdir()
-        lock = tmp_path / ".git" / "index.lock"
-        lock.touch()
-        old = lock.stat().st_mtime - 300
-        os.utime(lock, (old, old))
-
-        from server_log.git_sink import GitSink
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
-        sink._pending_count = 1
-        mock_git.side_effect = [
-            (1, "fatal: Unable to create '.git/index.lock': File exists."),
-            (0, "add ok"),
-            (0, "commit ok"),
-        ]
-
-        sink._commit_and_push()
-
-        assert not lock.exists()
-        assert mock_git.call_args_list[0].args[0][0] == "add"
-        assert mock_git.call_args_list[1].args[0][0] == "add"
-
-    def test_fresh_index_lock_is_not_removed(self, tmp_path):
-        """A fresh git lock may belong to a live operator process."""
-        from server_log.git_sink import _clear_stale_index_lock
-
-        (tmp_path / ".git").mkdir()
-        lock = tmp_path / ".git" / "index.lock"
-        lock.touch()
-
-        assert _clear_stale_index_lock(tmp_path) is False
-        assert lock.exists()
-
-    @patch("server_log.git_sink._git")
-    def test_commit_failure_reports_to_stderr_not_loguru(
-        self, mock_git, tmp_path, capsys
-    ):
-        """Sink git failures should bypass loguru and avoid recursion."""
         from loguru import logger
 
-        (tmp_path / ".git").mkdir()
-        from server_log.git_sink import GitSink
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
-        sink._pending_count = 1
-        mock_git.side_effect = [
-            (0, "add ok"),
-            (1, "On branch main\nyour branch and origin have diverged"),
-        ]
-
-        seen: list[tuple[str, str]] = []
-        sink_id = logger.add(
-            lambda msg: seen.append(
-                (msg.record["level"].name, msg.record["message"])
-            ),
-            level="WARNING",
-        )
-        try:
-            sink._commit_and_push()
-        finally:
-            logger.remove(sink_id)
-
-        captured = capsys.readouterr()
-        assert "[server_log] git commit failed" in captured.err
-        assert seen == []
-
-        errors_file = tmp_path / ".server-logs" / "errors.jsonl"
-        if errors_file.exists():
-            assert "git commit failed" not in errors_file.read_text()
-
-    @patch.dict("os.environ", {"GIT_SINK_PUSH_ENABLED": "true"})
-    @patch("server_log.git_sink.time.sleep")
-    @patch("server_log.git_sink._git")
-    def test_push_failure_reports_to_stderr_not_loguru(
-        self,
-        mock_git,
-        mock_sleep,
-        tmp_path,
-        capsys,
-    ):
-        """Push retry exhaustion is sink-internal and must bypass loguru."""
-        (tmp_path / ".git").mkdir()
         from server_log.git_sink import GitSink
 
-        sink = GitSink(
-            repo_root=tmp_path,
-            sanitizer=Sanitizer(),
-            push_interval=9999,
-            branch="main",
-        )
-        sink._pending_count = 1
-        mock_git.side_effect = [
-            (0, "add ok"),
-            (0, "commit ok"),
-            (1, "remote down"),
-            (1, "remote down"),
-            (1, "remote down"),
-            (1, "remote down"),
-        ]
+        before = set(threading.enumerate())
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("no process expected")):
+            sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer())
+            sink_id = logger.add(sink.write, level="ERROR")
+            try:
+                logger.error("disk is full")
+            finally:
+                logger.remove(sink_id)
+        assert set(threading.enumerate()) <= before
+        assert "disk is full" in (tmp_path / ".server-logs" / "errors.jsonl").read_text()
 
-        sink._commit_and_push()
+    def test_live_and_rotated_files_are_both_kept_out_of_git(self, tmp_path):
+        import subprocess
+        from pathlib import Path
 
-        captured = capsys.readouterr()
-        assert "[server_log] git push failed after retries: remote down" in captured.err
-        assert mock_sleep.call_count == 3
-        errors_file = tmp_path / ".server-logs" / "errors.jsonl"
-        if errors_file.exists():
-            assert "git push failed" not in errors_file.read_text()
-
-    def test_push_cycle_exception_reports_to_stderr(self, tmp_path, capsys):
-        """Timer exceptions should be visible without re-entering GitSink."""
-        (tmp_path / ".git").mkdir()
         from server_log.git_sink import GitSink
 
-        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer(), push_interval=9999)
-        with (
-            patch.object(sink, "_commit_and_push", side_effect=RuntimeError("boom")),
-            patch.object(sink, "_schedule_push") as mock_schedule,
-        ):
-            sink._push_cycle()
+        sink = GitSink(repo_root=tmp_path, sanitizer=Sanitizer())
+        (tmp_path / ".server-logs" / "errors.jsonl").write_text("x" * 200)
+        assert sink.rotate_if_needed(max_size_mb=0.0001)
+        (archive,) = (tmp_path / ".server-logs").glob("errors_*.jsonl")
 
-        captured = capsys.readouterr()
-        assert "[server_log] git push failed: boom" in captured.err
-        mock_schedule.assert_called_once()
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        (tmp_path / ".gitignore").write_text((Path(__file__).parents[1] / ".gitignore").read_text())
+        for name in ("errors.jsonl", archive.name):
+            ignored = subprocess.run(["git", "check-ignore", "-q", f".server-logs/{name}"], cwd=tmp_path)
+            assert ignored.returncode == 0, name
 
 
 # ===================================================================

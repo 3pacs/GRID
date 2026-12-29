@@ -151,7 +151,7 @@ def test_git_sink_output_is_redacted(tmp_path, monkeypatch) -> None:
 
     sink = object.__new__(gs.GitSink)
     sink.__dict__.update(
-        _buffer_lock=__import__("threading").Lock(), _dedup={}, _pending_count=0,
+        _buffer_lock=__import__("threading").Lock(), _dedup={},
         _errors_path=tmp_path / "errors.jsonl",
         _sanitizer=type("S", (), {"scrub": staticmethod(lambda t: t)})(),
     )
@@ -169,7 +169,7 @@ def test_git_sink_redacts_fields_before_json_escaping(tmp_path, monkeypatch) -> 
 
     sink = object.__new__(gs.GitSink)
     sink.__dict__.update(
-        _buffer_lock=__import__("threading").Lock(), _dedup={}, _pending_count=0,
+        _buffer_lock=__import__("threading").Lock(), _dedup={},
         _errors_path=tmp_path / "errors.jsonl",
         _sanitizer=type("S", (), {"scrub": staticmethod(lambda t: t)})(),
     )
