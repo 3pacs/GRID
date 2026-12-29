@@ -2,7 +2,7 @@
 
 Usage:
     python -m analysis.company_list build --history HISTORY.csv --changes CHANGES.csv --identifiers SECURITY_MASTER.jsonl \\
-        --files FILES.jsonl --out NEW_DIR [--sectors SECTORS.jsonl] [--acceptance ACCEPTANCE.jsonl ...]
+        --files FILES.jsonl --out NEW_DIR [--sectors SECTORS.jsonl] [--acceptance ACCEPTANCE.jsonl 2012-01-01 2025-12-31 all ...]
     python -m analysis.company_list files   --meta TIINGO_META.json --data-dir SMALLCAP_STORE --out FILES.jsonl
     python -m analysis.company_list members --list DIR --day 2014-06-02
     python -m analysis.company_list explain --history ... --changes ... --identifiers ... --files ... LSI:2010-01-04
@@ -10,7 +10,7 @@ Usage:
 A ticker is a label that moves between companies; a price file here is named by Tiingo's permanent id
 (``analysis/smallcap_universe.py``). This module joins the two by date, from sources and rules, with no table of
 renames kept by hand. ``members`` answers "members on date D, with sector and price file": one row per member, and a
-member that cannot be tied to exactly one file says why instead of guessing. Reference: ``docs/reference/COMPANY_LIST.md``.
+member that cannot be tied to exactly one file says why instead of guessing. A rename is followed only inside a stay in the index. Reference: ``docs/reference/COMPANY_LIST.md``.
 
 Inputs, all files (no database, no network, no price or volume):
 
@@ -31,15 +31,18 @@ Two independent routes tie symbol S on day D to a file. Tiingo names a file by t
   the log ties to that ticker, and the entity holding the ticker that day must be the file's owner. When SEC
   data has no holder that day, the company names must match instead.
 
-Both routes naming one file, or only one route naming one, resolves the member (``basis`` says which). Every other
+Both routes naming one file, or only one route naming one, resolves the member (``basis`` says which). When SEC data
+names another company with its own file, the log wins only if the file's owner held the ticker before and after that day
+(``INDEX_OVER_SEC``: a mistyped filing); ``sec_cik`` records the other filer. Every other
 member says why it has no price file that day:
 
-* ``NO_PRICE_THAT_DAY``: the id is known, and its file starts later or has ended.
+* ``OUTSIDE_FILE_INTERVAL``: the id is known, and its file starts later or has ended. ``RESOLVED`` means the day is inside
+  the file's first and last day (``file_first``, ``file_last``). It does not prove a bar for that day.
 * ``NO_PRICE_FILE``: the id is known, and the store has no file for it.
 * ``NO_ID``: no company in Tiingo's list could be tied to the member. ``cik`` still names the filer, where SEC data does.
 * ``UNSURE_HISTORY``: a file is there, but its bars that day may be the other side of a merger (``Resolver._filer``).
 * ``SHARED_FILE``: the only file found belongs to another member that day (a second share class). Two members never share one.
-* ``CONFLICT``: the routes name different files. ``SEVERAL_FILES``: the SEC route names more than one and the log none.
+* ``CONFLICT``: the routes name different files. ``SEVERAL_FILES``: a route names more than one and none is proven.
 
 This is a reference table built in 2026 with later data (renames, the file's last day). It says which company a symbol
 was; it does not prove what was known on D. It is not an admitted D1 input.
@@ -206,9 +209,7 @@ class Index:
         for s in self.spans:
             self.span_of[_fold(s.symbol, str(history))].append(s)
 
-        #: Every day a ticker changed hands or left, folded: the day a file under the old meaning must have ended by.
-        self.breaks: dict[str, set[str]] = defaultdict(set)
-        self.renamed: dict[str, dict[str, str]] = defaultdict(dict)   # old -> day -> new
+        renames: dict[tuple[str, str], str] = {}                     # (day, old) -> new
         self.company: dict[str, list[tuple[str, str]]] = defaultdict(list)   # ticker -> (day, company name)
         with Path(changes).open(encoding="utf-8", newline="") as fh:
             for r in csv.DictReader(fh):
@@ -218,10 +219,28 @@ class Index:
                     continue
                 other = _fold(r["related"], str(changes))
                 old, new = (t, other) if r["action"] == "remove" else (other, t)
-                if self.renamed[old].setdefault(day, new) != new:
+                if renames.setdefault((day, old), new) != new:
                     raise CompanyListError(f"{changes}: {old} renamed twice on {day}")
-                self.breaks[old].add(day)
-                self.breaks[new].add(day)
+
+        #: A rename counts only when it joins two stays: the old ticker a member the day before, the new one that day.
+        self.renamed: dict[str, dict[str, str]] = defaultdict(dict)   # old -> day -> new
+        self.came: dict[str, dict[str, str]] = defaultdict(dict)      # new -> day -> old
+        #: Every day a ticker changed hands or left, folded: the day a file under the old meaning must have ended by.
+        self.breaks: dict[str, set[str]] = defaultdict(set)
+        self.unjoined: list[tuple[str, str, str]] = []
+        for (day, old), new in sorted(renames.items()):
+            if self.stay(old, _shift(day, -1)) is None or self.stay(new, day) is None:
+                self.unjoined.append((day, old, new))
+                continue
+            if self.came[new].setdefault(day, old) != old:
+                raise CompanyListError(f"{changes}: two tickers renamed to {new} on {day}")
+            self.renamed[old][day] = new
+            self.breaks[old].add(day)
+            self.breaks[new].add(day)
+
+    def stay(self, ticker: str, day: str) -> Span | None:
+        """The unbroken stay of a (folded) ticker in the index that holds ``day``."""
+        return next((s for s in self.span_of.get(ticker, []) if s.start <= day and (s.end is None or day < s.end)), None)
 
     def members(self, day: str) -> frozenset[str]:
         i = bisect_right(self.days, day) - 1
@@ -235,33 +254,27 @@ class Index:
         name took the ticker over that day, so a file still trading under it after that is not this member's."""
         out, t, at = [], symbol, day
         while True:
-            later = sorted(d for d in self.breaks[t] if d > at)
-            if later and later[0] in self.renamed[t]:
-                out.append((t, at, later[0], True))
-                t, at = self.renamed[t][later[0]], later[0]
-                continue
-            # The stay in the index that holds ``at`` bounds what the log says about the ticker.
-            end = next((s.end for s in self.span_of[t] if s.start <= at and (s.end is None or at < s.end)), at)
-            if later and (end is None or later[0] <= end):
-                out.append((t, at, later[0], True))
-            else:
-                out.append((t, at, end, False))
-            return out
-
-    def before(self, ticker: str, day: str) -> tuple[str, str] | None:
-        """The log's last rename into ``ticker`` by ``day``: (its day, the old ticker), or None."""
-        return max(((d, old) for old, new in self.renamed.items() for d, to in new.items() if to == ticker and d <= day),
-                   default=None)
-
-    def names(self, symbol: str, day: str) -> set[str]:
-        """Every ticker the member has had: back through the log's renames up to ``day``, and on from there."""
-        out, t, at = {w[0] for w in self.walk(symbol, day)}, symbol, day
-        while True:
-            back = self.before(t, at)
-            if back is None or back[1] in out:
+            stay = self.stay(t, at)
+            end = stay.end if stay else at
+            turn = min((d for d in self.breaks[t] if d > at and (end is None or d <= end)), default=None)
+            if turn is None:
+                return [*out, (t, at, end, False)]   # a later rename belongs to a later stay, maybe another company's
+            out.append((t, at, turn, True))
+            if turn not in self.renamed[t]:
                 return out
-            at, t = back
-            out.add(t)
+            t, at = self.renamed[t][turn], turn
+
+    def came_from(self, symbol: str, day: str) -> list[tuple[str, str, str]]:
+        """The member's tickers up to ``day``, latest first: (ticker, from, last day). It stops where the ticker entered the
+        index or was taken over from another member."""
+        out, t, at = [], symbol, day
+        while (stay := self.stay(t, at)) is not None:
+            start = max((d for d in self.breaks[t] if stay.start <= d <= at), default=stay.start)
+            out.append((t, start, at))
+            if start not in self.came[t]:
+                break
+            t, at = self.came[t][start], _shift(start, -1)
+        return out
 
     def name_of(self, ticker: str, day: str) -> str:
         """The company name the log gives the ticker nearest to ``day``; the latest row on or before it wins."""
@@ -277,9 +290,12 @@ class Index:
 class Answer:
     status: str               # RESOLVED, or why not
     perma: str | None = None
-    basis: str | None = None  # SEC+INDEX | SEC | INDEX | INDEX_NAME
-    cik: int | None = None    # the filer holding the symbol that day
+    basis: str | None = None  # SEC+INDEX | SEC | INDEX | INDEX_NAME | INDEX_OVER_SEC
+    cik: int | None = None    # the member's filer that day
     direct: bool = False      # the file carries the symbol itself
+    sec_cik: int | None = None      # another filer SEC data has under the symbol that day, when ``cik`` is not it
+    file_first: str | None = None   # the price file's first and last day. A day between them can still lack a bar.
+    file_last: str | None = None
 
 
 class Resolver:
@@ -302,14 +318,17 @@ class Resolver:
             return self.identity.owner_of(f.ticker, f.last)
         return self.identity.owner_of(f.ticker, ended)
 
-    @staticmethod
-    def _one(files: list[File]) -> File | None:
-        """The one file, or, where Tiingo gives one company two ids under one ticker and name (a new place of
-        incorporation, say) with bars on the same days, the one that trades longest."""
-        if len({(f.ticker, company_key(f.name)) for f in files}) != 1 or not (len(files) == 1 or company_key(files[0].name)):
+    def _one(self, files: list[File]) -> File | None:
+        """The one file. Tiingo gives some companies two ids under one ticker and name (a new place of incorporation,
+        say): when the same entity owns both, the one that trades longest. Without that proof, None."""
+        if len(files) == 1:
+            return files[0]
+        if len({(f.ticker, company_key(f.name), self._owner(f)) for f in files}) != 1:
+            return None
+        if not company_key(files[0].name) or self._owner(files[0]) is None:
             return None
         latest = sorted(files, key=lambda f: f.last)
-        return latest[-1] if len(files) == 1 or latest[-1].last > latest[-2].last else None
+        return latest[-1] if latest[-1].last > latest[-2].last else None
 
     def _sec(self, entity: str | None, day: str) -> list[File]:
         if entity is None:
@@ -318,8 +337,8 @@ class Resolver:
         return sorted({f for t in ever for f in self.by_ticker.get(t, []) if f.trades(day) and self._owner(f) == entity},
                       key=lambda f: f.perma)
 
-    def _index(self, symbol: str, day: str) -> tuple[File, str] | None:
-        """The file the rename log leads to and the basis, or None."""
+    def _index(self, symbol: str, day: str) -> dict[File, str]:
+        """The files the rename log leads to, each with its basis. More than one: the caller must refuse or prove one."""
         for ticker, start, until, handed_on in self.index.walk(symbol, day):
             found = [f for f in self.by_ticker.get(ticker, []) if f.trades(day) and f.last >= _shift(start, -STOP_GRACE_DAYS)]
             if handed_on:
@@ -327,9 +346,8 @@ class Resolver:
                 if not found:
                     continue
             tied = {f: how for f in found if (how := self._tied(f, ticker, day, until, handed_on))}
-            f = self._one(list(tied))
-            return (f, tied[f]) if f else None
-        return None
+            return tied
+        return {}
 
     def _tied(self, f: File, ticker: str, day: str, until: str | None, handed_on: bool) -> str | None:
         """How this file is the member's on the last day the log ties the ticker to it, or None."""
@@ -350,60 +368,70 @@ class Resolver:
         s = _fold(symbol, "member")
         entity = self.identity.owner_of(s, day)
         sec, led = self._sec(entity, day), self._index(s, day)
-        pick = led[0] if led else None
         cik = self.cik_of.get(entity)
-        if pick is None and (only := self._one(sec)):
-            pick, basis = only, "SEC"
-        elif pick is None and len(sec) > 1:
+        if len(led) > 1 and self._one(list(led)) is None or not led and len(sec) > 1 and self._one(sec) is None:
             return Answer("SEVERAL_FILES", cik=cik)
-        elif pick is None:
-            if (known := self._not_that_day(s, entity, day)) is not None:
-                return Answer("NO_PRICE_THAT_DAY", known.perma, "SEC", cik)
-            if (known := self._listed(s, day)) is not None:
-                return Answer("NO_PRICE_FILE", known.perma, "NAME", cik)
-            return Answer("NO_ID", cik=cik)
-        else:
+        if led:
+            pick = self._one(list(led))
             sure, filer = self._filer(s, entity, pick, day)
-            if sec and pick not in sec and filer == entity:
-                return Answer("CONFLICT", cik=cik)
+            basis = "SEC+INDEX" if pick in sec else led[pick]
+            if sec and pick not in sec:
+                # SEC data names another company with its own file. Only one thing outweighs it: the file's owner held the
+                # member's ticker before that day, and holds it (or its successor) again at the end of the log's walk.
+                if filer == entity or basis != "INDEX":
+                    return Answer("CONFLICT", cik=cik)
+                basis = "INDEX_OVER_SEC"
             if not sure:
                 return Answer("UNSURE_HISTORY", cik=cik)
-            cik, basis = self.cik_of.get(filer), "SEC+INDEX" if pick in sec else led[1]
-        return Answer("RESOLVED", pick.perma, basis, cik, pick.ticker == s)
+            cik, other = self.cik_of.get(filer), cik
+        elif sec:
+            pick, basis, other = self._one(sec), "SEC", None
+        elif (known := self._not_that_day(s, entity, day)) is not None:
+            return Answer("OUTSIDE_FILE_INTERVAL", known.perma, "SEC", cik, file_first=known.first, file_last=known.last)
+        elif (known := self._listed(s, day)) is not None:
+            return Answer("NO_PRICE_FILE", known.perma, "NAME", cik)
+        else:
+            return Answer("NO_ID", cik=cik)
+        return Answer("RESOLVED", pick.perma, basis, cik, pick.ticker == s, other if other != cik else None, pick.first, pick.last)
 
     def _filer(self, s: str, entity: str | None, f: File, day: str) -> tuple[bool, str | None]:
         """Whether the file's bars on ``day`` are surely this member's, and which entity filed for it then.
 
-        The file's owner is the filer when it held one of the member's tickers by ``day``: another entity holding the
-        symbol that day is a mistyped filing or a namesake. Else the owner came later (a new parent company), the filer
-        is whoever held the symbol, and Tiingo may have joined the file to either side of a merger. Two signs of that:
+        The file's owner is the filer when it held one of the member's tickers by ``day``, while that ticker was the
+        member's: another entity holding the symbol that day is a mistyped filing or a namesake. Else the owner came
+        later (a new parent company), the filer is whoever held the symbol, and Tiingo may have joined the file to either
+        side of a merger. Two signs of that:
 
-        * the owner was itself another listed company on ``day`` (AMB took over ProLogis and its ticker);
-        * another company held the file's ticker on ``day``, and no ticker passed straight from the filer to the owner
-          (DOW became DWDP under a new parent, which then took DuPont's DD: that file starts with DuPont's prices)."""
-        owner = self._owner(f)
-        if entity is None and (back := self.index.before(s, day)):   # its first filing under the new ticker came later
-            entity = self.identity.owner_of(back[1], _shift(back[0], -1))
+        * the owner was another listed company before it first took a ticker of the member's (AMB took over ProLogis);
+        * a third company held the file's ticker between the member's entry and the owner's taking it, and no ticker passed
+          straight from the filer to the owner (DOW became DWDP under a new parent, which then took DuPont's DD: that file
+          starts with DuPont's prices). A ticker that did pass is the member's own line (WPI, ACT, then AGN)."""
+        owner, past = self._owner(f), self.index.came_from(s, day)
+        if entity is None and len(past) > 1:   # its first filing under the new ticker came later
+            entity = self.identity.owner_of(past[1][0], past[1][2])
         if owner is None or entity is None or owner == entity:
             return True, entity or owner
-        rows, names = self.identity.tickers.get(owner, []), self.index.names(s, day)
-        if any(r.ticker in names and r.valid_from <= day for r in rows):
+        rows = self.identity.tickers.get(owner, [])
+        if any(r.ticker == t and r.valid_from <= b and (r.valid_to or b) >= a for r in rows for t, a, b in past):
             return True, owner
-        if any(r.holds(day) for r in rows):
+        own = {t for t, *_ in self.index.walk(s, day)}
+        took = min((r.valid_from for r in rows if r.ticker in own and (r.valid_to or day) >= day), default=day)
+        if any(r.valid_from < took for r in rows):
             return False, entity
-        if f.ticker == s or self.identity.owner_of(f.ticker, day) in (None, entity):
+        since = min((r.valid_from for r in rows if r.ticker == f.ticker), default=day)
+        others = [r for e, r in self.identity.holders.get(f.ticker, []) if e not in (owner, entity)]
+        if f.ticker == s or not any(r.valid_from < since and (r.valid_to or since) >= past[-1][1] for r in others):
             return True, entity
-        held = {r.ticker for r in rows}
-        passed = any(t in held and any(r.ticker == t for r in self.identity.tickers.get(entity, []))
-                     for t, *_ in self.index.walk(s, day))
-        return passed, entity
+        held = {r.ticker for r in rows} & {r.ticker for r in self.identity.tickers.get(entity, [])}
+        return bool(held & own), entity
 
     def _not_that_day(self, symbol: str, entity: str | None, day: str) -> File | None:
-        """The member's own file, when it starts after ``day`` or has already ended: its owner held the symbol on ``day``."""
+        """The member's own file, when its interval starts after ``day`` or has already ended: its owner held the symbol on ``day``."""
         if entity is None:
             return None
-        return self._one(sorted({f for t, *_ in self.index.walk(symbol, day) for f in self.by_ticker.get(t, [])
-                                 if not f.trades(day) and self._owner(f) == entity}, key=lambda f: f.perma))
+        found = sorted({f for t, *_ in self.index.walk(symbol, day) for f in self.by_ticker.get(t, [])
+                        if not f.trades(day) and self._owner(f) == entity}, key=lambda f: f.perma)
+        return self._one(found) if found else None
 
     def _listed(self, symbol: str, day: str) -> File | None:
         """The one company Tiingo lists without a price file under a ticker the member had, and under its name."""
@@ -430,13 +458,13 @@ class Resolver:
         return {s} | {t for t, *_ in self.index.walk(s, day)} | {r.ticker for r in self.identity.tickers.get(entity, [])}
 
     def _reach(self, s: str) -> set[str]:
-        """Every ticker the log can lead to from ``s``, on any day."""
+        """Every ticker the log joins to ``s``, forward or back, on any day."""
         reach, todo = set(), [s]
         while todo:
             t = todo.pop()
             if t not in reach:
                 reach.add(t)
-                todo += self.index.renamed[t].values()
+                todo += [*self.index.renamed[t].values(), *self.index.came[t].values()]
         return reach
 
     def cuts(self, span: Span, first: str, until: str) -> list[str]:
@@ -450,7 +478,8 @@ class Resolver:
         tickers = {s} | {r.ticker for e in entities for r in self.identity.tickers.get(e, [])}
         reach, days = self._reach(s), {lo}
         for t in reach:
-            days |= self.index.breaks[t]
+            days |= self.index.breaks[t] | {d for d, _ in self.index.company.get(t, [])}
+            days |= {d for x in self.index.span_of.get(t, []) for d in (x.start, x.end) if d}
         for t in reach | tickers:
             for f in self.by_ticker.get(t, []):
                 days |= {f.first, _shift(f.last, 1), _shift(f.last, STOP_GRACE_DAYS + 1)}
@@ -469,10 +498,10 @@ def member_rows(res: Resolver, first: str, until: str) -> list[dict]:
         for a, b in zip(cuts, ends):
             got = asdict(res.answer(span.symbol, a))
             last = rows[-1] if rows else None
-            if last and last["symbol"] == span.symbol and last["until"] == a and all(last[k] == v for k, v in got.items()):
+            if last and (last["symbol"], last["stay"], last["until"]) == (span.symbol, span.start, a) and all(last[k] == v for k, v in got.items()):
                 last["until"] = b
             else:
-                rows.append({"symbol": span.symbol, "from": a, "until": b, **got})
+                rows.append({"symbol": span.symbol, "from": a, "until": b, "stay": span.start, **got})
     return _unshare(rows)
 
 
@@ -495,7 +524,8 @@ def _unshare(rows: list[dict]) -> list[dict]:
                 keep = len(here) == 1 or (named == [r])
                 piece = {**r, "from": a, "until": b}
                 if not keep:
-                    piece |= {"status": "SHARED_FILE", "perma": None, "basis": None, "direct": False}
+                    piece |= {"status": "SHARED_FILE", "perma": None, "basis": None, "direct": False,
+                              "file_first": None, "file_last": None}
                 if pieces and pieces[-1]["until"] == a and pieces[-1]["status"] == piece["status"]:
                     pieces[-1]["until"] = b
                 else:
@@ -508,8 +538,9 @@ def _unshare(rows: list[dict]) -> list[dict]:
 
 
 def member_key(row: dict) -> str:
-    """What a sector label is kept under: the permanent id, else the symbol of an unresolved stay."""
-    return row["perma"] or f"symbol:{row['symbol']}"
+    """What a sector label is kept under: the permanent id. Without one, the symbol, the stay in the index and the filer
+    together: a symbol alone would hand one company's label to the next one to use it."""
+    return row["perma"] or f"symbol:{row['symbol']}:{row['stay']}:{row['cik']}"
 
 
 def sector_rows(members: list[dict], observed: list[dict]) -> tuple[list[dict], int]:
@@ -532,6 +563,15 @@ def sector_rows(members: list[dict], observed: list[dict]) -> tuple[list[dict], 
         if out.setdefault((row["key"], day), row)["sector"] != row["sector"]:
             raise CompanyListError(f"{row['key']} has two sectors on {day}")
     return [out[k] for k in sorted(out)], unused
+
+
+@dataclass(frozen=True)
+class Acceptance:
+    """One file of 8-K acceptance rows and what it was asked for: filing days first to last, and which filers (None: all)."""
+    path: Path
+    first: str
+    last: str
+    filers: frozenset[int] | None = None
 
 
 def earnings_rows(members: list[dict], paths: list[Path], cal: D1.Calendar) -> list[dict]:
@@ -602,24 +642,66 @@ class CompanyList:
         return {"sector": r["sector"], "sector_seen": r["day"], "sector_status": "OK" if fresh else "STALE"}
 
     def members(self, day: str) -> list[dict]:
-        """Every member on ``day``: symbol, permanent id, price file, filer and sector, or the reason there is none."""
+        """Every member on ``day``: symbol, permanent id, price file and its interval, filer and sector, or the reason
+        there is none. A day after the last one the member history and the price files both cover is refused."""
         _day(day, "day")
         if not self.summary["first_day"] <= day < self.summary["until"]:
             raise CompanyListError(f"{day} is outside {self.summary['first_day']} to before {self.summary['until']}")
-        return [{**{k: r[k] for k in ("symbol", "status", "perma", "basis", "cik")},
+        return [{**{k: r[k] for k in ("symbol", "status", "perma", "basis", "cik", "sec_cik", "file_first", "file_last")},
                  "price_file": f"prices/{r['perma']}.csv" if r["status"] == "RESOLVED" else None,
                  **self.sector_on(member_key(r), day)}
                 for r in self.rows if r["from"] <= day < r["until"]]
 
-    def earnings(self, symbol: str, day: str) -> list[dict]:
-        """The Item 2.02 filings of the company that held ``symbol`` on ``day``, over all its stays in the list."""
+    def last_known(self) -> dict:
+        """The last members the list can prove and their day. For any later day they are stale, not current."""
+        day = _shift(self.summary["until"], -1)
+        return {"as_of": day, "membership": "LAST_KNOWN", "members": self.members(day)}
+
+    def _company(self, symbol: str, day: str) -> list[dict]:
+        """The rows of the company that held ``symbol`` on ``day``: its permanent id's, else its own stay under one filer."""
         row = next((r for r in self.rows if r["symbol"] == symbol and r["from"] <= day < r["until"]), None)
         if row is None:
             raise CompanyListError(f"{symbol} is not a member on {day}")
-        ciks = {r["cik"] for r in self.rows if r["cik"] is not None and (
-            r is row or (row["perma"] is not None and r["perma"] == row["perma"]))}
-        found = {r["accession"]: r for c in ciks for r in self._earnings.get(c, [])}
-        return sorted(found.values(), key=lambda r: r["acceptance_utc"])
+        return [r for r in self.rows if member_key(r) == member_key(row)]
+
+    def _uncovered(self, cik: int | None, first: str, until: str) -> list[list[str]]:
+        """The parts of ``first`` to before ``until`` for which no acceptance file was asked about this filer."""
+        at, out = first, []
+        for a in sorted(self.summary["acceptance"], key=lambda a: a["first"]) if cik is not None else []:
+            if (a["filers"] is None or cik in a["filers"]) and a["last"] >= at and a["first"] < until:
+                if a["first"] > at:
+                    out.append([at, a["first"]])
+                at = _shift(a["last"], 1)
+        return [*out, [at, until]] if at < until else out
+
+    def earnings(self, symbol: str, day: str) -> dict:
+        """Item 2.02 filings made while the company that held ``symbol`` on ``day`` was a member, by its filer that day.
+
+        A filing counts for the row holding ``session_after``, the first session that can react. ``not_covered`` lists the
+        member days no source was asked about: no filing there means unknown, not no earnings."""
+        rows = self._company(symbol, day)
+        found = [{**f, "symbol": r["symbol"], "cik": r["cik"]} for r in rows if r["cik"] is not None
+                 for f in self._earnings.get(r["cik"], []) if r["from"] <= f["session_after"] < r["until"]]
+        gaps: list[dict] = []
+        for r in rows:
+            for a, b in self._uncovered(r["cik"], r["from"], r["until"]):
+                gap = {"symbol": r["symbol"], "cik": r["cik"], "from": a, "until": b}
+                if gaps and gaps[-1] == {**gap, "from": gaps[-1]["from"], "until": a}:
+                    gaps[-1]["until"] = b
+                else:
+                    gaps.append(gap)
+        return {"filings": sorted(found, key=lambda f: f["acceptance_utc"]), "not_covered": gaps}
+
+    def company_filings(self, symbol: str, day: str) -> list[dict]:
+        """Every Item 2.02 filing held for the filers that company ever had in the list, in or out of the index.
+
+        ``member`` is the symbol it was a member under with that filer at ``session_after``, or None: outside those days
+        the list does not say that the filer was this company."""
+        rows = self._company(symbol, day)
+        found = {r["accession"]: r for c in {r["cik"] for r in rows} - {None} for r in self._earnings.get(c, [])}
+        return sorted(({**f, "member": next((r["symbol"] for r in rows if r["cik"] in f["ciks"]
+                                             and r["from"] <= f["session_after"] < r["until"]), None)}
+                       for f in found.values()), key=lambda f: f["acceptance_utc"])
 
 
 class _Calendar(D1.Calendar):
@@ -643,23 +725,27 @@ class _Calendar(D1.Calendar):
 
 
 def build(history: Path, changes: Path, identifiers: Path, files: Path, out: Path, *, sectors: Path | None = None,
-          acceptance: list[Path] | None = None, first: str = FIRST_DAY) -> dict:
-    """Write the list into ``out``, which must not exist. The last day answered is the store's last traded day."""
+          acceptance: list[Acceptance] | None = None, first: str = FIRST_DAY) -> dict:
+    """Write the list into ``out``, which must not exist. The last day answered is the earlier of the member history's
+    last row and the price store's last traded day."""
     out = Path(out).resolve()
     tmp = out.with_name("." + out.name + ".part")
     repo = Path(__file__).resolve().parents[1]
     if out.exists() or tmp.exists() or repo == out or repo in out.parents:
         raise CompanyListError(f"{out}: exists (or its .part does), or is inside the repository")
     res = Resolver(Index(history, changes), D1.Identity(identifiers), load_files(files))
-    until = _shift(res.store_last, 1)
+    until, acceptance = _shift(min(res.store_last, res.index.days[-1]), 1), acceptance or []
     members = member_rows(res, _day(first, "first day"), until)
     labels, unused = sector_rows(members, _jsonl(sectors)) if sectors else ([], 0)
     cal = _Calendar()
-    nights = earnings_rows(members, acceptance or [], cal)
+    nights = earnings_rows(members, [a.path for a in acceptance], cal)
     body = {"members.jsonl": _dump(members), "sectors.jsonl": _dump(labels), "earnings.jsonl": _dump(nights)}
     inputs = {"history": history, "changes": changes, "identifiers": identifiers, "files": files,
-              **({"sectors": sectors} if sectors else {}), **{f"acceptance_{i}": p for i, p in enumerate(acceptance or [])}}
-    summary = {"schema": SCHEMA, "first_day": first, "until": until,
+              **({"sectors": sectors} if sectors else {}), **{f"acceptance_{i}": a.path for i, a in enumerate(acceptance)}}
+    summary = {"schema": SCHEMA, "first_day": first, "until": until, "history_last": res.index.days[-1],
+               "prices_last": res.store_last, "renames_not_joining_stays": res.index.unjoined,
+               "acceptance": [{"first": a.first, "last": a.last, "filers": None if a.filers is None else sorted(a.filers)}
+                              for a in acceptance],
                "files": {n: hashlib.sha256(b).hexdigest() for n, b in body.items()},
                "inputs_sha256": {k: D1._sha(p) for k, p in inputs.items()},
                "code": {"module_sha256": D1._sha(Path(__file__)), "revision": D1._code_revision()},
@@ -670,6 +756,14 @@ def build(history: Path, changes: Path, identifiers: Path, files: Path, out: Pat
     (tmp / "summary.json").write_text(json.dumps(summary, indent=1, sort_keys=True) + "\n")
     os.replace(tmp, out)
     return summary
+
+
+def _acceptance(path: str, first: str, last: str, filers: str) -> Acceptance:
+    only = None if filers == "all" else frozenset(
+        r["cik"] for r in _jsonl(Path(filers) / "members.jsonl") if r["cik"] is not None)
+    if _day(first, path) > _day(last, path):
+        raise CompanyListError(f"{path}: {first} is after {last}")
+    return Acceptance(Path(path), first, last, only)
 
 
 def coverage(members: list[dict], first: str, until: str) -> dict[str, dict[str, int]]:
@@ -689,7 +783,8 @@ def main(argv: list[str] | None = None) -> int:
     for flag in ("--history", "--changes", "--identifiers", "--files", "--out"):
         b.add_argument(flag, required=True, type=Path)
     b.add_argument("--sectors", type=Path)
-    b.add_argument("--acceptance", type=Path, action="append")
+    b.add_argument("--acceptance", nargs=4, action="append", default=[], metavar=("FILE", "FIRST_DAY", "LAST_DAY", "FILERS"),
+                   help="the filing days the file was asked for; FILERS is 'all' or the built list whose filers it was cut to")
     b.add_argument("--first", default=FIRST_DAY)
     e = sub.add_parser("explain")
     for flag in ("--history", "--changes", "--identifiers", "--files"):
@@ -707,7 +802,7 @@ def main(argv: list[str] | None = None) -> int:
             a.out.write_bytes(_dump(rows))
             print(json.dumps({"files": len(rows)}))
         elif a.cmd == "build":
-            s = build(a.history, a.changes, a.identifiers, a.files, a.out, sectors=a.sectors, acceptance=a.acceptance,
+            s = build(a.history, a.changes, a.identifiers, a.files, a.out, sectors=a.sectors, acceptance=[_acceptance(*x) for x in a.acceptance],
                       first=a.first)
             print(json.dumps({k: s[k] for k in ("until", "earnings_filings", "sector_labels_unused", "years")}, indent=1))
         elif a.cmd == "explain":

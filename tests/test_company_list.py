@@ -45,9 +45,9 @@ def perma(n: int) -> str:
     return f"US{n:012d}"
 
 
-def world(tmp: Path, stays=STAYS, renames=RENAMES, held=HELD, files=FILES, extra_changes=()) -> dict[str, Path]:
+def world(tmp: Path, stays=STAYS, renames=RENAMES, held=HELD, files=FILES, extra_changes=(), history_end=END) -> dict[str, Path]:
     """The four input files. Every filler member has its own holder and file."""
-    days = sorted({"2009-12-01"} | {d for s in stays for d in s[2:] if d})
+    days = sorted({"2009-12-01", history_end} | {d for s in stays for d in s[2:] if d})
     with (tmp / "history.csv").open("w") as fh:
         fh.write("date,tickers\n")
         for d in days:
@@ -74,14 +74,14 @@ def world(tmp: Path, stays=STAYS, renames=RENAMES, held=HELD, files=FILES, extra
             "files": tmp / "files.jsonl"}
 
 
-def built(tmp: Path, sectors=None, acceptance=None, **kw) -> L.CompanyList:
+def built(tmp: Path, sectors=None, acceptance=None, covers=("2010-01-01", "2025-12-31"), **kw) -> L.CompanyList:
     paths = world(tmp, **kw)
     if sectors is not None:
         (tmp / "sectors.in").write_text("".join(json.dumps(s) + "\n" for s in sectors))
         paths["sectors"] = tmp / "sectors.in"
     if acceptance is not None:
         (tmp / "acc.in").write_text("".join(json.dumps(s) + "\n" for s in acceptance))
-        paths["acceptance"] = [tmp / "acc.in"]
+        paths["acceptance"] = [L.Acceptance(tmp / "acc.in", *covers)]
     L.build(**paths, out=tmp / "list")
     return L.CompanyList(tmp / "list")
 
@@ -200,15 +200,20 @@ def test_no_file_that_day_is_said(tmp_path):
     got = on(cl, "GENZ", "2010-01-04")
     assert (got["status"], got["perma"], got["cik"], got["price_file"]) == ("NO_ID", None, 5, None)
     got = on(cl, "LSI", "2010-01-04")
-    assert (got["status"], got["perma"], got["price_file"]) == ("NO_PRICE_THAT_DAY", perma(7), None)
+    assert (got["status"], got["perma"], got["price_file"]) == ("OUTSIDE_FILE_INTERVAL", perma(7), None)
     assert on(cl, "LSI", "2012-01-03")["status"] == "RESOLVED"
-    assert on(cl, "LSI", "2014-05-07")["status"] == "NO_PRICE_THAT_DAY"   # a member a day after its last trade
+    assert on(cl, "LSI", "2014-05-07")["status"] == "OUTSIDE_FILE_INTERVAL"   # a member a day after its last trade
 
 
 def test_one_company_with_two_ids_takes_the_one_that_trades_on(tmp_path):
     files = [*FILES, (76, "TFC", "Truist Financial plc", "2009-01-02", "2024-09-27")]
     cl = built(tmp_path, files=files)
     assert {on(cl, s, d)["perma"] for s, d in (("BBT", "2015-06-01"), ("TFC", "2024-09-27"), ("TFC", "2025-01-02"))} == {perma(6)}
+    third = tmp_path / "c"
+    third.mkdir()   # the same name and ticker, but another entity held it on the second file's last day: no proof
+    held = [(6, "TFC", "2019-12-09", "2024-09-20"), (67, "TFC", "2024-09-21", "2024-09-30"), (6, "TFC", "2024-10-01", None),
+            *(h for h in HELD if h[1] != "TFC")]
+    assert on(built(third, files=files, held=held), "BBT", "2015-06-01")["status"] == "SEVERAL_FILES"
     other = tmp_path / "b"
     other.mkdir()
     files[-1] = (76, "TFC", "Some Other Name", "2009-01-02", "2024-09-27")
@@ -250,11 +255,31 @@ def test_earnings_nights_back_to_2010(tmp_path):
         filing("c", 6, "2020-07-16T15:00:00Z"),        # 11:00, in the session
         filing("d", 6, "2020-07-16T09:00:00Z", items=("5.02",)), filing("e", 6, "2020-07-16T09:00:00Z", form="8-K/A"),
         filing("f", 4242, "2020-07-16T09:00:00Z")])
-    rows = cl.earnings("BBT", "2010-01-04")
+    got = cl.earnings("BBT", "2010-01-04")
+    rows = got["filings"]
     assert [(r["accession"], r["session_before"], r["session_after"], r["when"]) for r in rows] == [
         ("a", "2010-01-21", "2010-01-22", "overnight"), ("b", "2010-04-23", "2010-04-26", "overnight"),
         ("c", "2020-07-15", "2020-07-16", "intraday")]
-    assert cl.earnings("TFC", "2021-01-04") == rows
+    assert {(r["symbol"], r["cik"]) for r in rows[:2]} == {("BBT", 6)} and rows[2]["symbol"] == "TFC"
+    assert cl.earnings("TFC", "2021-01-04") == got
+    assert got["not_covered"] == [{"symbol": "TFC", "cik": 6, "from": "2026-01-01", "until": "2026-11-20"}]
+
+
+def test_member_earnings_leave_out_filings_made_outside_the_index_and_say_what_no_source_covers(tmp_path):
+    """LSI left on 2014-05-08. A later filing is the filer's, not a member's; an uncovered filer is unknown, not quiet."""
+    rows = [filing("in", 7, "2014-04-23T20:30:00Z"), filing("eve", 7, "2014-05-07T21:00:00Z"), filing("out", 7, "2014-07-23T20:30:00Z")]
+    cl = built(tmp_path, acceptance=rows)
+    assert [f["accession"] for f in cl.earnings("LSI", "2014-01-02")["filings"]] == ["in"]   # the night before the exit is out
+    assert [(f["accession"], f["member"]) for f in cl.company_filings("LSI", "2014-01-02")] == [
+        ("in", "LSI"), ("eve", None), ("out", None)]
+    paths = world(tmp_path)
+    acc = [L.Acceptance(tmp_path / "acc.in", "2012-01-01", "2013-12-31"),
+           L.Acceptance(tmp_path / "acc.in", "2010-01-01", "2011-12-31", frozenset({6}))]
+    L.build(**paths, out=tmp_path / "two", acceptance=acc)
+    two = L.CompanyList(tmp_path / "two")
+    assert [(g["from"], g["until"]) for g in two.earnings("LSI", "2014-01-02")["not_covered"]] == [
+        ("2010-01-01", "2012-01-01"), ("2014-01-01", "2014-05-08")]
+    assert [g["from"] for g in two.earnings("BBT", "2014-01-02")["not_covered"]] == ["2014-01-01", "2019-12-09"]
 
 
 def test_outside_the_list_and_touched_files_are_refused(tmp_path):
@@ -268,16 +293,83 @@ def test_outside_the_list_and_touched_files_are_refused(tmp_path):
         L.CompanyList(tmp_path / "list")
 
 
-def test_every_row_equals_the_answer_asked_on_its_own_days(tmp_path):
-    """The stays are split at every day an answer can change: asking day by day gives the same thing."""
-    paths = world(tmp_path)
+MERGER = {
+    "stays": [("DOW", "Dow Chemical", "2009-12-01", "2017-09-01"), ("DWDP", "DowDuPont", "2017-09-01", "2019-06-03"),
+              ("DD", "DuPont de Nemours", "2019-06-03", None)],
+    "renames": [("2017-09-01", "DOW", "DWDP"), ("2019-06-03", "DWDP", "DD")],
+    "held": [(40, "DOW", "2006-01-03", "2017-08-31"), (41, "DD", "2006-01-03", "2017-08-31"), (42, "DWDP", "2017-09-11", "2019-06-03"),
+             (42, "DD", "2019-06-04", None)],
+    "files": [(42, "DD", "DuPont de Nemours Inc", "2009-01-02", END)]}
+# AAA leaves in 2011. Another company enters as AAA in 2014 and is renamed BBB in 2015.
+REUSE = {
+    "stays": [("AAA", "First Co", "2009-12-01", "2011-03-01"), ("AAA", "Second Co", "2014-02-03", "2015-06-01"), ("BBB", "Second Co", "2015-06-01", None)],
+    "renames": [("2015-06-01", "AAA", "BBB")],
+    "held": [(70, "AAA", "2006-01-03", "2011-03-10"), (71, "AAA", "2012-01-03", "2015-05-31"), (71, "BBB", "2015-06-01", None)],
+    "files": [(71, "BBB", "Second Co", "2009-01-02", END)]}
+
+
+def plus(*parts: dict) -> dict:
+    base = {"stays": STAYS, "renames": RENAMES, "held": HELD, "files": FILES}
+    return {k: [*v, *(x for p in parts for x in p.get(k, []))] for k, v in base.items()}
+
+
+def test_every_row_equals_the_answer_asked_day_by_day(tmp_path):
+    """Asking each day alone, shared files settled, gives the compressed rows: reuse, a merger, two share classes, a filing
+    gap, a company-name row that is no rename, a missing SEC holder, and files that start late or stop early."""
+    parts = plus(MERGER, REUSE, {"stays": CLASSES[len(STAYS):], "held": CLASS_HELD[len(HELD):],
+                                 "files": [(21, "UAA", "Under Armour A", "2009-01-02", END)]})
+    parts["held"] = [h for h in parts["held"] if h[1] != "GENZ"]
+    parts["files"] = [(n, t, name, *((None, None) if n == 5 else ("2012-01-03", b) if n == 7 else (a, b))) for n, t, name, a, b in parts["files"]]
+    named = ("2010-06-01,add,GENZ,Genzyme General,replacement,,,\n", "2010-09-01,add,GENZ,Genzyme,replacement,,,\n")
+    paths = world(tmp_path, **parts, extra_changes=(*CLASS_CHANGES, *named))
     res = L.Resolver(L.Index(paths["history"], paths["changes"]), L.D1.Identity(paths["identifiers"]), L.load_files(paths["files"]))
-    rows = [r for r in L.member_rows(res, "2010-01-01", "2026-11-20") if r["symbol"] not in FILL]
-    for r in rows:
-        day = r["from"]
-        while day < r["until"]:
-            assert res.answer(r["symbol"], day).perma == r["perma"], (r["symbol"], day)
-            day = L._shift(day, 1)
+    res.index.spans = [s for s in res.index.spans if s.symbol not in FILL]
+    rows = L.member_rows(res, "2010-01-01", "2026-11-20")
+    seen, day = set(), "2010-01-01"
+    while day < "2026-11-20":
+        after = L._shift(day, 1)
+        alone = L._unshare([{"symbol": s.symbol, "from": day, "until": after, "stay": s.start, **L.asdict(res.answer(s.symbol, day))}
+                            for s in res.index.spans if s.start <= day and (s.end is None or day < s.end)])
+        assert [{**r, "from": day, "until": after} for r in rows if r["from"] <= day < r["until"]] == alone, day
+        seen |= {r["status"] for r in alone}
+        day = after
+    assert seen >= {"RESOLVED", "UNSURE_HISTORY", "SHARED_FILE", "NO_ID", "NO_PRICE_FILE", "OUTSIDE_FILE_INTERVAL"}
+
+
+def test_a_later_company_under_the_same_ticker_gives_the_earlier_one_nothing(tmp_path):
+    """Neither the later rename, nor its file, filer, sector or earnings, whichever way the log is read."""
+    cl = built(tmp_path, **plus(REUSE), sectors=[label("2010-02-01", "AAA", "Energy"), label("2015-07-01", "BBB", "Health Care")],
+               acceptance=[filing("one", 70, "2010-04-22T20:30:00Z"), filing("two", 71, "2015-04-22T20:30:00Z")])
+    first, second = on(cl, "AAA", "2010-06-01"), on(cl, "AAA", "2014-06-02")
+    assert (first["status"], first["perma"], first["cik"], first["sector"]) == ("NO_ID", None, 70, "Energy")
+    assert (second["perma"], second["cik"], second["sector_status"]) == (perma(71), 71, "NONE_YET")
+    assert [[f["accession"] for f in cl.earnings("AAA", d)["filings"]] for d in ("2010-06-01", "2014-06-02")] == [["one"], ["two"]]
+    ix = L.Index(tmp_path / "history.csv", tmp_path / "changes.csv")
+    assert ix.walk("AAA", "2010-06-01") == [("AAA", "2010-06-01", "2011-03-01", False)]
+    assert [t for t, *_ in ix.came_from("BBB", "2016-01-04")] == ["BBB", "AAA"]
+    assert ix.came_from("AAA", "2014-06-02") == [("AAA", "2014-02-03", "2014-06-02")]
+
+
+def test_an_unmatched_company_does_not_pass_its_sector_to_the_next_user_of_the_ticker(tmp_path):
+    cl = built(tmp_path, **plus({**REUSE, "files": []}), sectors=[label("2010-02-01", "AAA", "Energy")])
+    assert on(cl, "AAA", "2010-06-01")["sector"] == "Energy"
+    assert (on(cl, "AAA", "2014-06-02")["perma"], on(cl, "AAA", "2014-06-02")["sector_status"]) == (None, "NONE_YET")
+
+
+def test_a_rename_that_joins_no_two_stays_is_not_followed_and_is_listed(tmp_path):
+    """FB left the index in 2020 and was renamed in 2022, outside it."""
+    stays = [("FB", "Facebook", "2013-12-23", "2020-01-02") if s[0] == "FB" else s for s in STAYS if s[0] != "META"]
+    cl = built(tmp_path, stays=stays)
+    assert cl.summary["renames_not_joining_stays"] == [["2022-06-09", "FB", "META"]]
+    assert on(cl, "FB", "2018-03-01")["basis"] == "SEC"
+
+
+def test_the_list_ends_with_the_member_history_even_when_price_files_go_on(tmp_path):
+    cl = built(tmp_path, history_end="2026-08-03")
+    assert (cl.summary["until"], cl.summary["prices_last"]) == ("2026-08-04", END)
+    with pytest.raises(L.CompanyListError):
+        cl.members("2026-08-04")
+    assert (cl.last_known()["as_of"], cl.last_known()["membership"]) == ("2026-08-03", "LAST_KNOWN")
 
 
 def test_the_calendar_runs_past_its_first_part():
@@ -302,7 +394,8 @@ def test_a_mistyped_filing_does_not_unseat_the_member(tmp_path):
             (66, "BBT", "2013-08-07", "2013-08-15"), (66, "OLDX", "2006-01-03", None), *(h for h in HELD if h[0] != 6)]
     files = [*FILES, (66, "OLDX", "Old X", "2009-01-02", END)]
     got = on(built(tmp_path, held=held, files=files), "BBT", "2013-08-09")
-    assert (got["perma"], got["basis"], got["cik"]) == (perma(6), "INDEX", 6)
+    assert (got["perma"], got["basis"], got["cik"]) == (perma(6), "INDEX_OVER_SEC", 6)
+    assert got["sec_cik"] == 66
 
 
 def test_explain_shows_both_routes(tmp_path, capsys):
@@ -317,21 +410,23 @@ def test_a_file_from_the_other_side_of_a_merger_is_refused(tmp_path):
     """DOW became DWDP under a new parent, which then took DuPont's DD: the DD file starts with DuPont's prices."""
     stays = [*STAYS, ("DOW", "Dow Chemical", "2009-12-01", "2017-09-01"), ("DWDP", "DowDuPont", "2017-09-01", "2019-06-03"),
              ("DD", "DuPont de Nemours", "2019-06-03", None)]
-    held = [*HELD, (40, "DOW", "2006-01-03", "2017-08-31"), (41, "DD", "2006-01-03", "2017-08-31"),
+    held = [*HELD, (40, "DOW", "2006-01-03", "2017-08-31"), (41, "DD", "2006-01-03", "2016-12-31"),
             (42, "DWDP", "2017-09-01", "2019-06-02"), (42, "DD", "2019-06-03", None)]
     cl = built(tmp_path, stays=stays, held=held, renames=[*RENAMES, ("2017-09-01", "DOW", "DWDP"), ("2019-06-03", "DWDP", "DD")],
                files=[*FILES, (42, "DD", "DuPont de Nemours Inc", "2009-01-02", END)])
+    assert on(cl, "DOW", "2017-06-01")["status"] == "UNSURE_HISTORY"   # after DuPont's last row under DD
     got = on(cl, "DOW", "2015-01-05")
     assert (got["status"], got["perma"], got["price_file"], got["cik"]) == ("UNSURE_HISTORY", None, None, 40)
     assert on(cl, "DWDP", "2018-01-03")["perma"] == on(cl, "DD", "2020-01-03")["perma"] == perma(42)
 
 
 def test_an_owner_that_was_another_listed_company_that_day_is_refused(tmp_path):
-    """AMB bought ProLogis and took its ticker: the PLD file may be either before that day."""
+    """AMB bought ProLogis and took its ticker: the PLD file may be either before that day. That AMB
+    held PLD years before the member did proves nothing."""
     stays = [*STAYS, ("PLD", "Prologis", "2009-12-01", None)]
-    held = [*HELD, (50, "PLD", "2006-01-03", "2011-06-02"), (51, "AMB", "2006-01-03", "2011-06-02"), (51, "PLD", "2011-06-03", None)]
+    held = [*HELD, (51, "PLD", "2006-01-03", "2007-01-03"), (50, "PLD", "2007-01-04", "2011-06-02"), (51, "AMB", "2006-01-03", "2010-02-01"), (51, "PLD", "2011-06-03", None)]
     cl = built(tmp_path, stays=stays, held=held, files=[*FILES, (51, "PLD", "Prologis Inc", "2009-01-02", END)])
-    assert on(cl, "PLD", "2010-01-04")["status"] == "UNSURE_HISTORY"
+    assert {on(cl, "PLD", d)["status"] for d in ("2010-01-04", "2011-01-04")} == {"UNSURE_HISTORY"}   # AMB's rows have a gap
     assert (on(cl, "PLD", "2011-06-03")["perma"], on(cl, "PLD", "2011-06-03")["cik"]) == (perma(51), 51)
 
 

@@ -9,11 +9,15 @@ One call answers "members on date D, with sector and price file":
 from analysis.company_list import CompanyList
 cl = CompanyList("/path/to/built/list")
 cl.members("2014-06-02")            # one row per member
-cl.earnings("BBT", "2014-06-02")    # that company's Item 2.02 filings, 2010 on, each in its session gap
+cl.earnings("BBT", "2014-06-02")    # that company's Item 2.02 filings made while it was a member, and the days not covered
+cl.company_filings("BBT", "2014-06-02")   # every filing held for its filers, in or out of the index
+cl.last_known()                     # the last members the list can prove, with their day
 ```
 
-Each row has `symbol`, `status`, `perma`, `basis`, `cik`, `price_file`, `sector`, `sector_seen` and `sector_status`.
-`price_file` is set only when `status` is `RESOLVED`; it is the path inside a `smallcap_universe` panel generation.
+Each row has `symbol`, `status`, `perma`, `basis`, `cik`, `sec_cik`, `price_file`, `file_first`, `file_last`, `sector`,
+`sector_seen` and `sector_status`. `price_file` is set only when `status` is `RESOLVED`; it is the path inside a
+`smallcap_universe` panel generation. `RESOLVED` covers the file's interval: **a day inside it can still lack a bar**, so a
+study checks its own days. `sec_cik` is another filer that SEC data has under the symbol that day, when there is one.
 **A study must drop or report every other status, never fill it in.** The module's docstring defines each status and
 the two routes (SEC filings, and the index's own change log) that tie a symbol to a file.
 
@@ -23,7 +27,8 @@ the two routes (SEC filings, and the index's own change log) that tie a symbol t
 2. `company_list build` without `--acceptance`: this gives the members' filer numbers.
 3. `member_earnings_backfill` for the years `edgar_acceptance_backfill` does not hold (2010 and 2011), using list 2.
 4. `sp500_sector_history fetch`, then `extract`: one version of the Wikipedia member page a month.
-5. `company_list build` again with `--sectors` and both `--acceptance` files. The output directory must be new.
+5. `company_list build` again with `--sectors` and both `--acceptance` files, each with the filing days it was asked
+   for and the filers it was cut to (`all`, or the list of step 2). The output directory must be new.
 
 `summary.json` records the sha256 of every input and output, and `CompanyList` refuses a list whose files changed.
 Built lists, Tiingo's list, sector labels and filings stay outside the repository.
@@ -34,17 +39,23 @@ Built lists, Tiingo's list, sector labels and filings stay outside the repositor
 
 - **It is not proof of what was known on D.** It is built today from later renames and each file's last day. It says
   which company a symbol was. It is not an admitted D1 input.
+- **It stops where its sources do.** The last day is the earlier of the member history's last row and the last priced
+  day. `members` refuses a later one.
+- **A ticker is followed only inside one stay.** A rename in the log counts when it joins two stays in the index. Others
+  are listed in `summary.json` under `renames_not_joining_stays`.
 - **Tiingo's gaps are not random.** Many members that ended before 2016 have no price file, so early years lean
   towards companies that survived. `summary.json` gives the covered share for each year; report it with any result.
 - **One share class per company.** Tiingo's list has one entry for most companies with two classes in the index.
   The other class is refused (`SHARED_FILE` or `NO_ID`) and never given the first class's prices.
 - **Mergers.** A price file keeps one company's early history under a later parent's ticker, and it need not be the
   side you expect: Tiingo's DD file starts with old DuPont's prices, not Dow Chemical's. `Resolver._filer` refuses
-  such days as `UNSURE_HISTORY` instead of picking a side.
+  such days as `UNSURE_HISTORY` instead of picking a side. Two ids for one company count as one only when the same filer
+  owns both files.
 - **Sectors** are monthly and come from a hand-edited page. A label is used from the day it was public, and one older
   than 100 days reads `STALE`. Before the first label the answer is `NONE_YET`, never a later label.
 - **Earnings nights** are 8-K acceptance times with Item 2.02. A company that gave results by press release first and
-  filed later is placed on the filing's night. An `intraday` filing has no night. The files built so far end with 2025.
+  filed later is placed on the filing's night. An `intraday` filing has no night. `not_covered` lists the member days no
+  file was asked about (2026 so far): no filing there means unknown, not no earnings.
 
 ## What the build of 2026-12-29 covers
 
