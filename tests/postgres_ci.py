@@ -23,8 +23,9 @@ automatic run. ``tests/postgres_ci_manifest.json`` names them:
   because the dead-letter tests need the tables the migration test creates.
   Roles belong to the server, not to a database, so a role one file creates
   is visible to the files after it.
-* ``not_run``: the files this module does not run, each with the reason.
-  They are listed so the gap stays visible; nothing reads them at run time.
+* ``not_run``: the files no job runs, each with the reason. They are listed
+  so the gap stays visible; nothing reads them at run time. Files that accept
+  only a private cluster of their own are in ``tests/postgres_private_ci.py``.
 
 The server must be on a loopback address, and this module creates and drops
 only databases named ``pgci_<n>_test``. Never point it at a shared server.
