@@ -44,3 +44,18 @@ once per option strike.
 
 Rows, age and cell sizes of `confidence_reliability_curves`, the table that turns a raw confidence
 into the published one.
+
+## Corrections after the first run (2026-12-29)
+
+The first run's numbers had been read when a source-only review of PR 1937 found two rules the code
+applied by row order. The windows, bars, costs and verdicts above are unchanged. The corrected code is
+run again, and the results document shows both runs.
+
+- **One return per stock, entry day and exit day.** The newest evaluation version of that pair speaks for
+  every call on it. If that version holds returns more than 0.01 points apart, the pair is left out of the
+  peer mean and of every unit, and counted.
+- **The Oracle base rate reads the recorded price move, not the verdict.** A flat stock gives a long and a
+  short a miss each, so a miss does not say which way the price went. Tickers with no recorded move, no
+  change, or calls that disagree on the sign are left out and counted; calls on them get no skill figure.
+  Skill against the other tickers only (10 or more) is reported beside it, as an addition.
+- **No observation is null, not zero.** A group with no check day has no mean and no t.

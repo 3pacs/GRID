@@ -29,6 +29,8 @@ CHECK_FIRST_ENTRY = date(2026, 11, 6)
 MIN_PICK_DAYS = 20
 MIN_CHECK_DAYS = 8
 MIN_GROUP_TICKERS = 5
+MIN_OTHER_TICKERS = 10
+RETURN_TOLERANCE_PCT = 0.01
 COST_PCT = 0.10
 ALPHA = 0.05
 T_BAR = 1.645
@@ -49,12 +51,18 @@ SIGNALS_SQL = """
 
 ORACLE_SQL = """
     SELECT p.ticker, p.direction, p.expiry,
-           CAST((p.created_at AT TIME ZONE 'UTC') AS DATE) AS cdate, p.confidence, {verdict} AS verdict
+           CAST((p.created_at AT TIME ZONE 'UTC') AS DATE) AS cdate, p.confidence, {verdict} AS verdict, {move} AS move_pct
       FROM {source}
      WHERE {verdict} IN ('hit', 'partial', 'miss') AND p.dedup_keep AND p.confidence IS NOT NULL
        AND p.direction IN {directions} AND p.id NOT LIKE 'astrogrid:%'
        AND p.created_at < ((p.expiry + TIME '16:00') AT TIME ZONE 'America/New_York') {extra}
 """
+
+
+def mean_of(values: Iterable[float]) -> float:
+    """A mean that does not depend on the order of its values."""
+    v = list(values)
+    return math.fsum(v) / len(v)
 
 
 def nw_t(values: Sequence[float], lag: int) -> tuple[float, float]:
@@ -102,26 +110,50 @@ def unit_name(source_type: str, feed_id: str, ticker: str) -> str:
     return f"{source_type} | {ticker}" if source_type == "options_flow" else f"{source_type} / {feed_id}"
 
 
+def pair_returns(rows: Iterable[Sequence[Any]]) -> tuple[dict[tuple[str, date, date], float], dict[str, int]]:
+    """One return per (ticker, entry, exit), whatever the row order, with the coverage counts.
+
+    The newest evaluation version of a pair speaks for it. When that version itself holds returns
+    more than RETURN_TOLERANCE_PCT apart, no return is trusted and the pair is left out.
+    """
+    seen: dict[tuple[str, date, date], dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    for _, _, ticker, _, entry, exit_, ret, version in rows:
+        if math.isfinite(float(ret)):
+            seen[(ticker, entry, exit_)][str(version)].append(float(ret))
+    out: dict[tuple[str, date, date], float] = {}
+    mixed = conflicting = 0
+    for key, versions in seen.items():
+        mixed += len(versions) > 1
+        newest = sorted(versions[max(versions)])
+        if newest[-1] - newest[0] > RETURN_TOLERANCE_PCT:
+            conflicting += 1
+            continue
+        out[key] = newest[len(newest) // 2]
+    return out, {"pairs": len(seen), "pairs_with_two_versions": mixed, "pairs_conflicting_excluded": conflicting}
+
+
 def daily_units(rows: Iterable[Sequence[Any]]) -> dict[str, dict[date, tuple[float, date]]]:
     """unit -> entry day -> (mean drift-free signed return %, last exit day)."""
-    rows = [r for r in rows if math.isfinite(float(r[6]))]
-    group: dict[tuple[date, date], dict[str, float]] = defaultdict(dict)
-    for _, _, ticker, _, entry, exit_, ret, *_ in rows:
-        group[(entry, exit_)][ticker] = float(ret)
-    peer = {k: float(np.mean(list(v.values()))) for k, v in group.items() if len(v) >= MIN_GROUP_TICKERS}
+    rows = list(rows)
+    returns, _ = pair_returns(rows)
+    group: dict[tuple[date, date], list[float]] = defaultdict(list)
+    for (_, entry, exit_), ret in returns.items():
+        group[(entry, exit_)].append(ret)
+    peer = {k: mean_of(v) for k, v in group.items() if len(v) >= MIN_GROUP_TICKERS}
     per_stock: dict[tuple[str, date, str], list[float]] = defaultdict(list)
     exits: dict[tuple[str, date], date] = {}
-    for src, feed, ticker, side, entry, exit_, ret, *_ in rows:
-        if (entry, exit_) not in peer:
+    for src, feed, ticker, side, entry, exit_, *_ in rows:
+        ret = returns.get((ticker, entry, exit_))
+        if ret is None or (entry, exit_) not in peer:
             continue
         unit = unit_name(src, feed, ticker)
         sign = 1.0 if side == "BUY" else -1.0
-        per_stock[(unit, entry, ticker)].append(sign * (float(ret) - peer[(entry, exit_)]))
+        per_stock[(unit, entry, ticker)].append(sign * (ret - peer[(entry, exit_)]))
         exits[(unit, entry)] = max(exit_, exits.get((unit, entry), exit_))
     per_day: dict[str, dict[date, list[float]]] = defaultdict(lambda: defaultdict(list))
     for (unit, entry, _), vals in per_stock.items():
-        per_day[unit][entry].append(float(np.mean(vals)))
-    return {u: {d: (float(np.mean(v)), exits[(u, d)]) for d, v in days.items()} for u, days in per_day.items()}
+        per_day[unit][entry].append(mean_of(vals))
+    return {u: {d: (mean_of(v), exits[(u, d)]) for d, v in days.items()} for u, days in per_day.items()}
 
 
 def overlap_lag(days: Sequence[tuple[date, date]]) -> int:
@@ -138,20 +170,26 @@ def group_check(units: Sequence[str], check: dict[str, dict[date, tuple[float, d
             by_day[d].append(v)
             exits[d] = max(x, exits.get(d, x))
     days = sorted(by_day)
-    series = [float(np.mean(by_day[d])) for d in days]
+    series = [mean_of(by_day[d]) for d in days]
     lag = overlap_lag([(d, exits[d]) for d in days])
     gross, t = nw_t(series, lag)
     net, t_net = nw_t([v - COST_PCT for v in series], lag)
     seen = [u for u in units if check.get(u)]
-    verdict = "PASS" if days and t_net > T_BAR else ("FAIL" if len(days) >= 20 else "TOO_FEW_DAYS")
-    return {"units": len(units), "units_seen_in_check": len(seen), "check_days": len(days), "lag": lag,
+    if len(days) < 2:  # nothing measured, or no spread to measure it by: never a zero
+        t = t_net = None
+    if not days:
+        gross = net = None
+    verdict = "PASS" if t_net is not None and t_net > T_BAR else ("FAIL" if len(days) >= 20 else "TOO_FEW_DAYS")
+    return {"units": len(units), "units_seen_in_check": len(seen), "units_without_a_signal": len(units) - len(seen),
+            "check_days": len(days), "lag": lag,
             "gross_mean_pct": gross, "gross_t": t, "net_mean_pct": net, "net_t": t_net,
-            "units_positive": sum(np.mean([v for v, _ in check[u].values()]) > 0 for u in seen), "verdict": verdict}
+            "units_positive": sum(mean_of(v for v, _ in check[u].values()) > 0 for u in seen), "verdict": verdict}
 
 
 def signals_part(rows: Sequence[Sequence[Any]]) -> dict[str, Any]:
-    pick = daily_units(r for r in rows if r[5] <= PICK_LAST_EXIT)
-    check = daily_units(r for r in rows if r[4] >= CHECK_FIRST_ENTRY)
+    pick_rows = [r for r in rows if r[5] <= PICK_LAST_EXIT]
+    check_rows = [r for r in rows if r[4] >= CHECK_FIRST_ENTRY]
+    pick, check = daily_units(pick_rows), daily_units(check_rows)
     stats = {}
     for unit, days in pick.items():
         if len(days) < MIN_PICK_DAYS:
@@ -169,15 +207,16 @@ def signals_part(rows: Sequence[Sequence[Any]]) -> dict[str, Any]:
     def line(u: str) -> dict[str, Any]:
         vals = [v for v, _ in check.get(u, {}).values()]
         return {"unit": u, "pick_mean_pct": stats[u][0], "pick_t": stats[u][1], "pick_days": stats[u][2],
-                "bh_p": adjusted[u], "check_days": len(vals), "check_mean_pct": float(np.mean(vals)) if vals else None}
+                "bh_p": adjusted[u], "check_days": len(vals), "check_mean_pct": mean_of(vals) if vals else None}
 
     return {"rows": len(rows), "versions": _count(r[7] for r in rows),
-            "check_rows": sum(r[4] >= CHECK_FIRST_ENTRY for r in rows),
+            "check_rows": len(check_rows),
+            "return_pairs": {"pick": pair_returns(pick_rows)[1], "check": pair_returns(check_rows)[1]},
             "last_entry": max((r[4] for r in rows), default=None),
             "eligible_units": len(names), "picked": group_check(picked, check), "best_tenth": group_check(tenth, check),
             "all_eligible": group_check(names, check),
             "rank_correlation": rank_corr([stats[u][1] for u in both],
-                                          [np.mean([v for v, _ in check[u].values()]) for u in both]),
+                                          [mean_of(v for v, _ in check[u].values()) for u in both]),
             "rank_correlation_units": len(both), "top": [line(u) for u in best[:15]]}
 
 
@@ -188,48 +227,83 @@ def _count(items: Iterable[Any]) -> dict[str, int]:
     return dict(out)
 
 
-def oracle_part(rows: Sequence[Sequence[Any]], long_sides: Iterable[str]) -> dict[str, Any]:
+def market_sides(moves: Iterable[tuple[str, date, date, float | None]]) -> tuple[dict[tuple[date, date], dict[str, bool]], dict[str, int]]:
+    """(created day, expiry) -> ticker -> did its price rise, read from the graded move itself.
+
+    A verdict can't say this: a miss is what a flat stock gives a long and a short alike. Tickers with
+    no recorded move, no change, or calls that disagree on the sign are left out and counted.
+    """
+    seen: dict[tuple[date, date, str], set[int | None]] = defaultdict(set)
+    for ticker, expiry, created, move in moves:
+        known = move is not None and math.isfinite(float(move))
+        seen[(created, expiry, ticker)].add(int(np.sign(float(move))) if known else None)
+    sides: dict[tuple[date, date], dict[str, bool]] = defaultdict(dict)
+    counts = {"directional": 0, "no_change": 0, "contradictory": 0, "unknown": 0}
+    for (created, expiry, ticker), signs in seen.items():
+        known = signs - {None}
+        if not known:
+            counts["unknown"] += 1
+        elif len(known) > 1:
+            counts["contradictory"] += 1
+        elif known == {0}:
+            counts["no_change"] += 1
+        else:
+            counts["directional"] += 1
+            sides[(created, expiry)][ticker] = known == {1}
+    return sides, counts
+
+
+def oracle_part(rows: Sequence[Sequence[Any]], long_sides: Iterable[str], leave_one_out: bool = False) -> dict[str, Any]:
+    """Bands and rank correlation. ``leave_one_out`` drops the call's own ticker from its base rate."""
     longs = set(long_sides)
-    calls = [(tk, side in longs, exp, cd, float(c), verdict != "miss") for tk, side, exp, cd, c, verdict in rows]
-    ups: dict[tuple[date, date], dict[str, bool]] = defaultdict(dict)
-    for tk, is_long, exp, cd, _, right in calls:
-        ups[(cd, exp)][tk] = right == is_long
-    base = {k: float(np.mean(list(v.values()))) for k, v in ups.items()}
+    calls = [(tk, side in longs, exp, cd, float(c), verdict != "miss") for tk, side, exp, cd, c, verdict, _ in rows]
+    sides, coverage = market_sides((tk, exp, cd, move) for tk, _, exp, cd, _, _, move in rows)
+    ups = {k: sum(v.values()) for k, v in sides.items()}
     cell: dict[tuple[str, date, str, date, bool], list[tuple[float, float]]] = defaultdict(list)
     ranked: dict[date, dict[tuple[str, date, bool], list[tuple[float, bool]]]] = defaultdict(lambda: defaultdict(list))
+    unbased = 0
     for tk, is_long, exp, cd, conf, right in calls:
-        chance = base[(cd, exp)] if is_long else 1.0 - base[(cd, exp)]
         band = next((b for lo, hi, b in BANDS if lo <= conf < hi), None)
         if band is None:
             continue
-        cell[(band, cd, tk, exp, is_long)].append((float(right), chance))
         ranked[cd][(tk, exp, is_long)].append((conf, right))
-    out: dict[str, Any] = {"rows": len(calls), "created_days": len(ranked), "bands": {}}
+        peers = sides.get((cd, exp), {})
+        up, n_peers = ups.get((cd, exp), 0), len(peers)
+        if leave_one_out and tk in peers:
+            up, n_peers = up - peers[tk], n_peers - 1
+        if tk not in peers or n_peers < (MIN_OTHER_TICKERS if leave_one_out else 1):
+            unbased += 1
+            continue
+        rate = up / n_peers
+        cell[(band, cd, tk, exp, is_long)].append((float(right), rate if is_long else 1.0 - rate))
+    out: dict[str, Any] = {"rows": len(calls), "created_days": len(ranked), "tickers_in_base_rate": coverage,
+                           "rows_without_a_base_rate": unbased, "bands": {}}
     for _, _, band in BANDS:
         by_day: dict[date, list[tuple[float, float]]] = defaultdict(list)
         n = 0
         for (b, cd, *_), vals in cell.items():
             if b == band:
-                by_day[cd].append((float(np.mean([v[0] for v in vals])), float(np.mean([v[1] for v in vals]))))
+                by_day[cd].append((mean_of(v[0] for v in vals), mean_of(v[1] for v in vals)))
                 n += 1
         if not n:
             continue
         flat = [v for vals in by_day.values() for v in vals]
-        hit, chance = (float(np.mean([v[i] for v in flat])) for i in (0, 1))
+        hit, chance = (mean_of(v[i] for v in flat) for i in (0, 1))
         skill = hit - chance
         d = len(by_day)
-        se = math.sqrt(d / (d - 1) * sum(sum(r - c - skill for r, c in v) ** 2 for v in by_day.values())) / n if d > 1 else None
+        se = math.sqrt(d / (d - 1) * math.fsum(math.fsum(r - c - skill for r, c in v) ** 2 for v in by_day.values())) / n if d > 1 else None
         out["bands"][band] = {"distinct_calls": n, "days": d, "direction_right": hit, "same_side_base_rate": chance,
                               "skill": skill, "skill_se": se}
     ics = []
     for cd in sorted(ranked):
-        pts = [(np.mean([c for c, _ in v]), np.mean([r for _, r in v])) for v in ranked[cd].values()]
+        pts = [(mean_of(c for c, _ in v), mean_of(r for _, r in v)) for _, v in sorted(ranked[cd].items())]
         if len(pts) >= 10:
             ic = rank_corr([p[0] for p in pts], [p[1] for p in pts])
             if math.isfinite(ic):
                 ics.append(ic)
     mean, t = nw_t(ics, 5)
-    out["confidence_rank"] = {"days": len(ics), "mean_correlation": mean, "t": t, "identifies_winners": t > T_BAR}
+    out["confidence_rank"] = {"days": len(ics), "mean_correlation": mean if ics else None,
+                              "t": t if len(ics) > 1 else None, "identifies_winners": len(ics) > 1 and t > T_BAR}
     return out
 
 
@@ -254,6 +328,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     with engine.connect() as conn:
         signals = [tuple(r) for r in conn.execute(text(SIGNALS_SQL.replace("{feed_id}", feed_source_id_sql("s.source_id"))))]
         fill = lambda source, verdict, extra: (ORACLE_SQL.replace("{source}", source).replace("{verdict}", verdict)
+                                               .replace("{move}", verdict.split(".")[0] + ".actual_move_pct")
                                                .replace("{directions}", GRADEABLE_DIRECTION_SQL).replace("{extra}", extra))
         close = "AND p.scored_at >= ((p.expiry + TIME '16:00') AT TIME ZONE 'America/New_York')"
         official = [tuple(r) for r in conn.execute(text(fill(f"{visible} p", "p.verdict", close)))]
@@ -267,6 +342,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         conn.rollback()
     result = {"signals": signals_part(signals), "oracle_official": oracle_part(official, longs),
               "oracle_rescored_hindsight": oracle_part(rescored, longs),
+              "oracle_official_other_tickers_only": oracle_part(official, longs, leave_one_out=True),
               "calibration_table": dict(zip(("rows", "models", "oldest_update", "newest_update", "cells_under_30", "calls"), curve))}
     body = json.dumps(result, indent=1, default=str)
     if args.json_out:
