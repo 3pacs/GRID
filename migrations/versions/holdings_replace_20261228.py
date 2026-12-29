@@ -1,7 +1,7 @@
 """Create the archive and the quarter marks a 13F holdings replacement writes.
 
 Revision ID: holdings_replace_20261228
-Revises: holdings_rebuild_20261225
+Revises: opt_rec_entry_ref_20261229
 
 Why
 ---
@@ -21,7 +21,7 @@ downgrade() does nothing: the archive is the only copy of the replaced rows.
 from alembic import op
 
 revision = "holdings_replace_20261228"
-down_revision = "holdings_rebuild_20261225"
+down_revision = "opt_rec_entry_ref_20261229"
 branch_labels = None
 depends_on = None
 
