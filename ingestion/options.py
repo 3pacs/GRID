@@ -412,7 +412,9 @@ def automatic_options_capture_guard(engine: Engine, *, writer: str | None = None
             conn.execute(text("SET LOCAL lock_timeout = '1s'"))
             row = conn.execute(text(
                 "SELECT COUNT(*), COUNT(DISTINCT ticker) FROM options_capture_batches "
-                "WHERE snap_date = :day AND capture_source <> 'gem'"
+                "WHERE snap_date = :day AND capture_source <> 'gem' "
+                # One more expiry of a closing capture (ingestion/options_long_expiry.py), not a capture.
+                "AND capture_source <> 'options_closing_long_expiry'"
             ), {"day": result["observed_session"]}).fetchone()
             result.update(registered_non_gem_batches=int(row[0]), captured_tickers=int(row[1]))
     except Exception as exc:

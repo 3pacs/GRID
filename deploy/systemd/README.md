@@ -662,7 +662,11 @@ with a lower ordinal and the closing batch's own clocks. So the
 `options_snapshots` view, the daily signals and every "latest batch" reader (the
 GEX-levels paper log included) get what they got before. A response with no
 expiry that far out stores nothing, and a failure leaves the closing batch and
-the exit status as they are. The JSON line reports it under `long_expiry`. It
+the exit status as they are. One closing batch gets at most one: a
+repeat writes nothing. It takes no time from the capture: its ordinal is one
+statement held to 1 second, left out with under 10 seconds to the last send, and
+its write ends within 20 seconds and 4 minutes into the run, a minute before
+`TimeoutStartSec`. The writer-policy batch count leaves it out. The JSON line reports it under `long_expiry`. It
 adds about 320 to 660 rows a session (0.12 to 0.24 MB with indexes). Read it by
 its batch id, or by `clock_metadata ->> 'companion_of'`. To stop it, revert the
 change; the batches it wrote stay and are never the latest.

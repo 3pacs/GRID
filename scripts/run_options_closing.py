@@ -118,7 +118,10 @@ used to be sent, and its response, arriving after the window, was refused by
 One longer expiry (2026-12-29). The response reaches 41 days out and the capture keeps its nearest 12
 expiries. The nearest expiry at least 35 days out is kept as well, from the same response and with no
 further request, as a separate batch that never ranks as the day's latest
-(``ingestion/options_long_expiry.py``). The JSON line reports it under ``long_expiry``.
+(``ingestion/options_long_expiry.py``). The JSON line reports it under ``long_expiry``. It takes no
+time from the capture: with less than ``LONG_EXPIRY_MIN_SLACK`` to the last send the run leaves it out,
+and its write ends ``LONG_EXPIRY_MAX_SECONDS`` after it began or ``LONG_EXPIRY_LAST_SECOND`` into the
+run, whichever is first, well before the unit's ``TimeoutStartSec``.
 
 It does not capture after the close and does not change what any reader does.
 A run the ledger holds past the window, one a check above refuses, or one that
@@ -191,6 +194,13 @@ LAST_START_BEFORE_SHUT = timedelta(seconds=30)
 # Each read either returns or sleeps to a hold's end, so more reads than this means 429s kept
 # arriving. The run then goes on unwaited and the puller's own check skips it.
 MAX_HOLD_READS = 6
+# The longer expiry (docstring). Its ordinal is one statement held to 1 s, taken before the request,
+# so it is taken only with this much left before the last send. Its write comes after the closing
+# batch: 20 s is about ten times what some 660 single-row inserts should need, and 4 minutes into
+# the run leaves the last minute of the unit's TimeoutStartSec for the report.
+LONG_EXPIRY_MIN_SLACK = timedelta(seconds=10)
+LONG_EXPIRY_MAX_SECONDS = 20.0
+LONG_EXPIRY_LAST_SECOND = 240.0
 
 
 def lock_file() -> Path:
@@ -399,22 +409,26 @@ def reserve_long_expiry(puller: Any) -> dict[str, int]:
         return {}
 
 
-def keep_long_expiries(puller: Any, results: Any, reserved: Mapping[str, int]) -> dict[str, Any]:
+def keep_long_expiries(puller: Any, results: Any, reserved: Mapping[str, int], *, began: float) -> dict[str, Any]:
     """Keep one longer expiry from each stored capture's own response (``ingestion/options_long_expiry.py``).
 
     Runs after the closing batch has committed and requests nothing. Whatever goes wrong is reported and leaves the
-    capture, its result and the exit status as they are.
+    capture, its result and the exit status as they are. ``began`` is the run's start on ``time.monotonic()``.
     """
     from config import log
     from ingestion.options_long_expiry import keep_long_expiry
 
+    deadline = min(time.monotonic() + LONG_EXPIRY_MAX_SECONDS, began + LONG_EXPIRY_LAST_SECOND)
     kept: dict[str, Any] = {}
     for item in results:
         ticker = item.get("ticker")
-        if item.get("status") != "SUCCESS" or ticker not in reserved:
+        if item.get("status") != "SUCCESS":
+            continue
+        if ticker not in reserved:
+            kept[ticker] = {"status": "NOT_STORED", "reason": "no_ordinal_reserved"}
             continue
         try:
-            kept[ticker] = keep_long_expiry(puller.engine, puller._yahoo.schwab, item, reserved[ticker])
+            kept[ticker] = keep_long_expiry(puller.engine, puller._yahoo.schwab, item, reserved[ticker], deadline)
         except Exception as exc:
             log.warning("options-closing: longer expiry not stored ({kind}); the closing capture stands",
                         kind=type(exc).__name__)
@@ -430,6 +444,7 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
     from config import log
     from ingestion import options
 
+    began = time.monotonic()
     moment = (now or options._utc_now)()
     why = refusal(moment)
     if why is not None:
@@ -481,17 +496,19 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
         # immediately before sending. A run that waited for a hold keeps the wait's own limit.
         shuts = window(boundary)[1]
         puller = options.OptionsPuller(db_engine=engine)
-        reserved = reserve_long_expiry(puller)
+        last_send = shuts - LAST_START_BEFORE_SHUT if waited["waits"] else shuts
+        slack = last_send - (now or options._utc_now)()
+        reserved = reserve_long_expiry(puller) if slack >= LONG_EXPIRY_MIN_SLACK else {}
         results = puller.pull_all(
             tickers=list(CLOSING_TICKERS),
             capture_source=CLOSING_CAPTURE_SOURCE,
             source_gate=source_refusal,
             publish_gate=first_schwab_batch_refusal,
-            latest_send=shuts - LAST_START_BEFORE_SHUT if waited["waits"] else shuts,
+            latest_send=last_send,
             # The window's end is itself too late to send; the last start after a wait is not.
             latest_send_exclusive=not waited["waits"],
         )
-        long_expiry = keep_long_expiries(puller, results, reserved)
+        long_expiry = keep_long_expiries(puller, results, reserved, began=began)
         summary = results.summary
         withheld = sorted({str(item.get("reason")) for item in results if item.get("request_withheld")})
         if withheld:

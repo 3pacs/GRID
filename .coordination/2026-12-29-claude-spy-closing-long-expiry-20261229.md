@@ -7,6 +7,9 @@
     to module level so both writers share them; no behaviour change.
   - Verified: `tests/test_options_long_expiry.py`, and `tests/test_options_long_expiry_pg.py` on local PostgreSQL 16 (the
     real runner and writer; the day's chain and signals are equal with and without it). Added to the append-only CI step.
+  - Review of e497a9f2 (2026-12-29): the writer-policy count now leaves the extra batch out; the live selectors and the
+    #1583 backfill read are tested against it; one per closing batch, a repeat answers ALREADY_STORED or CONFLICT; the
+    ordinal read and the write have time limits.
   - Not verified: a live run. Nothing was run against Schwab or written on grid-svr.
   - Activation: `grid-options-closing.service` is a oneshot run by its timer from the release tree, so the first 15:54
     New York run after a deploy uses it. No restart, unit change or migration.

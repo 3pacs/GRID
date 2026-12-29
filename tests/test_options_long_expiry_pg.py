@@ -7,7 +7,8 @@ Runs the real runner, puller and writer with a stand-in Schwab response, in a th
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+import time
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -15,7 +16,7 @@ from sqlalchemy import event, text
 
 from ingestion import options, options_long_expiry as ole, options_schwab
 from scripts import run_options_closing as roc
-from store.options_provenance import VISIBLE_BATCH_SNAPSHOTS, VISIBLE_CAPTURE_BATCHES, visible_sql
+from store.options_provenance import SCHWAB_POSSIBLE_FROM, VISIBLE_BATCH_SNAPSHOTS, VISIBLE_CAPTURE_BATCHES, visible_sql
 from tests.test_options_append_only_pg import _run, scratch  # noqa: F401
 from tests.test_options_closing_capture import IN_WINDOW, _fresh
 from tests.test_options_dedicated_timer import _schwab_env
@@ -57,13 +58,17 @@ def closing(scratch, monkeypatch, tmp_path, capsys):  # noqa: F811
 
     event.listen(engine, "before_cursor_execute", fixed_clock, retval=True)
 
+    clients: list[Any] = []
+
     def run() -> tuple[int, dict[str, Any], Any]:
         client, market, _sleeps = _client(_fresh(symbol="SPY", expiries=(*NEAR, FAR)))
         monkeypatch.setattr(options_schwab, "SchwabOptionsClient", lambda **_kw: client)
-        rc = roc.main([], engine=engine, now=lambda: IN_WINDOW)
+        clients.append(client)
+        rc = roc.main([], engine=engine, now=lambda: run.at)
         line = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("OPTIONS_CLOSING ")][-1]
         return rc, json.loads(line.removeprefix("OPTIONS_CLOSING ")), market
 
+    run.at, run.clients = IN_WINDOW, clients
     yield engine, run
     event.remove(engine, "before_cursor_execute", fixed_clock)
 
@@ -111,7 +116,7 @@ def test_readers_of_the_day_see_exactly_what_they_saw_without_it(closing, monkey
     with monkeypatch.context() as off:
         off.setattr(roc, "reserve_long_expiry", lambda _puller: {})
         _rc, out, _market = run()
-        assert out["long_expiry"] == {}
+        assert out["long_expiry"]["SPY"] == {"status": "NOT_STORED", "reason": "no_ordinal_reserved"}
     before = _read(engine)
     _rc, out, _market = run()
     assert out["long_expiry"]["SPY"]["status"] == "STORED"
@@ -146,3 +151,102 @@ def test_a_failed_write_leaves_the_closing_batch_and_no_part_of_the_longer_one(c
         sources = [r[0] for r in conn.execute(text("SELECT capture_source FROM options_capture_batches"))]
         assert sorted(sources) == ["options_closing", "options_dedicated"]
         assert conn.execute(text("SELECT COUNT(*) FROM options_snapshots_all WHERE expiry = :e"), {"e": FAR}).scalar() == 0
+
+
+def _batches(engine: Any) -> list[Any]:
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT capture_batch_id, capture_source, capture_ordinal, registered_at FROM"
+                                 " options_capture_batches WHERE ticker = 'SPY' ORDER BY registered_at")).fetchall()
+
+
+def test_the_readers_that_select_a_batch_keep_the_closing_one(closing, monkeypatch) -> None:
+    """The live selectors themselves, as an admin, at a cutoff after both batches registered."""
+    from api import gamma_board
+    from api.routers import derivatives
+    from oracle.entry_price_policy import load_quote_reference
+    from physics.dealer_gamma import DealerGammaEngine
+    from scripts.backfill_settle_basis_1583 import _BATCHES_SQL
+
+    engine, run = closing
+    kept = run()[1]["long_expiry"]["SPY"]
+    main, extra, day = kept["companion_of"], kept["capture_batch_id"], IN_WINDOW.date()
+    assert [r[0] for r in _batches(engine)] == ["afternoon", main, extra]       # registered last, and still not chosen
+    after = datetime.now(timezone.utc) + timedelta(minutes=1)
+    gamma = DealerGammaEngine(engine, include_schwab=True)
+    assert gamma.latest_completed_capture_batch("SPY", day, after) == (day, main)
+    with engine.connect() as conn:
+        assert load_quote_reference(conn, "SPY", as_of=after, include_schwab=True)["capture_batch_id"] == main
+        spots = conn.execute(_BATCHES_SQL, {"t": "SPY", "d": day, "schwab_from": SCHWAB_POSSIBLE_FROM}).fetchall()
+    assert len(spots) == 3 and all(row[3] for row in spots)                     # every one Schwab, which it never prices on
+
+    monkeypatch.setattr(derivatives, "get_db_engine", lambda: engine)
+    monkeypatch.setattr(gamma_board, "get_db_engine", lambda: engine)
+    listed = derivatives.get_options_batches("SPY", day, True)["batches"]
+    assert [(b["capture_batch_id"], b["latest"]) for b in listed] == [("afternoon", False), (extra, False), (main, True)]
+    asked: list[Any] = []
+    event.listen(engine, "before_cursor_execute", lambda _c, _u, _s, p, _x, _m: asked.append(p))
+    gamma_board._database_panel("SPY", DONE + timedelta(seconds=5))
+    assert [p["id"] for p in asked if isinstance(p, dict) and "id" in p] == [main]
+
+
+def test_the_writer_policy_counts_captures_and_not_the_extra_expiry(closing, monkeypatch) -> None:
+    engine, run = closing
+    assert run()[1]["long_expiry"]["SPY"]["status"] == "STORED"
+    monkeypatch.setenv("GRID_OPTIONS_AUTOMATIC_WRITER_POLICY", "daily_scheduler")
+    seen = options.automatic_options_capture_guard(engine)
+    assert (seen["registered_non_gem_batches"], seen["captured_tickers"]) == (2, 1)     # afternoon and closing
+
+
+def test_a_repeat_for_the_same_closing_batch_writes_nothing(closing, monkeypatch) -> None:
+    engine, run = closing
+    kept = run()[1]["long_expiry"]["SPY"]
+    before = _batches(engine)
+    parent = {"ticker": "SPY", "status": "SUCCESS", "capture_batch_id": kept["companion_of"]}
+
+    def again() -> dict[str, Any]:
+        return ole.keep_long_expiry(engine, run.clients[0], parent, 2, time.monotonic() + 20)
+
+    assert again() == {**kept, "status": "ALREADY_STORED"}
+    real = options.snapshot_row
+    monkeypatch.setattr(options, "snapshot_row", lambda c, **kw: {**real(c, **kw), "bid": 0.01})
+    other = again()
+    assert (other["status"], other["capture_batch_id"]) == ("CONFLICT", kept["capture_batch_id"])
+    assert _batches(engine) == before
+
+
+def test_running_out_of_time_leaves_no_part_of_it(closing, monkeypatch) -> None:
+    engine, run = closing
+    calls = iter([None, None, None])                    # the check before the write, then two rows
+
+    def expires(_deadline: float) -> None:
+        try:
+            next(calls)
+        except StopIteration:
+            raise TimeoutError from None
+
+    monkeypatch.setattr(ole, "_in_time", expires)
+    rc, out, _market = run()
+    assert rc == 0 and out["long_expiry"]["SPY"] == {"status": "FAILED", "reason": "TimeoutError"}
+    assert [r[1] for r in _batches(engine)] == ["options_dedicated", "options_closing"]
+
+
+def test_a_run_close_to_its_last_send_does_not_stop_for_it(closing, monkeypatch) -> None:
+    engine, run = closing
+    monkeypatch.setattr(ole, "reserve_ordinal", lambda _engine: pytest.fail("no time for this"))
+    run.at = roc.window(IN_WINDOW)[1] - timedelta(seconds=9)
+    _rc, out, _market = run()
+    assert "FAILED" not in json.dumps(out["long_expiry"])
+    assert ole.CAPTURE_SOURCE not in [r[1] for r in _batches(engine)]
+
+
+def test_a_stuck_database_costs_the_ordinal_one_second(closing) -> None:
+    engine, _run_once = closing
+
+    def slow(_conn, _cursor, statement, parameters, _context, _many):
+        return ("SELECT 1 FROM pg_sleep(30)" if statement == "SELECT txid_current()" else statement), parameters
+
+    event.listen(engine, "before_cursor_execute", slow, retval=True)
+    started = time.monotonic()
+    assert roc.reserve_long_expiry(type("P", (), {"engine": engine})()) == {}
+    assert time.monotonic() - started < 3
+    event.remove(engine, "before_cursor_execute", slow)
