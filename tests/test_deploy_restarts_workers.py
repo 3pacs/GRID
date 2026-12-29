@@ -59,7 +59,8 @@ def _worker(**changes):
     # The simulated grid-worker rewrites its status file (scripts/worker.py DrainControl).
     w = state["worker"]
     w.update(changes)
-    receipt = {"protocol": 1, "pid": w["pid"], "worker_id": 7, "draining": w["draining"],
+    receipt = {"protocol": 1, "pid": w["pid"], "boot_id": "boot-A", "start_ticks": w["start_ticks"],
+               "worker_id": 7, "draining": w["draining"],
                "drain_requested_at": w["requested_at"], "active_jobs": w["active"],
                "drained": w["draining"] and w["active"] == 0, "updated_at": time.time()}
     Path(state["status_file"]).write_text(json.dumps(receipt))
@@ -135,11 +136,17 @@ raise SystemExit(rc)
 #: start; ``file_pid``: the pid in it; ``understands``: SIGUSR1/2 are handled (False = a
 #: worker that predates the protocol, which a signal would kill); ``responds``: it acts on
 #: SIGUSR1; ``busy_polls``: sleeps until its running job finishes (0 = idle, None = never).
-IDLE = {"advertise": True, "file_pid": None, "understands": True, "responds": True, "busy_polls": 0}
+IDLE = {"advertise": True, "file_pid": None, "understands": True, "responds": True, "busy_polls": 0,
+        "file_start_ticks": None}
+
+
+def _ticks(pid: int) -> int:
+    """Start time (clock ticks) the fake /proc gives *pid*."""
+    return pid * 10
 
 
 def _run(tmp_path, case, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA, worker=None,
-         drain_timeout=None):
+         drain_timeout=None, drain_pids=None, recheck_state=None):
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     for name in ("sudo", "systemctl", "journalctl", "sleep", "chmod",
@@ -158,17 +165,32 @@ def _run(tmp_path, case, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA, w
     (fake_bin / "python3").symlink_to(sys.executable)
     unit, label = case
     drains = label == "grid-worker"
+    first_pid = pids[0]
     if drains:
-        # The drain step reads MainPID once before the settle window's two reads.
-        pids = (pids[0], *pids)
+        # The drain step reads MainPID twice (before signalling; before try-restart, or before
+        # resuming) ahead of the settle window's two reads, and the unit state once more before
+        # try-restart.
+        pids = (*(drain_pids or (first_pid, first_pid)), *pids)
+        states = [states[0], recheck_state or states[0], *states[1:]]
     w = dict(IDLE, **(worker or {}))
     status_file = tmp_path / "worker-status.json"
-    sim = {"pid": w["file_pid"] or pids[0], "draining": False, "requested_at": None, "active": 0,
+    proc = tmp_path / "proc"
+    (proc / "sys/kernel/random").mkdir(parents=True)
+    (proc / "sys/kernel/random/boot_id").write_text("boot-A\n")
+    for pid in set(pids):
+        (proc / str(pid)).mkdir()
+        # The real layout: the command name in parentheses may hold spaces and ')'.
+        (proc / str(pid) / "stat").write_text(
+            f"{pid} (python3 (x) y) S 1 {pid} {pid} 0 -1 4194560 " + "0 " * 12 + f"{_ticks(pid)} 0 0\n")
+    file_pid = w["file_pid"] or first_pid
+    sim = {"pid": file_pid, "start_ticks": w["file_start_ticks"] or _ticks(file_pid),
+           "draining": False, "requested_at": None, "active": 0,
            "understands": w["understands"], "responds": w["responds"], "busy_polls": w["busy_polls"]}
     if drains and w["advertise"]:
         stale = bool(w.get("stale"))  # a drained receipt left by an earlier, abandoned request
         status_file.write_text(json.dumps({
-            "protocol": 1, "pid": sim["pid"], "worker_id": 7, "draining": stale,
+            "protocol": 1, "pid": sim["pid"], "boot_id": "boot-A", "start_ticks": sim["start_ticks"],
+            "worker_id": 7, "draining": stale,
             "drain_requested_at": 1.0 if stale else None, "active_jobs": 0, "drained": stale,
             "updated_at": 1.0}))
     deploy = str(tmp_path / "release")
@@ -184,7 +206,7 @@ def _run(tmp_path, case, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA, w
     output.write_text("")
     env = {"PATH": str(fake_bin), "FAKE_STATE": str(state_path), "FAKE_UNIT": unit,
            "DEPLOY_PATH": deploy, "GITHUB_OUTPUT": str(output), "LC_ALL": "C",
-           "GRID_WORKER_STATUS_FILE": str(status_file)}
+           "GRID_WORKER_STATUS_FILE": str(status_file), "GRID_WORKER_PROC_ROOT": str(proc)}
     if drain_timeout is not None:
         env["GRID_WORKER_DRAIN_TIMEOUT_S"] = str(drain_timeout)
 
@@ -382,6 +404,8 @@ def test_drain_that_does_not_finish_in_time_is_cancelled_and_restart_deferred(tm
 @pytest.mark.parametrize("worker,why", [
     ({"advertise": False, "understands": False}, "no status file"),
     ({"file_pid": 999, "understands": False}, "belongs to pid 999"),
+    # After a reboot or pid reuse: same pid, but the file was written by an earlier process.
+    ({"file_start_ticks": 1, "understands": False}, "written by an earlier process"),
 ])
 def test_worker_without_a_receipt_is_never_signalled_and_restart_deferred(tmp_path, worker, why):
     """A worker that predates the protocol dies on SIGUSR1 (Python's default action), so it gets
@@ -413,3 +437,24 @@ def test_only_grid_worker_is_drained():
     run = _step("restart grid-worker")["run"]
     assert run.index("SIGUSR1") < run.index('sudo systemctl try-restart "$unit"')
     assert "--kill-who=main" in run
+
+
+@pytest.mark.unit
+def test_drained_process_replaced_before_the_restart_defers_it(tmp_path):
+    """Codex on #1935: a receipt names a pid, try-restart names the unit. If the drained process
+    exits and systemd's replacement is running (and claiming) by the time of the restart, the
+    restart would cut off the replacement's job. The step re-reads the main pid first."""
+    state = _run(tmp_path, GW, states=[ELIGIBLE], drain_pids=(4242, 5555))
+    assert [r.returncode for r in state["results"]] == [0], state["results"][0].stdout
+    assert state["events"] == ["SIGUSR1"]
+    assert state["restarts"] == 0
+    assert state["output"] == ["verify=false"]
+    assert "drained process 4242 is no longer the running one (main pid now 5555" in state["results"][0].stdout
+
+
+@pytest.mark.unit
+def test_unit_no_longer_eligible_after_the_drain_is_not_restarted(tmp_path):
+    state = _run(tmp_path, GW, states=[ELIGIBLE], recheck_state="activating|auto-restart|enabled|{DEPLOY}")
+    assert state["events"] == ["SIGUSR1"]
+    assert state["restarts"] == 0
+    assert "is no longer the running one" in state["results"][0].stdout

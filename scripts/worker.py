@@ -13,8 +13,9 @@ Run: python3 worker.py
 from __future__ import annotations
 
 import argparse
-import os
+import collections
 import json
+import os
 import shutil
 import signal
 import socket
@@ -442,6 +443,26 @@ DRAIN_PROTOCOL = 1
 #: user as grid-worker, so it reads this file without sudo.
 DEFAULT_STATUS_FILE = "/data/grid/run/worker-status.json"
 
+def process_identity(pid: int | str = "self", proc_root: str = "/proc") -> tuple[str | None, int | None]:
+    """(boot id, start time in clock ticks since boot) of *pid*, or Nones where Linux /proc lacks them.
+
+    A pid alone does not name a process: after a reboot or pid reuse an older worker can hold the
+    pid an earlier one wrote into the status file. The pair does, for as long as the host is up.
+    Kept identical to the reader in scripts/worker_drain_receipt.py.
+    """
+    boot_id = start_ticks = None
+    try:
+        boot_id = Path(proc_root, "sys/kernel/random/boot_id").read_text().strip() or None
+    except OSError:
+        pass
+    try:
+        stat = Path(proc_root, str(pid), "stat").read_text()
+        # Field 22 (starttime); the command name in field 2 may hold spaces and parentheses.
+        start_ticks = int(stat.rsplit(")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        pass
+    return boot_id, start_ticks
+
 
 class DrainControl:
     """Stop claiming jobs on request, and say when no claimed job is still running.
@@ -454,8 +475,9 @@ class DrainControl:
     not undo a handler that committed before its completion was reported, so a
     restart has to wait for completion rather than rely on the reaper.
 
-    Signal handlers only set fields; the main loop, the only place that claims,
-    reads them, so no claim starts after the loop has seen a drain request.
+    Signal handlers only queue requests; the main loop, the only place that
+    claims, applies them at the top of each pass, so no claim starts after a
+    drain has been applied.
     The status file is best effort: a host where it cannot be written keeps
     running and claiming, and a deploy then finds no receipt and defers.
     """
@@ -466,30 +488,50 @@ class DrainControl:
         self.drain_requested_at: float | None = None
         self.worker_id = None
         self._writable = True
+        self._pending: collections.deque = collections.deque()
+        self.boot_id, self.start_ticks = process_identity()
 
     def install(self) -> None:
         signal.signal(signal.SIGUSR1, lambda *_: self.request())
         signal.signal(signal.SIGUSR2, lambda *_: self.resume())
 
     def request(self) -> None:
-        if self.drain_requested_at is None:
-            self.drain_requested_at = self._clock()
+        """Signal handler side: queue a drain. It takes effect at the next ``apply_pending()``."""
+        self._pending.append(("drain", self._clock()))
 
     def resume(self) -> None:
-        self.drain_requested_at = None
+        self._pending.append(("resume", None))
+
+    def apply_pending(self) -> None:
+        """Apply queued requests, in order. The main loop calls this at the top of each pass only.
+
+        This is the one point where the drain state changes, so it never changes between a claim
+        being admitted and being sent: a drain that has been applied is never followed by a claim.
+        A request that arrives mid-pass also closes ``claims_allowed()`` at once.
+        (``deque`` append/popleft are atomic, so a handler running here loses nothing.)
+        """
+        while self._pending:
+            kind, at = self._pending.popleft()
+            if kind == "drain":
+                if self.drain_requested_at is None:
+                    self.drain_requested_at = at
+            else:
+                self.drain_requested_at = None
 
     @property
     def draining(self) -> bool:
         return self.drain_requested_at is not None
 
     def claims_allowed(self) -> bool:
-        return not self.draining
+        return not self.draining and not any(kind == "drain" for kind, _ in list(self._pending))
 
     def status(self, active_jobs: int) -> dict:
         active_jobs = int(active_jobs)
         return {
             "protocol": DRAIN_PROTOCOL,
             "pid": os.getpid(),
+            "boot_id": self.boot_id,
+            "start_ticks": self.start_ticks,
             "worker_id": self.worker_id,
             "draining": self.draining,
             "drain_requested_at": self.drain_requested_at,
@@ -1258,6 +1300,8 @@ def main():
                     if send_heartbeat(coordinator, worker_id, active_jobs=len(active_futures)):
                         last_heartbeat = time.time()
 
+                # The drain state changes only here, before this pass's claims.
+                drain.apply_pending()
                 # Written after finished jobs are collected and before any claim,
                 # so a "drained" receipt never hides a job claimed in this pass.
                 if drain.draining or was_draining:

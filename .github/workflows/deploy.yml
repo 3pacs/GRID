@@ -645,6 +645,16 @@ jobs:
             exit 0
           fi
           echo "$unit drained after ${waited}s: $why"
+          # try-restart names the unit, not the drained process. If that process exited after
+          # its receipt, a replacement could be claiming again, so restart only while the
+          # drained process is still the running one. A replacement cannot appear between this
+          # check and try-restart: systemd waits RestartSec=15 before starting one.
+          now_pid="$(systemctl show -p MainPID --value "$unit")"
+          state="$(grid_worker_state)"
+          if [ "$now_pid" != "$pid" ] || [ "$state" != "$eligible" ] || ! why="$(receipt --pid "$pid" --since "$since")"; then
+            echo "::warning::$unit restart deferred: the drained process $pid is no longer the running one (main pid now ${now_pid:-none}, $state)."
+            exit 0
+          fi
           sudo systemctl try-restart "$unit"
           # Settle: must be running again and still running 10s later, so an
           # import error that crash-loops under Restart=on-failure fails here.
