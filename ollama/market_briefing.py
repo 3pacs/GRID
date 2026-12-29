@@ -717,6 +717,13 @@ class MarketBriefingEngine:
         "is doing; quote no dollar amounts for it"
     )
 
+    # Same names as intelligence.sentiment_scorer.MOOD_ONLY_COMPONENTS.
+    _MOOD_COMPONENTS = frozenset({"social_sentiment", "fear_greed", "news_tone"})
+    _MOOD_COMPONENT_NOTE = (
+        "mood reading only, NOT part of the score above and not a forecast; "
+        "never give it as a reason for the score"
+    )
+
     # The publication claim guard accepts these exact caveats. Free paraphrases
     # of the same caveat ("no institutional distribution is evidenced", "does
     # not measure hedging intent") were the most common withholding cause in
@@ -1999,6 +2006,8 @@ class MarketBriefingEngine:
                         "— instrument, observation dates and price-basis lineage unavailable here; "
                         "current price/MA relationship unverified.\n"
                     )
+                elif comp.name in self._MOOD_COMPONENTS:
+                    data_context += f"- {comp.name}: {comp.detail} — {self._MOOD_COMPONENT_NOTE}\n"
                 elif label is not None:
                     data_context += f"- {label}: score={comp.score:+.2f}, weight={comp.weight:.0%} — {self._PROXY_COMPONENT_NOTE}\n"
                 else:

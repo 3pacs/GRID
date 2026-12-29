@@ -1,0 +1,7 @@
+- 2026-12-29 claude, branch `claude/sentiment-mood-only-20261229`, base origin/main 8412504ce. Source and tests only; griddb was not read or written.
+  - `intelligence/sentiment_scorer.py`: `social_sentiment` looked for BUY/SELL signal types, but its writer (`ingestion/altdata/smart_money.py`) stores `HEAT_SPIKE` with the direction inside `signal_value`, so it could never give a reading. It now reads that direction, plus the stored Bluesky and WallStreetBets tone series. It abstains with a reason when nothing is recent.
+  - `fear_greed` was computed from VIX alone and labelled as CNN, so VIX counted twice. It now reads the stored CNN value (`feargreed.cnn_value`) and is unknown when that is missing, stale or out of range.
+  - Both, and a new `news_tone` (San Francisco Fed index, unknown until its puller lands), are in `MOOD_ONLY_COMPONENTS`: shown, weight 0 whatever `sentiment_weights` holds, and outside weight learning. No forward test supports weighting them.
+  - Effect: the sentiment score moves, because the VIX-only fear and greed weight is gone. The size of the move was not measured.
+  - `ollama/market_briefing.py`: mood readings reach the prompt marked as not part of the score.
+  - Left: Codex review, Anik's word to merge. `analysis/thesis_scorer.py` has its own social and fear/greed scorers, which were not changed.
