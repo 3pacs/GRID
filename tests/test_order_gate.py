@@ -64,8 +64,9 @@ def test_losses_reaching_the_daily_limit_stop_the_next_order(switch):
     assert order_gate.order_block_reason("x", notional_usd=1)
 
 
-def test_a_result_that_is_not_a_number_turns_the_switch_on(switch):
-    order_gate.report_realized_pnl("x", float("nan"))
+@pytest.mark.parametrize("result", [float("nan"), float("-inf"), -1e300])
+def test_a_result_that_cannot_be_counted_turns_the_switch_on(switch, result):
+    order_gate.report_realized_pnl("x", result)
     assert switch._store.row.halted
 
 
@@ -74,6 +75,7 @@ def test_an_unsaved_loss_does_not_raise_but_stops_orders(switch):
     order_gate.report_realized_pnl("x", -5.0)
     switch._store.down = False
     assert order_gate.order_block_reason("x", notional_usd=1)
+    assert _daily(switch) == -5.0, "it is counted once the database is back"
 
 
 def test_spend_counts_as_lost(switch):

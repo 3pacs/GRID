@@ -15,11 +15,9 @@ than is held, or the order is marked reduce-only.
 
 from __future__ import annotations
 
-import math
-
 from loguru import logger as log
 
-from oracle.breaker_store import BreakerStateUnavailable
+from oracle.breaker_store import BreakerStateUnavailable, safe_error
 from oracle.risk import get_global_circuit_breaker
 
 
@@ -36,8 +34,8 @@ def order_block_reason(venue: str, *, notional_usd: float, reduces_exposure: boo
             regime=venue, confidence=0.0, recommended_action="BUY", position_size=notional_usd,
         )
     except Exception as exc:  # noqa: BLE001 — a broken switch blocks, it never lets through
-        log.error("Order gate failed, {v} order blocked — {e}", v=venue, e=str(exc))
-        return f"Blocked by the overall kill switch: check failed ({exc})"
+        log.error("Order gate failed, {v} order blocked — {e}", v=venue, e=safe_error(exc))
+        return f"Blocked by the overall kill switch: check failed ({safe_error(exc)})"
     if check.passed:
         return None
     log.warning("Overall kill switch blocked a {v} order — {r}", v=venue, r=check.reason)
@@ -53,13 +51,13 @@ def report_realized_pnl(venue: str, pnl: float) -> None:
     """
     try:
         breaker = get_global_circuit_breaker()
-        if math.isfinite(pnl):
+        try:
             breaker.record_outcome(regime=venue, pnl=pnl)
-        else:
-            breaker.activate_kill_switch(f"{venue} reported a result that is not a number: {pnl}", by="order_gate")
+        except ValueError:
+            breaker.activate_kill_switch(f"{venue} reported a result that cannot be counted: {pnl}", by="order_gate")
     except BreakerStateUnavailable as exc:
-        # The breaker has stopped this process and sent the alert itself.
-        log.error("{v} result {p} was not saved to the kill switch — {e}", v=venue, p=pnl, e=str(exc))
+        # The breaker has stopped trading, kept the result and sent the alert itself.
+        log.error("{v} result {p} is not in the database yet — {e}", v=venue, p=pnl, e=str(exc))
 
 
 def report_spend(venue: str, spent_usd: float) -> None:
