@@ -313,10 +313,17 @@ def plus(*parts: dict) -> dict:
     return {k: [*v, *(x for p in parts for x in p.get(k, []))] for k, v in base.items()}
 
 
+ALPHABET = {
+    "stays": [("GOOG", "Google", "2009-12-01", None), ("GOOGL", "Google (Class A)", "2014-04-03", None)],
+    "renames": [("2014-04-03", "GOOG", "GOOGL")],
+    "held": [(80, "GOOG", "2006-01-03", "2015-10-07"), (81, "GOOG", "2015-10-08", None), (81, "GOOGL", "2017-02-01", None)],
+    "files": [(81, "GOOGL", "Alphabet Inc - Class A", "2009-01-02", END)]}
+
+
 def test_every_row_equals_the_answer_asked_day_by_day(tmp_path):
     """Asking each day alone, shared files settled, gives the compressed rows: reuse, a merger, two share classes, a filing
     gap, a company-name row that is no rename, a missing SEC holder, and files that start late or stop early."""
-    parts = plus(MERGER, REUSE, {"stays": CLASSES[len(STAYS):], "held": CLASS_HELD[len(HELD):],
+    parts = plus(MERGER, REUSE, ALPHABET, {"stays": CLASSES[len(STAYS):], "held": CLASS_HELD[len(HELD):],
                                  "files": [(21, "UAA", "Under Armour A", "2009-01-02", END)]})
     parts["held"] = [h for h in parts["held"] if h[1] != "GENZ"]
     parts["files"] = [(n, t, name, *((None, None) if n == 5 else ("2012-01-03", b) if n == 7 else (a, b))) for n, t, name, a, b in parts["files"]]
@@ -445,3 +452,41 @@ def test_a_ticker_passed_straight_to_the_new_parent_keeps_the_history(tmp_path):
 
 def test_a_name_matches_whatever_its_spaces_and_hyphens():
     assert L.company_key("Twenty-First Century Fox, Inc.") == L.company_key("TwentyFirst Century Fox Inc")
+
+
+def test_the_class_a_file_never_goes_to_class_c(tmp_path):
+    """SEC data has no GOOGL until 2017. The log leads GOOGL to the class A file, so GOOG may not have it in between."""
+    cl = built(tmp_path, **plus(ALPHABET))
+    for day, cik in (("2014-06-02", 80), ("2016-06-01", 81), ("2018-06-01", 81)):
+        got = on(cl, "GOOGL", day)
+        assert (got["status"], got["perma"], got["cik"]) == ("RESOLVED", perma(81), cik), day
+        assert on(cl, "GOOG", day)["perma"] is None
+    assert on(cl, "GOOG", "2012-06-01")["perma"] == perma(81)
+
+
+def test_a_file_the_log_led_another_member_to_is_not_given_on_sec_data_alone():
+    row = {"from": "2015-01-01", "until": "2016-01-01", "perma": None, "basis": None, "direct": False, "refused": None}
+    got = L._unshare([{**row, "symbol": "C", "status": "RESOLVED", "perma": "X", "basis": "SEC"},
+                      {**row, "symbol": "A", "status": "UNSURE_HISTORY", "refused": "X", "until": "2015-07-01"}])
+    assert [(r["symbol"], r["from"], r["status"], r["perma"]) for r in got] == [
+        ("A", "2015-01-01", "UNSURE_HISTORY", None), ("C", "2015-01-01", "SHARED_FILE", None), ("C", "2015-07-01", "RESOLVED", "X")]
+
+
+def test_a_new_parent_whose_first_filing_comes_days_after_the_rename_is_the_filer(tmp_path):
+    """WRK became SW under a new parent on 2024-07-08; the first filing under SW came the next day."""
+    cl = built(tmp_path, **plus({
+        "stays": [("WRK", "WestRock", "2015-07-02", "2024-07-08"), ("SW", "Smurfit Westrock", "2024-07-08", None)],
+        "renames": [("2024-07-08", "WRK", "SW")], "held": [(82, "WRK", "2015-07-02", "2024-07-08"), (83, "SW", "2024-07-09", None)],
+        "files": [(83, "SW", "Smurfit Westrock plc", "2015-06-24", END)]}))
+    assert on(cl, "SW", "2024-07-08")["cik"] == 83
+
+
+def test_the_earlier_user_of_a_ticker_taken_in_a_merger_is_not_a_second_candidate(tmp_path):
+    """Healthpeak (HCP, PEAK) took the ticker DOC from Physicians Realty, whose own file ended the day before."""
+    cl = built(tmp_path, **plus({
+        "stays": [("HCP", "HCP", "2009-12-01", "2019-11-05"), ("PEAK", "Healthpeak", "2019-11-05", "2024-03-04"), ("DOC", "Healthpeak", "2024-03-04", None)],
+        "renames": [("2019-11-05", "HCP", "PEAK"), ("2024-03-04", "PEAK", "DOC")],
+        "held": [(84, "HCP", "2006-01-03", "2019-11-11"), (84, "PEAK", "2019-11-12", "2024-03-03"), (84, "DOC", "2024-03-04", None),
+                 (85, "DOC", "2013-07-19", "2024-03-01")],
+        "files": [(84, "DOC", "Healthpeak Properties Inc", "2009-01-02", END), (85, "DOC", "Physicians Realty Trust", "2013-07-19", "2024-03-01")]}))
+    assert {on(cl, t, d)["perma"] for t, d in (("HCP", "2015-06-01"), ("PEAK", "2019-11-06"), ("PEAK", "2022-06-01"), ("DOC", "2025-01-02"))} == {perma(84)}
