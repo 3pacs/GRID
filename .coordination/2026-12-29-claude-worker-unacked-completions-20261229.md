@@ -16,3 +16,7 @@
   - A finished claim that is not this one reads as lost, not as this worker's recorded result.
   - Not changed: the reaper can still requeue a job when the worker's heartbeats fail for longer than the job's timeout plus grace. The late result is now refused instead of landing on the new claim.
   - Verified: see the pull request.
+- 2026-12-29 claude, same branch, after the reviews of 0c36c6c9 (independent: ACCEPT_WITH_NOTES; Codex hosted: clean; Dot: one change before clearance).
+  - A claim without a readable `dispatched_at` is not sent or run. A status answer that does not say whose claim it is reads as unknown, not as good news. A terminal state is not taken as "recorded": `/complete` is sent again and its acknowledgment decides.
+  - A result that arrives while the job is DISPATCHED (the coordinator lost the start) records the start again instead of a failure.
+  - `/complete` also answers 422 for a value over PostgreSQL's limits (class 54). A full disk or a read-only database stays a 500 and keeps the result.

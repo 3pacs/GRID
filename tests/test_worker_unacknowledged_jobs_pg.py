@@ -11,6 +11,7 @@ Skips without GRID_TEST_DB_URL (the "PostgreSQL tests" workflow sets it and fail
 from __future__ import annotations
 
 import os
+import threading
 from uuid import uuid4
 
 import psycopg2
@@ -171,6 +172,56 @@ def test_another_worker_naming_the_same_claim_time_is_refused(grid):
                        params={"worker_id": other, "claimed_at": job["dispatched_at"]})
     assert answer.status_code == 409
     assert worker.claim_status(BASE, job, worker_id) == "claimed"
+
+
+def test_a_stale_start_racing_a_new_claim_waits_for_it_and_is_refused(grid):
+    """The new claim is written but not committed when the stale start arrives. Read without the row
+    lock, the old claim would still look current and the start would move the new one."""
+    link, worker_id = grid
+    job = _claim(worker_id)
+    answers = []
+    conn = coordinator.get_conn()
+    with conn.cursor() as cur:
+        cur.execute("UPDATE compute_jobs SET dispatched_at = NOW() + INTERVAL '1 second'")
+        stale = threading.Thread(target=lambda: answers.append(link.post(
+            f"{BASE}/jobs/{job['id']}/start", params={"worker_id": worker_id, "claimed_at": job["dispatched_at"]})))
+        stale.start()
+        stale.join(0.7)
+        assert stale.is_alive(), "the start did not wait for the row lock"
+        conn.commit()
+    conn.close()
+    stale.join(10)
+    assert answers[0].status_code == 409
+    assert _rows("SELECT state FROM compute_jobs") == [("DISPATCHED",)]
+
+
+@pytest.mark.parametrize("sqlstate, kept", [("53100", True), ("25006", True), ("54000", False), ("54001", False)])
+def test_only_a_limit_postgres_will_never_lift_costs_the_result(grid, monkeypatch, sqlstate, kept):
+    """A full disk (53100) or a read-only database passes; the result must survive it. A value over
+    PostgreSQL's own limits (class 54) never will."""
+    link, worker_id = grid
+    link.client = TestClient(coordinator.app, raise_server_exceptions=False)
+    conn = coordinator.get_conn()
+    conn.autocommit = True
+    cur = conn.cursor()
+    cur.execute("CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS "
+                "$$ BEGIN RAISE EXCEPTION 'refused' USING ERRCODE = TG_ARGV[0]; END $$")
+    cur.execute("CREATE TRIGGER refuse BEFORE INSERT ON compute_results FOR EACH ROW "
+                "WHEN (NEW.error IS NULL) EXECUTE FUNCTION refuse(%s)", (sqlstate,))
+    waits = []
+
+    def wait(_attempt):
+        waits.append(1)
+        if len(waits) == 5:
+            cur.execute("DROP TRIGGER refuse ON compute_results")
+        assert len(waits) < 20
+
+    monkeypatch.setattr(worker, "_retry_wait", wait)
+    monkeypatch.setattr(worker, "execute_job", lambda *_a: {"output": {"n": 1}})
+    assert worker.run_claimed_job(_claim(worker_id), BASE, worker_id) is True
+    assert _rows("SELECT state FROM compute_jobs") == [("COMPLETED" if kept else "FAILED",)]
+    assert _rows("SELECT output FROM compute_results") == [({"n": 1} if kept else {},)]
+    conn.close()
 
 
 def test_a_worker_that_sends_no_claim_time_is_served_as_before(grid):

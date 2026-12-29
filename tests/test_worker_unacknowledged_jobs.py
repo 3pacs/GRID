@@ -71,6 +71,8 @@ class Coordinator:
         if route == "start":
             return self._move("IN_PROGRESS")
         if route == "complete":
+            if self.results and self.job["state"] in ("COMPLETED", "FAILED"):
+                return Resp({"status": "already_recorded"})
             answer = self._move("FAILED" if body["error"] else "COMPLETED")
             if answer.status_code == 200:
                 self.results.append(body)
@@ -186,13 +188,67 @@ def test_a_result_is_reported_until_it_is_accepted(coord):
 def test_a_result_already_recorded_is_not_sent_again(coord):
     def serve(route, body, real=coord._serve):
         answer = real(route, body)
-        if route == "complete":
+        if route == "complete" and coord.calls.count("complete") == 1:
             raise requests.ReadTimeout("response lost")
         return answer
 
     coord._serve = serve
     assert run(coord) is True
-    assert coord.calls.count("complete") == 1 and len(coord.results) == 1
+    # The second call only gets the acknowledgement: a terminal state alone is not one.
+    assert coord.calls.count("complete") == 2 and len(coord.results) == 1
+
+
+@pytest.mark.unit
+def test_a_job_closed_without_its_result_is_not_reported_as_recorded(coord, monkeypatch):
+    """An operator can fail a running job. That is no result, and none can be recorded any more."""
+    def execute(*_a):
+        coord.job["state"] = "FAILED"
+        return {"output": {"rows": 3}}
+
+    monkeypatch.setattr(worker, "execute_job", execute)
+    assert run(coord) is False
+    assert coord.results == [] and coord.calls.count("complete") == 1
+
+
+@pytest.mark.unit
+def test_a_start_the_coordinator_lost_is_recorded_again(coord, monkeypatch):
+    """The job ran and is still ours, but is DISPATCHED: its result is good, only the start is gone."""
+    def execute(*_a):
+        coord.job["state"] = "DISPATCHED"
+        return {"output": {"rows": 3}}
+
+    monkeypatch.setattr(worker, "execute_job", execute)
+    assert run(coord) is True
+    assert coord.job["state"] == "COMPLETED" and coord.results[0]["output"] == {"rows": 3}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("claimed_at", [None, "", "garbage", "2026-12-29T10:04:06"])
+def test_a_claim_without_a_readable_time_is_neither_sent_nor_run(coord, claimed_at):
+    """Sent without it, the calls would be unchecked, like those of a worker from before the check."""
+    assert run(coord, dispatched_at=claimed_at) is False
+    assert coord.runs == [] and coord.calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("answer", [
+    {"assigned_worker": 7, "dispatched_at": "2026-12-29T10:04:06+00:00"},
+    {"state": "IN_PROGRESS", "dispatched_at": "2026-12-29T10:04:06+00:00"},
+    {"state": "IN_PROGRESS", "assigned_worker": 7},
+    {"state": "COMPLETED", "assigned_worker": 7, "dispatched_at": None},
+    {"state": "IN_PROGRESS", "assigned_worker": 7, "dispatched_at": "garbage"},
+    {"state": "SOMETHING", "assigned_worker": 7, "dispatched_at": "2026-12-29T10:04:06+00:00"},
+])
+def test_an_answer_that_does_not_say_whose_claim_it_is_reads_as_unknown(coord, monkeypatch, answer):
+    monkeypatch.setattr(worker.requests, "get", lambda *a, **k: Resp(answer))
+    assert worker.claim_status("http://c", coord.job, 7) == "unknown"
+
+
+@pytest.mark.unit
+def test_a_refusal_is_not_acted_on_until_the_claim_is_known(coord):
+    coord.fail.update(complete=[422], get=[DOWN])
+    assert run(coord) is True
+    assert coord.job["state"] == "COMPLETED" and coord.results[0]["output"] == {"rows": 3}
 
 
 @pytest.mark.unit
@@ -217,6 +273,7 @@ def test_a_result_for_an_earlier_claim_is_not_recorded(coord, monkeypatch, chang
     {"output": {"blob": object()}},
     {"output": {}, "metrics": ["not", "a", "dict"]},
     {"output": {}, "metrics": "text"},
+    {"output": ["\ud800"]},
     None,
     ["not", "a", "dict"],
 ])
@@ -278,7 +335,6 @@ def test_a_day_long_outage_neither_raises_nor_waits_longer(coord):
     ("2026-12-29T02:04:06.500000-08:00", True),              # another session time zone
     ("2026-12-29T10:04:06.500001+00:00", False),
     ("2026-12-29T10:04:06.500000-08:00", False),
-    ("garbage", True), (None, True),                          # no evidence of another claim
 ])
 def test_claims_are_compared_as_instants(coord, held, same):
     job = {**coord.job, "dispatched_at": "2026-12-29T10:04:06.500000+00:00"}

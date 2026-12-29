@@ -1310,9 +1310,13 @@ def complete_job(job_id: int, result: JobResult):
                 (job_id, result.worker_id, json.dumps(result.output),
                  json.dumps(result.metrics), result.error),
             )
-        except (psycopg2.DataError, ValueError) as exc:
-            # A value PostgreSQL cannot hold (a NUL in a text). A 500 would read as "try again";
-            # this never succeeds, and the worker records a failure on 422.
+        except (psycopg2.Error, ValueError) as exc:
+            # Only what can never succeed: a value PostgreSQL cannot hold (a NUL in a text), or one
+            # over its limits (class 54). The worker records a failure on 422. Anything else, such
+            # as a full disk, stays a 500, and the worker sends the result again.
+            if (isinstance(exc, psycopg2.Error) and not isinstance(exc, psycopg2.DataError)
+                    and not (exc.pgcode or "").startswith("54")):
+                raise
             raise HTTPException(422, f"result cannot be stored: {type(exc).__name__}") from exc
 
         # Decrement worker active count and derive state atomically.

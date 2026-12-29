@@ -625,26 +625,22 @@ RESULT_REFUSED = frozenset({400, 413, 422})
 
 
 def _instant(value):
-    text = str(value)
-    return datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
-
-
-def _same_claim(claimed_at, held_since):
-    """Whether two ``dispatched_at`` texts name one instant. What cannot be read is no evidence of another claim."""
-    if not claimed_at or not held_since or claimed_at == held_since:
-        return True
+    """A ``dispatched_at`` text as an instant; None when it is missing, unreadable or has no offset."""
+    text = str(value or "")
     try:
-        return _instant(claimed_at) == _instant(held_since)
+        at = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
     except ValueError:
-        return True
+        return None
+    return at if at.utcoffset() is not None else None
 
 
 def claim_status(coordinator, job, worker_id):
     """Where the coordinator has *job* now, judged against this worker's claim of it.
 
-    ``recorded``: this claim's result is in. ``started`` / ``claimed``: still this claim's,
-    IN_PROGRESS / DISPATCHED. ``lost``: requeued, cancelled, gone, or claimed again since, also by
-    this worker (``dispatched_at`` is stamped at every claim). ``unknown``: no usable answer.
+    ``started`` / ``claimed``: still this claim's, IN_PROGRESS / DISPATCHED. ``closed``: this
+    claim's job is in a terminal state, which does not say that its result is in. ``lost``:
+    requeued, cancelled, gone, or claimed again since, also by this worker (``dispatched_at`` is
+    stamped at every claim). ``unknown``: no answer, or one that does not say whose claim it is.
     """
     try:
         r = requests.get(f"{coordinator}/jobs/{job['id']}", timeout=10, **COORDINATOR_AUTH)
@@ -653,15 +649,19 @@ def claim_status(coordinator, job, worker_id):
         r.raise_for_status()
         now = r.json()
         state = str(now["state"]).upper()
+        if state in ("CREATED", "QUEUED", "CANCELLED"):
+            return "lost"
+        holder, held_since = now["assigned_worker"], _instant(now["dispatched_at"])
     except Exception as exc:  # noqa: BLE001 — best-effort probe
         log.debug("Could not read job #{j} state: {e}", j=job["id"], e=exc)
         return "unknown"
-    if (now.get("assigned_worker", worker_id) != worker_id
-            or not _same_claim(job.get("dispatched_at"), now.get("dispatched_at"))):
+    if held_since is None:
+        return "unknown"
+    if holder != worker_id or held_since != _instant(job.get("dispatched_at")):
         return "lost"
     if state in TERMINAL_JOB_STATES:
-        return "recorded"
-    return {"IN_PROGRESS": "started", "DISPATCHED": "claimed"}.get(state, "lost")
+        return "closed"
+    return {"IN_PROGRESS": "started", "DISPATCHED": "claimed"}.get(state, "unknown")
 
 
 def _retry_wait(attempt):
@@ -674,9 +674,15 @@ def start_claimed_job(job, coordinator, worker_id):
 
     A result is only accepted from IN_PROGRESS, so a job run without a recorded start cannot be
     reported: it is requeued and runs again (2026-12-29, a coordinator restart just after a claim).
-    ``claimed_at`` names the claim: the coordinator refuses a start for an earlier one (409).
+    ``claimed_at`` names the claim: the coordinator refuses a start for an earlier one (409). It
+    always returns one with a claim. Without it the calls would go out unchecked, as an older
+    worker's do, so such a job is not run.
     """
     job_id = job["id"]
+    if _instant(job.get("dispatched_at")) is None:
+        log.error("Job #{j} came without a readable claim time ({t!r}); not run, left for the reaper",
+                  j=job_id, t=job.get("dispatched_at"))
+        return False
     deadline = time.monotonic() + START_GIVE_UP_S
     attempt = 0
     while True:
@@ -692,7 +698,7 @@ def start_claimed_job(job, coordinator, worker_id):
         status = claim_status(coordinator, job, worker_id)
         if status == "started":
             return True  # it was recorded; only the response was lost
-        if status in ("lost", "recorded"):
+        if status in ("lost", "closed"):
             log.warning("Job #{j} is no longer this worker's; not running it", j=job_id)
             return False
         if time.monotonic() >= deadline:
@@ -717,7 +723,8 @@ def report_result(job, coordinator, worker_id, payload):
 
     It does not give up while the job is still this worker's: the job counts as active until this
     returns, so a drain waits for it and the deploy does not restart the worker over a result
-    that would be lost and run again. A result the coordinator says it can never accept is
+    that would be lost and run again. Only ``/complete`` itself says a result is in: sent again,
+    it acknowledges one it already has. A result the coordinator says it can never accept is
     recorded as a failure instead: the job ran and must not run again.
     """
     job_id = job["id"]
@@ -731,18 +738,20 @@ def report_result(job, coordinator, worker_id, payload):
             return True
         except Exception as exc:
             error = exc
+        refused = getattr(getattr(error, "response", None), "status_code", None) in RESULT_REFUSED
         status = claim_status(coordinator, job, worker_id)
-        if status == "recorded":
-            log.info("Job #{id} result already recorded by coordinator (attempt {a}: {e})",
-                     id=job_id, a=attempt, e=error)
-            return True
+        if status == "closed" and refused:
+            log.error("Job #{id} ran, but was closed without its result: {e}", id=job_id, e=error)
+            return False
         if status == "lost":
             log.error("Job #{id} ran, but its claim was lost before its result was recorded; "
                       "it may run again: {e}", id=job_id, e=error)
             return False
         log.warning("Failed to report result for job #{id} attempt {a}: {e}", id=job_id, a=attempt, e=error)
-        refused = getattr(getattr(error, "response", None), "status_code", None) in RESULT_REFUSED
-        if refused and status != "unknown":
+        if status == "claimed":
+            # The coordinator lost the start (a database crash can): record it again, not a failure.
+            start_claimed_job(job, coordinator, worker_id)
+        elif refused and status == "started":
             log.error("Job #{id} ran, but its result was refused; recording a failure: {e}", id=job_id, e=error)
             payload = _unrecordable(job, worker_id, error)
         _retry_wait(attempt)
@@ -762,6 +771,9 @@ def _run_to_payload(job, coordinator, worker_id):
     elapsed_ms = int((time.time() - start_time) * 1000)
     try:
         output, metrics, error = (result.get(k) for k in ("output", "metrics", "error"))
+        if output and not isinstance(output, dict):
+            raise TypeError(f"output is a {type(output).__name__}, not a dict")
+        error = str(error) if error else None
         payload = _result_payload(job, worker_id, output, {**(metrics or {}), "compute_time_ms": elapsed_ms}, error)
         json.dumps(payload, allow_nan=False)
         return payload
