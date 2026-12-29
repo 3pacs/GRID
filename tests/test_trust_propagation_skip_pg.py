@@ -197,3 +197,27 @@ def test_a_paused_pass_moves_its_cursor_over_skipped_sources(engine, monkeypatch
     assert paused["resume_after"] == ["news", "b"] and paused["total"] == 2
     done, _ = _run(monkeypatch, engine, should_continue=lambda: True, resume_after=paused["resume_after"])
     assert done["complete"] is True and [s["source_id"] for s in done["sources"]] == ["qq_house_trading"]
+
+
+def test_a_cancelled_read_skips_nothing(engine, monkeypatch):
+    """The read is only a saving. Without it every source is walked, as before."""
+    _run(monkeypatch, engine)
+    before = _rows(engine)
+    monkeypatch.setattr(ts, "_STORED_TRUST_TIMEOUT_MS", 50)
+    monkeypatch.setattr(ts, "_STORED_TRUST_SQL", "SELECT pg_sleep(5)")
+    walked = []
+    propagate = ts._propagate_trust
+    monkeypatch.setattr(ts, "_propagate_trust",
+                        lambda eng, entry: walked.append(entry["source_id"]) or propagate(eng, entry))
+    result, updates = _run(monkeypatch, engine)
+    assert sorted(walked) == ["a", "b", "qq_house_trading"]
+    assert sum(updates) == 0 and _rows(engine) == before
+    _assert_stored_equals_computed(engine, result)
+
+
+def test_the_read_limit_does_not_outlive_the_read(engine, monkeypatch):
+    with engine.connect() as conn:
+        default = conn.execute(text("SHOW statement_timeout")).scalar()
+    _run(monkeypatch, engine)
+    with engine.connect() as conn:
+        assert conn.execute(text("SHOW statement_timeout")).scalar() == default

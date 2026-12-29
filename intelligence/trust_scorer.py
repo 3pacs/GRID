@@ -32,6 +32,7 @@ from typing import Any, Callable
 from loguru import logger as log
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 
 from ingestion.altdata.quiverquant_identity import (
     calendar_dated_leftover_sql,
@@ -1170,6 +1171,10 @@ def compute_trust_scores(
     return {"sources": sources, "total": len(sources), "outcome_basis": basis}
 
 
+#: Limit on the one read below. Hermes gives a pass 480 s, plus 300 s for what
+#: cannot stop at that budget; a read this slow is not worth waiting for.
+_STORED_TRUST_TIMEOUT_MS = 30_000
+
 #: One row per feed and distinct stored aggregate. Every column of the UPDATE in
 #: ``_propagate_trust`` is here, so one matching row means nothing to write.
 #: The CASE is ``feed_source_id_sql()`` written out (a test compares them).
@@ -1193,11 +1198,22 @@ def _sources_already_stored(engine: Engine, sources: list[dict[str, Any]]) -> se
 
     One read replaces a walk of short transactions per source. A source with no
     stored row, or with rows that disagree, is not in the set, so it is written.
+
+    The read counts against the caller's budget, so it has its own limit
+    (``_STORED_TRUST_TIMEOUT_MS``). It only saves work: if the database cancels
+    or drops it, nothing is skipped and every source is written, as before.
     """
     if not sources:
         return set()
-    with engine.connect() as conn:
-        rows = conn.execute(text(_STORED_TRUST_SQL)).fetchall()
+    try:
+        with engine.connect() as conn:
+            if getattr(getattr(conn, "dialect", None), "name", None) == "postgresql":
+                conn.execute(text("SELECT set_config('statement_timeout', :ms, true)"),
+                             {"ms": str(_STORED_TRUST_TIMEOUT_MS)})
+            rows = conn.execute(text(_STORED_TRUST_SQL)).fetchall()
+    except OperationalError as exc:
+        log.warning("Trust propagation: stored values unreadable, writing every source: {e}", e=str(exc)[:200])
+        return set()
     stored: dict[tuple[str, str], set[tuple[Any, ...]]] = {}
     for src_type, feed_id, ts, hits, misses, lead in rows:
         stored.setdefault((str(src_type), str(feed_id)), set()).add((ts, hits, misses, lead))
