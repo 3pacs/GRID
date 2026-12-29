@@ -11,8 +11,9 @@ A row is touched only when all of this holds:
 - its grade is CORRECT or WRONG and was written before ``--fix-live-at``;
 - the old lookup, rebuilt from the stored rows, prices a leg more than ``OPTIONS_MAX_AGE_DAYS`` old;
 - those old prices reproduce the stored return within 0.01 points, so the old price is what graded it;
-- both days have a public ``YF:{ticker}:close`` no more than ``OPTIONS_MAX_AGE_DAYS`` old;
-- no split-sized jump lies between those closes, and a price from the signal itself is on the same basis
+- both days have a public ``YF:{ticker}:close`` no more than ``OPTIONS_MAX_AGE_DAYS`` old. The series holds
+  Yahoo's and Tiingo's pulls; a day on which the two differ by more than ``SOURCE_TOLERANCE`` has no close;
+- no recorded split and no split-sized jump lies between those closes, and a price from the signal itself is on the same basis
   as that day's close.
 Anything else keeps its stored grade and is counted by reason. ``rescore_source_type`` is not used: it
 resets rows to PENDING, and every row over 90 days old would then become EXPIRED.
@@ -37,6 +38,7 @@ import csv
 import gzip
 import importlib.util
 import json
+import math
 import os
 import sys
 from collections import Counter, defaultdict
@@ -58,13 +60,15 @@ from intelligence.trust_scorer import (
     _extract_price,
     _infer_signal_direction,
 )
-from store.observations import MixedSourceError, read_window
+from store.observations import read_splits, read_window
 from store.options_age import OPTIONS_MAX_AGE_DAYS
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 RETURN_TOLERANCE = 0.01
 SPLIT_JUMP = 1.4       # two neighbouring closes this far apart are treated as a split, not a move
 BASIS_RATIO = 1.25     # a signal's own price this far from that day's close is on another basis
+CLOSE_SOURCES = ("yfinance", "TIINGO")
+SOURCE_TOLERANCE = 0.005
 BATCH = 5_000
 NOT_JUDGED = ("not_affected", "not_trust_evidence", "no_scoring_time")
 FIELDS = ("id", "source_type", "ticker", "signal_date", "old_outcome", "old_return", "old_scored_at",
@@ -96,6 +100,7 @@ class Series:
 
     days: list[date]
     values: list[float]
+    splits: tuple[date, ...] = ()
 
     def on_or_before(self, day: date) -> tuple[date, float] | None:
         i = bisect.bisect_right(self.days, day)
@@ -104,6 +109,9 @@ class Series:
     def recent(self, day: date) -> tuple[date, float] | None:
         found = self.on_or_before(day)
         return found if found and (day - found[0]).days <= OPTIONS_MAX_AGE_DAYS else None
+
+    def split_between(self, start: date, end: date) -> bool:
+        return any(start < day <= end for day in self.splits)
 
     def jumps_between(self, start: date, end: date) -> bool:
         part = self.values[bisect.bisect_left(self.days, start):bisect.bisect_right(self.days, end)]
@@ -137,19 +145,20 @@ def judge(row: dict[str, Any], spots: Series, closes: Any) -> tuple[str, dict[st
 
     if not (is_old(old_end, eval_day) or (own is None and is_old(old_entry, signal_day))):
         return "not_affected", None
-    if old_entry is None or old_end is None or old_entry[1] <= 0 or (
-            abs(_pct(old_entry[1], old_end[1]) - float(row["outcome_return"])) > RETURN_TOLERANCE):
+    stored = float(row["outcome_return"])
+    if old_entry is None or old_end is None or old_entry[1] <= 0 or not math.isfinite(stored) or (
+            abs(_pct(old_entry[1], old_end[1]) - stored) > RETURN_TOLERANCE):
         return "old_price_does_not_reproduce_the_grade", None
 
     direction = _infer_signal_direction(row["signal_type"], row["signal_value"])
     if direction == "unknown":
         return "direction_unknown", None
     series = closes()
-    if series is None:
-        return "closes_from_two_sources", None
     start, end = series.recent(signal_day), series.recent(eval_day)
     if start is None or end is None:
         return "no_public_close", None
+    if series.split_between(start[0], end[0]):
+        return "recorded_split", None
     if series.jumps_between(start[0], end[0]):
         return "split_sized_jump", None
     entry = start[1]
@@ -168,14 +177,17 @@ def judge(row: dict[str, Any], spots: Series, closes: Any) -> tuple[str, dict[st
     }
 
 
-def _closes(conn: Connection, ticker: str, first: date, last: date) -> Series | None:
-    try:
-        found = read_window(conn, f"YF:{ticker}:close",
-                            start=first - timedelta(days=OPTIONS_MAX_AGE_DAYS), as_of=last)
-    except MixedSourceError:
-        return None
-    kept = [(_day(o.obs_date), float(o.value)) for o in found if o.value and 0 < float(o.value) < float("inf")]
-    return Series([d for d, _ in kept], [v for _, v in kept])
+def _closes(conn: Connection, ticker: str, first: date, last: date) -> Series:
+    """The public closes of ``[first - limit, last]``, one a day, and the recorded split days."""
+    found: dict[date, list[float]] = defaultdict(list)
+    for source in CLOSE_SOURCES:
+        for o in read_window(conn, f"YF:{ticker}:close", source=source,
+                             start=first - timedelta(days=OPTIONS_MAX_AGE_DAYS), as_of=last):
+            if o.value and 0 < float(o.value) < math.inf:
+                found[_day(o.obs_date)].append(float(o.value))
+    days = [d for d in sorted(found) if max(found[d]) / min(found[d]) - 1 <= SOURCE_TOLERANCE]
+    splits = tuple(e.effective_date for e in read_splits(conn, ticker))
+    return Series(days, [found[d][0] for d in days], splits)
 
 
 def plan(conn: Connection, fix_live_at: datetime) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -193,9 +205,9 @@ def plan(conn: Connection, fix_live_at: datetime) -> tuple[list[dict[str, Any]],
         if not rows:
             continue
         days = [_day(r["signal_date"]) for r in rows]
-        cache: list[Series | None] = []
+        cache: list[Series] = []
 
-        def closes(_t: str = ticker, _d: list[date] = days, _c: list[Series | None] = cache) -> Series | None:
+        def closes(_t: str = ticker, _d: list[date] = days, _c: list[Series] = cache) -> Series:
             if not _c:
                 longest = max(EVALUATION_WINDOWS.values())
                 _c.append(_closes(conn, _t, min(_d), max(_d) + timedelta(days=longest)))
@@ -248,6 +260,8 @@ def run(engine: Engine, *, fix_live_at: datetime, apply: bool = False, expect: i
     with engine.connect() as conn:
         if conn.dialect.name == "postgresql":
             conn.execute(text("SET TRANSACTION READ ONLY"))
+            # Some close series hold many stored pulls of each day: 24 s was measured for one name.
+            conn.execute(text("SET LOCAL statement_timeout = '300s'"))
         changes, summary = plan(conn, fix_live_at)
         conn.rollback()
     if evidence:

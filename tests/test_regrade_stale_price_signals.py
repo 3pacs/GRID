@@ -77,6 +77,7 @@ def test_apply_changes_the_affected_grade_and_undo_restores_it(graded, tmp_path)
      "signal_price_on_another_basis"),
     ({"day": SIGNAL_DAY + timedelta(days=60)}, "no_public_close"),
     ({"at": None}, "no_scoring_time"),
+    ({"ret": "NaN"}, "old_price_does_not_reproduce_the_grade"),
 ])
 def test_each_row_is_judged_on_its_evidence(graded, change, reason) -> None:
     _add(graded, 1, **change)
@@ -90,6 +91,35 @@ def test_a_split_between_the_closes_keeps_the_stored_grade(graded) -> None:
         conn.execute(text("UPDATE raw_series SET value = value / 8 WHERE obs_date >= :d"),
                      {"d": SIGNAL_DAY + timedelta(days=3)})
     assert regrade.run(graded, fix_live_at=FIXED)[0]["reasons"] == {"split_sized_jump": 1}
+
+
+def test_a_recorded_split_too_small_to_look_like_one_keeps_the_stored_grade(graded) -> None:
+    """FDX, 2026-06-01: a factor of 1.241 is under SPLIT_JUMP."""
+    _add(graded, 1)
+    with graded.begin() as conn:
+        _close(conn, "YF:SPY:split_factor", "yfinance", SIGNAL_DAY + timedelta(days=2), 1.241)
+    assert regrade.run(graded, fix_live_at=FIXED)[0]["reasons"] == {"recorded_split": 1}
+
+
+@pytest.mark.parametrize(("factor", "reason", "eval_offset"), [
+    (1.0005, "regrade", 7),     # both sources report the session: agreement is enough
+    (1.02, "regrade", 6),       # they disagree on the last day: the day before stands in
+])
+def test_closes_held_from_two_sources(graded, tmp_path, factor, reason, eval_offset) -> None:
+    _add(graded, 1)
+    with graded.begin() as conn:
+        _close(conn, "YF:SPY:close", "TIINGO", SIGNAL_DAY + timedelta(days=7), 521.0 * factor)
+    path = str(tmp_path / "e.gz")
+    assert regrade.run(graded, fix_live_at=FIXED, evidence=path)[0]["reasons"] == {reason: 1}
+    with gzip.open(path, "rt") as fh:
+        assert fh.read().strip().endswith((SIGNAL_DAY + timedelta(days=eval_offset)).isoformat())
+
+
+def test_a_day_only_tiingo_holds_is_used(graded) -> None:
+    _add(graded, 1)
+    with graded.begin() as conn:
+        conn.execute(text("UPDATE raw_series SET source_id = 1"))
+    assert regrade.run(graded, fix_live_at=FIXED)[0]["reasons"] == {"regrade": 1}
 
 
 def test_nothing_is_written_while_new_grades_still_use_an_old_price(graded, tmp_path) -> None:
