@@ -80,15 +80,25 @@ def test_an_order_reserves_its_size_and_the_limit_counts_all_of_them(switch):
     assert _book(switch).exposure() == 50_000
 
 
-@pytest.mark.parametrize("cap", [0.0, -5.0, float("nan"), float("inf")])
-def test_no_real_order_without_a_usable_cap(switch, monkeypatch, cap):
-    monkeypatch.setattr("config.settings.GRID_REAL_MONEY_CAP_USD", cap)
-    with pytest.raises(order_gate.OrderBlocked, match="GRID_REAL_MONEY_CAP_USD"):
+def test_no_real_order_until_a_cap_is_set(switch, capsys):
+    from scripts import kill_switch
+
+    switch._store.row.real_money_cap = 0.0
+    with pytest.raises(order_gate.OrderBlocked, match="cap on real money"):
         order_gate.begin_order("a", "X", usd=1)
+    assert order_gate.order_block_reason("paper") is None
+    order_gate.begin_order("a", "X", reduce_only=True).refused()
+    command = ["--by", "anik", "--reason", "checked"]
+    for bad in ("nan", "inf", "1e13"):
+        assert kill_switch.main(["cap", bad, *command]) == 2
+    assert kill_switch.main(["cap", "777", *command]) == 0
+    order_gate.begin_order("a", "X", usd=777)
+    said = capsys.readouterr()
+    assert "777" not in said.out + said.err and '"real_money_cap_set": true' in said.out
 
 
-def test_the_cap_counts_orders_and_holdings_at_every_venue_but_no_paper(switch, monkeypatch):
-    monkeypatch.setattr("config.settings.GRID_REAL_MONEY_CAP_USD", 777.0)
+def test_the_cap_counts_orders_and_holdings_at_every_venue_but_no_paper(switch):
+    switch.set_real_money_cap(777.0, reason="test", by="test")
     order_gate.begin_order("a", "X", usd=300).filled(1, 300.0, done=True)
     order_gate.begin_order("b", "Y", usd=277)
     with pytest.raises(order_gate.OrderBlocked, match="real money") as blocked:

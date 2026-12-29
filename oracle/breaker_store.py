@@ -36,11 +36,11 @@ _TIMEOUTS = text(
     "SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '5s', true)"
 )
 _READ = text(
-    "SELECT halted, halt_reason, last_halt_at, pnl_day, daily_pnl, total_pnl, positions, order_book, folder_ready, "
+    "SELECT halted, halt_reason, last_halt_at, pnl_day, daily_pnl, total_pnl, positions, order_book, folder_ready, real_money_cap, "
     "changed_by, updated_at FROM risk_breaker_state WHERE id = 1"
 )
 _LOCK = text(
-    "SELECT halted, halt_reason, last_halt_at, pnl_day, daily_pnl, total_pnl, positions, order_book, folder_ready, "
+    "SELECT halted, halt_reason, last_halt_at, pnl_day, daily_pnl, total_pnl, positions, order_book, folder_ready, real_money_cap, "
     "changed_by, updated_at FROM risk_breaker_state WHERE id = 1 FOR UPDATE"
 )
 _CREATE_STOPPED = text(
@@ -51,7 +51,7 @@ _WRITE = text(
     "UPDATE risk_breaker_state SET halted = :halted, halt_reason = :halt_reason, "
     "last_halt_at = :last_halt_at, pnl_day = :pnl_day, daily_pnl = :daily_pnl, "
     "total_pnl = :total_pnl, positions = CAST(:positions AS JSONB), "
-    "order_book = CAST(:order_book AS JSONB), folder_ready = :folder_ready, changed_by = :changed_by, "
+    "order_book = CAST(:order_book AS JSONB), folder_ready = :folder_ready, real_money_cap = :real_money_cap, changed_by = :changed_by, "
     "updated_at = NOW() WHERE id = 1"
 )
 
@@ -80,6 +80,7 @@ class BreakerState:
     positions: dict[str, dict[str, float]] = field(default_factory=dict)
     order_book: dict[str, Any] = field(default_factory=new_book)  # oracle.order_book.OrderBook
     folder_ready: bool = False  # the folder of unsaved stops was made (oracle/breaker_pending.py)
+    real_money_cap: float = 0.0  # private: never in a log, event or status
     changed_by: str = ""
     updated_at: datetime | None = None
 
@@ -94,10 +95,11 @@ def safe_error(exc: BaseException) -> str:
 def _checked(state: BreakerState) -> BreakerState:
     """Return ``state`` if every value makes sense, or raise ValueError."""
     exposure = sum(abs(p["size"] * p["price"]) for p in state.positions.values())
-    numbers = [state.daily_pnl, state.total_pnl, exposure, *(p["size"] for p in state.positions.values())]
+    numbers = [state.daily_pnl, state.total_pnl, state.real_money_cap, exposure, *(p["size"] for p in state.positions.values())]
     if (
         not isinstance(state.halted, bool)
         or not all(math.isfinite(n) for n in numbers)
+        or state.real_money_cap < 0
         or not all(math.isfinite(p["price"]) and p["price"] > 0 for p in state.positions.values())
         or (state.pnl_day is not None and state.pnl_day > datetime.now(timezone.utc).date() + timedelta(days=1))
         or (state.last_halt_at is not None
@@ -126,6 +128,7 @@ def _state_from_row(row: Any) -> BreakerState:
         positions=parsed,
         order_book=row.order_book,
         folder_ready=row.folder_ready,
+        real_money_cap=float(row.real_money_cap),
         changed_by=row.changed_by or "",
         updated_at=row.updated_at,
     ))
@@ -176,6 +179,7 @@ class BreakerStore:
                     "positions": json.dumps(state.positions, allow_nan=False),
                     "order_book": json.dumps(state.order_book, allow_nan=False),
                     "folder_ready": state.folder_ready,
+                    "real_money_cap": state.real_money_cap,
                     "changed_by": state.changed_by,
                 })
             return state

@@ -3,8 +3,15 @@
     python scripts/kill_switch.py status
     python scripts/kill_switch.py on  --by anik --reason "why"
     python scripts/kill_switch.py off --by anik --reason "why"
+    python scripts/kill_switch.py cap USD --by anik --reason "why"
     python scripts/kill_switch.py opening --receipt FILE --by anik --reason "why"
     python scripts/kill_switch.py settle KEY --pnl -12.50 --by anik --reason "why"
+
+``cap`` is the most real money that orders and holdings may add up to over all
+venues, at cost, and a leveraged position at its full size. Until it is set, or
+at 0, no new real order goes out. A lower cap counts from the next order on.
+The amount is private: don't write it in ``--reason``. ``status`` only says
+whether a cap is set.
 
 ``opening`` is needed once, before the first real order: FILE is JSON with
 what each venue shows, read within the last hour. Every venue has to be there,
@@ -58,6 +65,10 @@ def main(argv: list[str] | None = None) -> int:
     settle.add_argument("--pnl", required=True, type=float)
     settle.add_argument("--by", required=True)
     settle.add_argument("--reason", required=True)
+    cap = sub.add_parser("cap")
+    cap.add_argument("usd", type=float)
+    cap.add_argument("--by", required=True)
+    cap.add_argument("--reason", required=True)
     opening = sub.add_parser("opening")
     opening.add_argument("--receipt", required=True, type=Path)
     opening.add_argument("--by", required=True)
@@ -70,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
             breaker.activate_kill_switch(args.reason, by=args.by)
         elif args.command == "off":
             breaker.reset_kill_switch(args.reason, by=args.by)
+        elif args.command == "cap":
+            breaker.set_real_money_cap(args.usd, reason=args.reason, by=args.by)
         elif args.command == "opening":
             receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
             breaker.change_order_book(

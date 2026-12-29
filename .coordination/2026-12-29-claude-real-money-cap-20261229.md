@@ -1,7 +1,8 @@
-- 2026-12-29 claude, branch `claude/real-money-cap-20261229`, stacked on #1980 (`claude/orders-check-kill-switch-20261229`), which is stacked on #1978. Source and tests only. No setting was changed on the server and no order was placed.
+- 2026-12-29 claude, branch `claude/real-money-cap-20261229`, stacked on #1980 (`claude/orders-check-kill-switch-20261229`), which is stacked on #1978. Source, tests and one migration (`risk_real_cap_20261229`). No setting was changed on the server and no order was placed.
   - Why: the kill switch's exposure cap ($50,000) also covers trade tickets, which are not real money, and nothing capped the real money over all venues.
-  - Change: a new real order is refused when it, all open orders and all holdings together would pass `GRID_REAL_MONEY_CAP_USD`. It is checked in `CircuitBreaker.reserve_order`, in the same locked step as the other limits. Tickets, paper, dry-run and testnet orders don't count. Exits are never held back by it.
-  - The amount is private. It is not in the repository, the settings API masks it, and the refusal does not name it.
-  - Not set, 0 or not a number: no new real order goes out.
-  - What it measures: orders at the most they can cost and holdings at what they cost, fees included. For something bought outright that is the money that can be lost. On Hyperliquid it is the size of the position, which is more than the margin put up. A short can in theory lose more than its size.
-  - Left: Codex's accept, the coordinator's ACK and Anik's yes for the merge, and separately for setting the amount on the server.
+  - Change: a new real order is refused when it, all open orders and all holdings together would pass one cap (`risk_breaker_state.real_money_cap`, set with `scripts/kill_switch.py cap`). It is checked in `CircuitBreaker.reserve_order`, in the same locked step as the other limits. Tickets, paper, dry-run and testnet orders don't count. Exits are never held back by it.
+  - The amount is private. It is in no file of the repository, and no event, alert, refusal or status names it. The status only says whether one is set.
+  - Review of 4433d1c3 (GitHub comment 8203531953): the first version was a server setting. A process reads that once, so an older one could go on with a higher amount, and a mistyped value would keep GRID from starting. The database row has neither problem.
+  - Not set or 0: no new real order goes out.
+  - What it measures is the committed cost, not a promise about the largest loss: orders at the most they can cost and holdings at what they cost, fees included. For something bought outright that is the money that can be lost. On Hyperliquid it is the size of the position, which is more than the margin put up. A short can in theory lose more than its size.
+  - Left: Codex's accept, the coordinator's ACK and Anik's yes for the merge, and separately for setting the amount.

@@ -3950,7 +3950,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `settings.GRID_KILL_SWITCH_DIR`
 **Imported by:** `oracle/breaker_store.py`, `oracle/risk.py`
 
-#### `oracle/breaker_store.py` — 190 LOC
+#### `oracle/breaker_store.py` — 194 LOC
 **Docstring:** Where the overall kill switch keeps its state, so a restart or a deploy cannot clear it.
 **Functions:** `BreakerState`, `BreakerStateUnavailable`, `BreakerStore`, `safe_error`
 **Reads:** `risk_breaker_state`
@@ -3962,7 +3962,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Functions:** `OrderBook`, `OrderRefused`, `check_book`, `check_holdings`, `new_book`
 **Imported by:** `oracle/breaker_store.py`, `oracle/risk.py`, `scripts/kill_switch.py`, `trading/order_gate.py`
 
-#### `oracle/risk.py` — 928 LOC
+#### `oracle/risk.py` — 942 LOC
 **Docstring:** GRID pre-trade risk gate (circuit breaker / kill switch).
 **Functions:** `RiskCheckResult`, `CircuitBreakerConfig`, `RiskEvent`, `StopNotConfirmed`, `CircuitBreaker`, `get_global_circuit_breaker`, `reset_global_circuit_breaker`
 **Reads:** `__future__`, `dataclasses`, `datetime`, `loguru`, `typing`

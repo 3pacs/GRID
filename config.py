@@ -843,11 +843,6 @@ class Settings(BaseSettings):
     # writable by the user that runs the GRID services: every process looks here.
     GRID_KILL_SWITCH_DIR: str = "/data/grid/run/kill-switch"
 
-    # Most real money that may be in orders and holdings at once, over all venues
-    # (oracle/risk.py, reserve_order). The amount is private: it is set on the
-    # server only. At 0 no new real order goes out.
-    GRID_REAL_MONEY_CAP_USD: float = 0.0
-
     # S11 trial ledger for scored discovered_hypotheses (intelligence.
     # hypothesis_trials). An existing analysis.ledger_steered_exploration
     # ledger file and its anchor (keep the anchor on a separate append-only
