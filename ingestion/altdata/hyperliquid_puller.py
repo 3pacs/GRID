@@ -6,7 +6,7 @@ Series, per coin (``hyperliquid.BTC.funding_1d``):
 
 - ``funding_1d``: the sum of the hourly funding rates settled inside one UTC
   day, as a fraction of position value. Positive means longs paid shorts. The
-  24 hourly settlements are in ``raw_payload``. A day is stored once, and only
+  24 settlements, each ``[time in epoch ms, rate]``, are in ``raw_payload``. A day is stored once, and only
   when it is over and all 24 settlements are present.
 - ``open_interest_usd``: open interest times mark price at the moment of the
   pull. Every run adds a vintage for that UTC day, so the latest row of a past
@@ -40,7 +40,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import InterfaceError, OperationalError
 
-from ingestion.base import BasePuller, retry_on_failure
+from ingestion.base import BasePuller
 
 HL_API = "https://api.hyperliquid.xyz/info"
 
@@ -57,6 +57,7 @@ _PAGE_ROWS = 500          # fundingHistory returns at most this many rows
 _MAX_HOURLY_RATE = 0.04   # sanity bound: the venue's own cap has been 4 % an hour or lower
 _MAX_NOT_LISTED = 4       # more tracked coins gone than this is a broken answer, not delistings
 _REQUEST_TIMEOUT = 15
+_ATTEMPTS = 3
 _PAUSE_S = 0.25           # between coins; a default run is about 21 requests
 _PAGE_PAUSE_S = 2.5       # between history pages, for the 1,200 weight a minute limit
 
@@ -66,22 +67,25 @@ def day_start_ms(day: date) -> int:
     return int(datetime.combine(day, dtime.min, timezone.utc).timestamp() * 1000)
 
 
-def complete_days(rows: list[dict[str, Any]], coin: str) -> tuple[dict[date, list[float]], dict[date, str]]:
+def complete_days(
+    rows: list[dict[str, Any]], coin: str,
+) -> tuple[dict[date, list[tuple[int, float]]], dict[date, str]]:
     """Group hourly settlements by UTC day.
 
     Returns:
-        The days that have all 24 settlements, and for every other day seen
-        why it is not usable. A bad settlement spoils its own day only.
+        The days that have all 24 settlements, each as (epoch ms, rate) in time
+        order, and for every other day seen why it is not usable. A bad settlement spoils its own day only.
 
     Raises:
         ValueError: on another coin's row: the whole answer is wrong.
     """
-    hours: dict[date, dict[int, float]] = {}
+    hours: dict[date, dict[int, tuple[int, float]]] = {}
     unusable: dict[date, str] = {}
     for row in rows:
         if row.get("coin") != coin:
             raise ValueError(f"funding row for {row.get('coin')!r} in the {coin} answer")
-        hour = int(row["time"]) // _HOUR_MS
+        settled_ms = int(row["time"])
+        hour = settled_ms // _HOUR_MS
         day = datetime.fromtimestamp(hour * 3600, timezone.utc).date()
         try:
             rate = float(row["fundingRate"])
@@ -92,12 +96,21 @@ def complete_days(rows: list[dict[str, Any]], coin: str) -> tuple[dict[date, lis
         elif hour in hours.setdefault(day, {}):
             unusable.setdefault(day, "two funding settlements in one hour")
         else:
-            hours[day][hour] = rate
+            hours[day][hour] = (settled_ms, rate)
     for day, rates in hours.items():
         if len(rates) != 24:
             unusable.setdefault(day, f"{len(rates)} of 24 funding settlements")
     good = {day: [rates[h] for h in sorted(rates)] for day, rates in hours.items() if day not in unusable}
     return good, unusable
+
+
+def _retry_after(exc: Exception) -> float:
+    """The venue's Retry-After in seconds, at most a minute; 0 when it gave none."""
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    try:
+        return min(60.0, max(0.0, float(headers.get("Retry-After", 0))))
+    except (TypeError, ValueError):
+        return 0.0
 
 
 class PullStopped(RuntimeError):
@@ -118,20 +131,35 @@ class HyperliquidPuller(BasePuller):
         "priority_rank": 30,
     }
 
+    #: The current run's deadline check; ``pull_all`` sets it.
+    _should_continue: Callable[[], bool] = staticmethod(lambda: True)
+
     def __init__(self, db_engine: Engine) -> None:
         super().__init__(db_engine)
         self._session = requests.Session()
         self._session.headers.update({"User-Agent": "GRID-Ingestion/1.0"})
 
-    @retry_on_failure(
-        max_attempts=3,
-        backoff=2.0,
-        retryable_exceptions=(ConnectionError, TimeoutError, OSError, requests.RequestException),
-    )
     def _post(self, payload: dict[str, Any]) -> Any:
-        resp = self._session.post(HL_API, json=payload, timeout=_REQUEST_TIMEOUT)
-        resp.raise_for_status()
-        return resp.json()
+        """One answer, trying up to three times while the run still has time."""
+        for attempt in range(1, _ATTEMPTS + 1):
+            try:
+                resp = self._session.post(HL_API, json=payload, timeout=_REQUEST_TIMEOUT)
+                resp.raise_for_status()
+                return resp.json()
+            except (requests.RequestException, OSError) as exc:
+                if attempt == _ATTEMPTS:
+                    raise
+                pause = max(2.0 ** attempt, _retry_after(exc))
+                log.warning("Hyperliquid {t}: attempt {a} failed ({e}), next in {p:.0f} s",
+                            t=payload["type"], a=attempt, e=type(exc).__name__, p=pause)
+            self._check_time()
+            time.sleep(pause)
+            self._check_time()
+        raise AssertionError("unreachable")
+
+    def _check_time(self) -> None:
+        if not self._should_continue():
+            raise PullStopped("out of time")
 
     def _fetch_contexts(self) -> dict[str, dict[str, Any]]:
         """Current open interest and prices by coin, delisted coins left out."""
@@ -143,15 +171,12 @@ class HyperliquidPuller(BasePuller):
             raise ValueError("universe and contexts differ in length")
         return {u["name"]: c for u, c in zip(universe, contexts) if not u.get("isDelisted")}
 
-    def _fetch_funding(
-        self, coin: str, start_ms: int, end_ms: int, should_continue: Callable[[], bool] = lambda: True,
-    ) -> list[dict[str, Any]]:
+    def _fetch_funding(self, coin: str, start_ms: int, end_ms: int) -> list[dict[str, Any]]:
         """Hourly settlements with start_ms <= time < end_ms, oldest first."""
         rows: list[dict[str, Any]] = []
         cursor = start_ms
         while cursor < end_ms:
-            if not should_continue():
-                raise PullStopped
+            self._check_time()
             page = self._post(
                 {"type": "fundingHistory", "coin": coin, "startTime": cursor, "endTime": end_ms - 1}
             )
@@ -195,7 +220,7 @@ class HyperliquidPuller(BasePuller):
             return self._insert(conn, f"hyperliquid.{coin}.open_interest_usd", retrieved_at.date(), value, payload), None
 
     def _pull_funding(
-        self, coin: str, today: date, days_back: int, gaps: list[str], should_continue: Callable[[], bool],
+        self, coin: str, today: date, days_back: int, gaps: list[str],
     ) -> tuple[int, str | None]:
         """Store each completed day in the window that is not stored yet.
 
@@ -212,10 +237,11 @@ class HyperliquidPuller(BasePuller):
             return 0, None
         # Downloaded with no transaction open: a slow venue must not hold a
         # connection or the lock.
-        rows = self._fetch_funding(coin, day_start_ms(missing[0]), day_start_ms(today), should_continue)
+        rows = self._fetch_funding(coin, day_start_ms(missing[0]), day_start_ms(today))
         retrieved_at = datetime.now(timezone.utc)
         days, unusable = complete_days(rows, coin)
         inserted = 0
+        self._check_time()  # the scheduler may have given this run up meanwhile
         if any(day in days for day in missing):
             # Overlapping runs take turns here, and each looks again at what
             # is stored, so a day is never stored twice.
@@ -224,8 +250,8 @@ class HyperliquidPuller(BasePuller):
                 stored = self._get_existing_dates(series_id, conn, window[0], window[-1])
                 for day in missing:
                     if day in days and day not in stored:
-                        payload = {"retrieved_at": retrieved_at.isoformat(), "hourly": days[day]}
-                        inserted += self._insert(conn, series_id, day, math.fsum(days[day]), payload)
+                        payload = {"retrieved_at": retrieved_at.isoformat(), "hourly": [list(pair) for pair in days[day]]}
+                        inserted += self._insert(conn, series_id, day, math.fsum(rate for _, rate in days[day]), payload)
         reasons = {day: unusable.get(day, "no funding settlements") for day in missing if day not in days}
         yesterday = window[-1]
         gaps.extend(f"{coin} {day}: {why}" for day, why in reasons.items() if day != yesterday)
@@ -247,7 +273,7 @@ class HyperliquidPuller(BasePuller):
         """
         if days_back < 1:
             raise ValueError("days_back must be at least 1")
-        keep_going = should_continue or (lambda: True)
+        self._should_continue = should_continue or (lambda: True)
         contexts = self._fetch_contexts()
         retrieved_at = datetime.now(timezone.utc)
         inserted = 0
@@ -265,11 +291,10 @@ class HyperliquidPuller(BasePuller):
         # run cannot store its older snapshot after a newer run's.
         steps = [(c, "open interest", lambda c=c: self._pull_open_interest(c, contexts[c], retrieved_at)) for c in listed]
         steps += [(c, "funding", lambda c=c: self._pull_funding(
-            c, retrieved_at.date(), days_back, gaps, keep_going)) for c in listed]
+            c, retrieved_at.date(), days_back, gaps)) for c in listed]
         try:
             for coin, label, step in steps:
-                if not keep_going():
-                    raise PullStopped
+                self._check_time()
                 try:
                     rows, problem = step()
                     inserted += rows

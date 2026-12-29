@@ -92,13 +92,13 @@ def _funding_rows(conn):
 def test_a_day_is_the_sum_of_its_24_hourly_rates():
     days, unusable = hl.complete_days(_day(YESTERDAY), "BTC")
     assert unusable == {}
-    assert list(days) == [YESTERDAY] and sum(days[YESTERDAY]) == pytest.approx(0.0003)  # 0.03 % a day
+    assert list(days) == [YESTERDAY] and sum(rate for _, rate in days[YESTERDAY]) == pytest.approx(0.0003)  # 0.03 % a day
 
 
 def test_the_midnight_settlement_belongs_to_the_day_it_is_stamped_in():
     rows = _day(YESTERDAY) + [_row(TODAY, 0, "0.01")]
     assert hl.complete_days(rows, "BTC") == (
-        {YESTERDAY: [0.0000125] * 24}, {TODAY: "1 of 24 funding settlements"})
+        {YESTERDAY: [(r["time"], 0.0000125) for r in _day(YESTERDAY)]}, {TODAY: "1 of 24 funding settlements"})
 
 
 def test_another_coins_answer_is_rejected():
@@ -130,7 +130,7 @@ def test_a_clean_run_stores_funding_and_open_interest_and_no_signals():
     funding, oi = rows["hyperliquid.BTC.funding_1d"], rows["hyperliquid.BTC.open_interest_usd"]
     assert (funding["od"], oi["od"]) == (YESTERDAY, TODAY)
     assert funding["val"] == pytest.approx(0.0003) and oi["val"] == 100.0
-    assert len(json.loads(funding["payload"])["hourly"]) == 24
+    assert json.loads(funding["payload"])["hourly"] == [[r["time"], 0.0000125] for r in _day(YESTERDAY)]
     assert {r["received_at"] for r in rows.values()} == {NOW}
     assert not any("signal_sources" in str(sql) for sql, _ in conn.statements)
     assert _classify_outcome(out) == ("SUCCESS", 40, None)
@@ -276,7 +276,7 @@ def test_a_day_stored_by_another_run_during_the_download_is_not_stored_again():
 
 
 def test_the_run_stops_at_the_schedulers_deadline():
-    left = iter([True] * (len(hl.HL_COINS) + 2))
+    left = iter([True] * (len(hl.HL_COINS) + 3))  # each snapshot; then BTC: step, page, write
     out, conn, sent = _pull(_good, should_continue=lambda: next(left, False))
     assert out["status"] == "PARTIAL" and out["errors"] == ["out of time at ETH funding"]
     assert len([p for p in sent if p["type"] == "fundingHistory"]) == 1
@@ -315,6 +315,60 @@ def test_nothing_stored_with_errors_is_failed():
 
     out, _, _ = _pull(answer)
     assert _classify_outcome(out)[0] == "FAILED"
+
+
+class _Session:
+    """Answers with the given statuses in turn, then 200."""
+
+    def __init__(self, *statuses: int, retry_after: str | None = None) -> None:
+        self.statuses, self.retry_after, self.calls = list(statuses), retry_after, 0
+
+    def post(self, url, json, timeout):
+        self.calls += 1
+        resp = requests.Response()
+        resp.status_code = self.statuses.pop(0) if self.statuses else 200
+        resp._content = b"[1]"
+        if self.retry_after is not None:
+            resp.headers["Retry-After"] = self.retry_after
+        return resp
+
+
+@pytest.mark.parametrize(("retry_after", "slept"), [
+    (None, [2.0, 4.0]), ("7", [7.0, 7.0]), ("9999", [60.0, 60.0]), ("soon", [2.0, 4.0]),
+])
+def test_retries_wait_as_long_as_the_venue_asks(retry_after, slept):
+    puller = _bare(hl.HyperliquidPuller, FakeEngine(_Conn()))
+    puller._session = _Session(429, 503, retry_after=retry_after)
+    with patch.object(hl.time, "sleep") as sleep:
+        assert puller._post({"type": "t"}) == [1]
+    assert [c.args[0] for c in sleep.call_args_list] == slept
+
+
+def test_retries_end_after_three_attempts_or_at_the_deadline():
+    puller = _bare(hl.HyperliquidPuller, FakeEngine(_Conn()))
+    with patch.object(hl.time, "sleep") as sleep:
+        puller._session = _Session(500, 500, 500, 500)
+        with pytest.raises(requests.HTTPError):
+            puller._post({"type": "t"})
+        assert puller._session.calls == 3
+        sleep.reset_mock()
+        puller._session, puller._should_continue = _Session(429), lambda: False
+        with pytest.raises(hl.PullStopped):
+            puller._post({"type": "t"})
+        assert puller._session.calls == 1 and not sleep.called
+
+
+def test_nothing_is_written_for_a_download_that_outlived_the_run():
+    alive = [True]
+
+    def answer(p):
+        if p["type"] == "fundingHistory":
+            alive[0] = False
+        return _good(p)
+
+    out, conn, _ = _pull(answer, should_continue=lambda: alive[0])
+    assert _funding_rows(conn) == [] and out["errors"] == ["out of time at BTC funding"]
+    assert out["rows_inserted"] == len(hl.HL_COINS) and out["status"] == "PARTIAL"
 
 
 # ── wiring ──────────────────────────────────────────────────────────────
