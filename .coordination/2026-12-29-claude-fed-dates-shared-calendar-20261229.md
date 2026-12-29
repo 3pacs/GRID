@@ -1,0 +1,8 @@
+- 2026-12-29 claude, branch `claude/fed-dates-shared-calendar-20261229`, base origin/main c0d6e4d2. Source and tests only; no server, database or provider was touched. Follow-up from GRID#1929.
+  - Three hand-written date lists ended with 2026 and disagreed with `config/econ_release_dates.json` (Fed and BLS dates, through 2027-11-17 and 2027-12-10). All three modules now read that file through `intelligence.regime.market_state.load_calendar`.
+  - `ingestion/altdata/fed_speeches.py`: after 2026-12-16 it had no next meeting and stored 999 for `fomc_days_to_meeting`, which `global_levers.py` prints and `thesis_scorer.py` reads. A count with no listed meeting is now not stored, and the `fomc_calendar` result is FAILED with the reason.
+  - `intelligence/catalyst_aggregator.py`: no FOMC catalyst in 2027, and 2026 meetings on 11-04 and 12-16 that were on 10-28 and 12-09. It warns when a window runs past the last listed date.
+  - `api/routers/derivatives.py`: the flow timeline's FOMC and CPI marks, same fault. It uses the aggregator's reader.
+  - Behavior to review: `oracle/engine.py` lowers confidence near a catalyst (`proximity_score`), so calls near the 2027 meetings are damped again, as they were for 2026.
+  - Verified: 780 related tests and 79 guard and calendar tests pass; the new tests fail on the old code.
+  - Left: stored `fomc_days_*` rows are not repaired (999 after the old list ended; wrong counts around the wrong dates). New rows are right once `grid-scheduler`, which runs the Fed speeches puller, is activated onto the release; a merge does not do that.
