@@ -1203,11 +1203,22 @@ def run_simulation(params):
     }
 
 
+#: Scripts a ``DATA_PULL`` job may run: file names in this directory. Empty on
+#: purpose. Nothing in GRID submits this job type, and a job's params come from
+#: whoever can reach the coordinator, so a script runs only after a reviewed
+#: change names it here.
+DATA_PULL_SCRIPTS: frozenset[str] = frozenset()
+
+
 def run_data_pull(params):
-    """Execute a data pull script."""
+    """Execute a data pull script named in ``DATA_PULL_SCRIPTS``."""
     script = params.get("script", "")
     if not script:
         return {"error": "No script specified"}
+    # Exact names only, so no path, absolute or relative, can leave this directory.
+    if not isinstance(script, str) or script not in DATA_PULL_SCRIPTS:
+        log.warning("DATA_PULL refused: script is not in DATA_PULL_SCRIPTS")
+        return {"error": "Script is not allowed for DATA_PULL"}
 
     script_path = Path(__file__).parent / script
     if not script_path.exists():

@@ -71,9 +71,8 @@ no data. Turning them off is a follow-up.
   credentials. `KILL_PREDICTOR_SCORE` writes `hypothesis_asic_decisions` for
   any hypothesis named in the params, with caller-chosen `source` and
   `predictor_version` labels. `EMBEDDING_BATCH` writes `embedding_queue`.
-  `DATA_PULL` runs a script named in the params on any worker that does not
-  exclude it, and the coordinator host's worker does not. So a forged
-  `POST /jobs` reaches research state without touching `/complete`.
+  `DATA_PULL` runs only scripts named in the worker's allowlist (§7). A forged
+  `POST /jobs` still reaches research state without touching `/complete`.
 - *Availability.* Re-registration, claims, priorities and cancels can all
   stop real work.
 
@@ -269,8 +268,10 @@ edge_ui, and a PostgreSQL-backed binding test against real `compute_workers` /
   rest of GRID, so a compromised worker host can write to the database
   without the coordinator. Give workers a least-privilege role (read the
   research inputs, write only their outputs).
-- **`DATA_PULL` scripts.** The handler should run only scripts on an allowlist
-  inside `scripts/`. Today it runs any existing path named in the params.
+- **`DATA_PULL` scripts (closed 2026-12-28).** The handler runs only the names in
+  `DATA_PULL_SCRIPTS` (`scripts/worker.py`), which is empty: nothing in GRID
+  submits this job type. A worker keeps the old behaviour until it runs a
+  release with this change.
 - **`/jobs/dry-run` probes.** The file and environment-variable checks run for
   any caller. With sign-in on, only producer keys reach them; an allowlist of
   kill-switch paths and variable names would close the rest.
