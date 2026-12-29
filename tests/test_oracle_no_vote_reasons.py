@@ -34,11 +34,9 @@ def _signals(direction: str, n: int) -> list[oe.Signal]:
 
 @pytest.fixture
 def quiet(monkeypatch):
-    """Calibration and weight overrides out of the way, as in the signal-path tests."""
+    """Calibration out of the way, as in the signal-path tests."""
     monkeypatch.setitem(sys.modules, "intelligence.confidence_calibration",
                         SimpleNamespace(calibrate_confidence=lambda v, *a: v))
-    import intelligence.signal_weight_overrides as swo
-    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
 
 
 def _oracle(models, *, registry=None, families=None, daily_vol=0.01) -> oe.OracleEngine:

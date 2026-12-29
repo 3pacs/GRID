@@ -544,9 +544,6 @@ def test_defect3_bull_score_uses_abs_for_negative_z_bullish_signals(monkeypatch)
         "intelligence.confidence_calibration",
         SimpleNamespace(calibrate_confidence=lambda v, *a: v),
     )
-    monkeypatch.setenv("GRID_SIGNAL_OVERRIDES_ENABLED", "false")
-    import intelligence.signal_weight_overrides as swo
-    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
 
     preds = oracle._oracle_one_ticker(1, "SPY", 1, NOW, {}, horizon_days=1)
     assert len(preds) == 1
@@ -618,8 +615,6 @@ def test_defect5_oracle_one_ticker_passes_ticker_to_find_anti_signals(monkeypatc
 
 def test_followup1_external_anti_signals_cached_once_per_ticker_across_n_models(monkeypatch) -> None:
     monkeypatch.setattr(oe, "_USE_SIGNAL_REGISTRY", False)
-    import intelligence.signal_weight_overrides as swo
-    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
     monkeypatch.setitem(
         sys.modules,
         "intelligence.confidence_calibration",
@@ -682,8 +677,6 @@ def test_followup1_external_anti_signals_cached_once_per_ticker_across_n_models(
 
 def test_followup2_regulatory_anti_signals_apply_only_to_bullish_directions(monkeypatch) -> None:
     monkeypatch.setattr(oe, "_USE_SIGNAL_REGISTRY", False)
-    import intelligence.signal_weight_overrides as swo
-    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
     monkeypatch.setitem(
         sys.modules,
         "intelligence.confidence_calibration",
@@ -778,8 +771,6 @@ def test_defect6_proportional_veto_no_double_count_and_hard_vetoes(monkeypatch) 
         "intelligence.confidence_calibration",
         SimpleNamespace(calibrate_confidence=lambda v, *a: v),
     )
-    import intelligence.signal_weight_overrides as swo
-    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
 
     # Case A: 10 bulls (z=1.0, w=1.0) vs 2 bears (z=-1.6, w=1.0)
     # Opposing mass = 3.2, total directional mass = 13.2 -> fraction = 0.2424 <= 0.40 -> NOT vetoed.
@@ -831,8 +822,6 @@ def test_defect6_proportional_veto_no_double_count_and_hard_vetoes(monkeypatch) 
 
 def test_defect7_count_robust_confidence_does_not_saturate(monkeypatch) -> None:
     monkeypatch.setattr(oe, "_USE_SIGNAL_REGISTRY", False)
-    import intelligence.signal_weight_overrides as swo
-    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
 
     seen_raw: list[float] = []
     monkeypatch.setitem(
@@ -870,8 +859,6 @@ def test_defect7_count_robust_confidence_does_not_saturate(monkeypatch) -> None:
 
 def test_defect8_expected_move_vol_and_horizon_scaled(monkeypatch) -> None:
     monkeypatch.setattr(oe, "_USE_SIGNAL_REGISTRY", False)
-    import intelligence.signal_weight_overrides as swo
-    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
     monkeypatch.setitem(
         sys.modules,
         "intelligence.confidence_calibration",
@@ -916,8 +903,6 @@ def test_defect8_expected_move_vol_and_horizon_scaled(monkeypatch) -> None:
 
 def test_defect8_rejects_with_no_vol_when_realized_vol_unavailable(monkeypatch) -> None:
     monkeypatch.setattr(oe, "_USE_SIGNAL_REGISTRY", False)
-    import intelligence.signal_weight_overrides as swo
-    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
     monkeypatch.setitem(
         sys.modules,
         "intelligence.confidence_calibration",
