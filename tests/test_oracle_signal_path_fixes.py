@@ -865,6 +865,85 @@ def test_defect7_count_robust_confidence_does_not_saturate(monkeypatch) -> None:
     assert preds_low[0].confidence == pytest.approx(0.5, abs=1e-4)
 
 
+def _strong_call(monkeypatch):
+    """One real forecast from a very strong raw score; the curve table cannot be read."""
+    monkeypatch.setattr(oe, "_USE_SIGNAL_REGISTRY", False)
+    import intelligence.signal_weight_overrides as swo
+    from intelligence import confidence_calibration, raw_confidence
+    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
+    confidence_calibration.invalidate_cache()
+    raw_confidence.invalidate_cache()
+    sigs = [oe.Signal(f"s{i}", "equity", 1.0, 3.0, "bullish", 1.0, 0) for i in range(6)]
+    oracle = _bare_oracle(signals=sigs, daily_vol=0.01)
+    oracle._find_anti_signals = lambda sigs, direction, ticker=None, **kw: []
+    try:
+        return oracle._oracle_one_ticker(1, "SPY", 1, NOW, {}, horizon_days=1)[0]
+    finally:
+        confidence_calibration.invalidate_cache()
+        raw_confidence.invalidate_cache()
+
+
+def test_the_raw_confidence_is_recorded_and_the_stated_one_is_untouched(monkeypatch) -> None:
+    pred = _strong_call(monkeypatch)
+    raw = 0.5 + 0.45 * math.tanh(3.0 * math.sqrt(6.0) / 3.0)
+    assert raw > 0.9 and pred.confidence == pytest.approx(raw, abs=1e-3)
+    assert pred.flow_context["confidence_raw"] == pytest.approx(raw)
+    assert pred.flow_context["confidence_status"] == "unproven"
+    assert pred.flow_context["confidence_measured"] is None
+
+
+def test_an_unproven_call_still_meets_both_high_confidence_guard_checks(monkeypatch) -> None:
+    from oracle.hallucination_guard import verify_predictions
+
+    report = SimpleNamespace(label="overconfident", calibration_error=0.2, brier_score=0.3)
+    pred = _strong_call(monkeypatch)
+    [guarded], [verdict] = verify_predictions([pred], calibration_report=report)
+    failed = {c.check_name for c in verdict.checks if not c.passed}
+    assert {"confidence_calibration", "convergence_required"} <= failed
+    assert guarded.confidence < pred.confidence
+    # The guard's own number is what gets stored; the raw value stays beside it.
+    assert guarded.flow_context["confidence_raw"] == pred.flow_context["confidence_raw"]
+
+
+def test_twenty_right_calls_keep_full_conviction_in_both_scorecards(monkeypatch) -> None:
+    """An unproven label must never reach a Brier score as a 50% forecast."""
+    from datetime import timedelta
+    from unittest.mock import patch
+
+    from features import regime_conditional_brier as regime
+    from features.per_signal_brier import compute_conviction_weight
+    from scripts import bootstrap_per_signal_brier as flat
+    from tests.test_regime_conditional_brier import _FakeEngine
+
+    pred = _strong_call(monkeypatch)
+    assert pred.flow_context["confidence_status"] == "unproven"
+    created = datetime.now(timezone.utc) - timedelta(days=10)
+    expiry = (created + timedelta(days=7)).date()
+
+    engine = _FakeEngine()
+    engine.oracle_rows = [
+        (f"p{i}", created, expiry, pred.confidence, "hit", "m", None, '{"src": 1.0}', "NEUTRAL") for i in range(20)]
+    regime.bootstrap_from_oracle_predictions(engine, days=30)
+    row = engine.store[("src", 7, "NEUTRAL")]
+
+    seen: dict = {}
+    rows = [dict(zip(flat._ORACLE_COLUMNS, (f"p{i}", "SPY", created, expiry, pred.confidence, "hit", "m", None,
+                                            '{"src": 1.0}', None, created))) for i in range(20)]
+    with patch.object(flat, "_fetch_scored_predictions", return_value=rows), \
+            patch.object(flat, "_load_model_signal_sources", return_value={}, create=True), \
+            patch.object(flat, "_write_bootstrapped_buckets",
+                         side_effect=lambda _e, buckets: seen.update(buckets) or {
+                             "written": 1, "skipped_low_effective_weight": 0, "retired": 0, "replaced": True}):
+        flat.replay_predictions(SimpleNamespace(), days=30)
+    acc = seen[("src", 7)]
+
+    expected = (1.0 - pred.confidence) ** 2
+    for brier, n in ((row["running_brier"], row["scored_count"]),
+                     (acc["weighted_brier_sum"] / acc["weight_sum"], acc["scored_count"])):
+        assert (n, brier) == (20, pytest.approx(expected))
+        assert compute_conviction_weight(brier, n) == 1.5
+
+
 # ── Defect 8: Volatility- and horizon-scaled expected move + no_vol reject ───
 
 
