@@ -7,3 +7,9 @@
   - `normalization/entity_map.py`: BTC, ETH and SOL mapped, NEEDS_REGISTRY, so nothing resolves until a registration migration. `oracle/feature_polarity.py`: polarity 0.
   - Merging starts this feed: grid-hermes runs `PULLER_REGISTRY` and every push deploy restarts it.
   - Left: independent review; the owner's word to merge; then one check that the first run stored 20 days per coin. A 130-day history (`pull_all(days_back=130)`, about six minutes, by hand) would give the one-year baseline its minimum of 120 days.
+- Red team at 1228c2f1 (ACCEPT_WITH_NOTES), fixed in the next commit:
+  - a bad settlement spoils its own day only (it blocked the coin's whole window);
+  - downloads run with no transaction or lock open; the stored days are checked again under the lock;
+  - the run stops at the scheduler's deadline (`should_continue`) and a dropped database session costs one step;
+  - older gaps are named in the result; more than 4 of 20 tracked coins gone is an error; errors with nothing
+    stored is FAILED.

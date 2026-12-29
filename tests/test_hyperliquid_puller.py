@@ -5,13 +5,16 @@ Row shapes were copied from live answers on 2026-12-29; no test touches the netw
 
 from __future__ import annotations
 
+import inspect
 import json
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 import requests
+from sqlalchemy.exc import OperationalError
 
 from ingestion.altdata import hyperliquid_puller as hl
 from ingestion.smart_scheduler import PULLER_REGISTRY, _classify_outcome
@@ -53,7 +56,7 @@ def _contexts(coins=hl.HL_COINS) -> list:
     return [{"universe": [{"name": c} for c in coins]}, [dict(ctx) for _ in coins]]
 
 
-def _pull(answer, stored=(), days_back=1):
+def _pull(answer, stored=(), days_back=1, **kw):
     """Run pull_all with ``answer(payload)`` as the API. Returns (result, conn, requests made)."""
     engine = FakeEngine(_Conn())
     puller = _bare(hl.HyperliquidPuller, engine)
@@ -69,7 +72,7 @@ def _pull(answer, stored=(), days_back=1):
     with patch.object(puller, "_post", side_effect=post), \
          patch.object(puller, "_get_existing_dates", return_value=set(stored)), \
          patch.object(hl, "datetime", _Clock), patch.object(hl.time, "sleep"):
-        return puller.pull_all(days_back=days_back), engine.conn, sent
+        return puller.pull_all(days_back=days_back, **kw), engine.conn, sent
 
 
 def _good(payload):
@@ -85,24 +88,33 @@ def _funding_rows(conn):
 # ── the day's arithmetic ────────────────────────────────────────────────
 
 def test_a_day_is_the_sum_of_its_24_hourly_rates():
-    days = hl.complete_days(_day(YESTERDAY), "BTC")
+    days, unusable = hl.complete_days(_day(YESTERDAY), "BTC")
+    assert unusable == {}
     assert list(days) == [YESTERDAY] and sum(days[YESTERDAY]) == pytest.approx(0.0003)  # 0.03 % a day
 
 
 def test_the_midnight_settlement_belongs_to_the_day_it_is_stamped_in():
     rows = _day(YESTERDAY) + [_row(TODAY, 0, "0.01")]
-    assert hl.complete_days(rows, "BTC") == {YESTERDAY: [0.0000125] * 24}
+    assert hl.complete_days(rows, "BTC") == (
+        {YESTERDAY: [0.0000125] * 24}, {TODAY: "1 of 24 funding settlements"})
 
 
-@pytest.mark.parametrize("rows", [
-    _day(YESTERDAY, coin="ETH"),
-    _day(YESTERDAY, rate="nan"),
-    _day(YESTERDAY, rate="0.05"),
-    _day(YESTERDAY) + [_row(YESTERDAY, 5, late_ms=900)],
-])
-def test_a_wrong_answer_is_rejected(rows):
+def test_another_coins_answer_is_rejected():
     with pytest.raises(ValueError):
-        hl.complete_days(rows, "BTC")
+        hl.complete_days(_day(YESTERDAY, coin="ETH"), "BTC")
+
+
+@pytest.mark.parametrize("bad", [
+    _row(YESTERDAY, 5, "nan"),
+    _row(YESTERDAY, 5, "0.05"),
+    _row(YESTERDAY, 4, late_ms=61 * 60_000),   # 61 minutes late: two settlements in the next hour
+])
+def test_a_bad_settlement_spoils_its_own_day_only(bad):
+    before = YESTERDAY - timedelta(days=1)
+    hour = 4 if bad["time"] % 3_600_000 == 60_000 else 5
+    rows = _day(before) + [r for r in _day(YESTERDAY) if r["time"] != _row(YESTERDAY, hour)["time"]] + [bad]
+    days, unusable = hl.complete_days(rows, "BTC")
+    assert list(days) == [before] and list(unusable) == [YESTERDAY]
 
 
 # ── what is written ─────────────────────────────────────────────────────
@@ -187,6 +199,102 @@ def test_history_is_paged_without_gaps_or_repeats():
     out, conn, _ = _pull(answer, days_back=30)
     btc = [r["od"] for r in _funding_rows(conn) if r["sid"] == "hyperliquid.BTC.funding_1d"]
     assert btc == [first + timedelta(days=n) for n in range(30)] and out["status"] == "SUCCESS"
+
+
+def test_an_old_gap_is_named_but_does_not_block_or_fail_the_run():
+    old = TODAY - timedelta(days=3)
+
+    def answer(p):
+        if p["type"] == "metaAndAssetCtxs":
+            return _contexts()
+        rows = [r for n in (3, 2, 1) for r in _day(TODAY - timedelta(days=n), coin=p["coin"])]
+        return [r for r in rows if not (p["coin"] == "SOL" and r["time"] == _row(old, 7)["time"])]
+
+    out, conn, _ = _pull(answer, days_back=3)
+    sol = [r["od"] for r in _funding_rows(conn) if r["sid"] == "hyperliquid.SOL.funding_1d"]
+    assert sol == [TODAY - timedelta(days=2), YESTERDAY]
+    assert out["status"] == "SUCCESS" and out["gaps"] == [f"SOL {old}: 23 of 24 funding settlements"]
+
+
+def test_no_connection_is_held_during_a_download():
+    opened: list[str] = []
+
+    class Engine(FakeEngine):
+        def _ctx(self, inner):
+            @contextmanager
+            def held():
+                with inner as conn:
+                    opened.append("open")
+                    yield conn
+                opened.pop()
+            return held()
+
+        def begin(self):
+            return self._ctx(super().begin())
+
+        def connect(self):
+            return self._ctx(super().connect())
+
+    puller = _bare(hl.HyperliquidPuller, Engine(_Conn()))
+
+    def post(payload):
+        assert opened == [], "a database connection is open during a request"
+        return _good(payload)
+
+    with patch.object(puller, "_post", side_effect=post), patch.object(puller, "_get_existing_dates", return_value=set()), \
+         patch.object(hl, "datetime", _Clock), patch.object(hl.time, "sleep"):
+        assert puller.pull_all(days_back=1)["status"] == "SUCCESS"
+
+
+def test_a_day_stored_by_another_run_during_the_download_is_not_stored_again():
+    puller = _bare(hl.HyperliquidPuller, FakeEngine(_Conn()))
+    looks = iter([set(), {YESTERDAY}] * len(hl.HL_COINS))
+    with patch.object(puller, "_post", side_effect=_good), \
+         patch.object(puller, "_get_existing_dates", side_effect=lambda *a: next(looks)), \
+         patch.object(hl, "datetime", _Clock), patch.object(hl.time, "sleep"):
+        out = puller.pull_all(days_back=1)
+    assert _funding_rows(puller.engine.conn) == [] and out["status"] == "SUCCESS"
+
+
+def test_the_run_stops_at_the_schedulers_deadline():
+    left = iter([True] * 5)
+    out, conn, sent = _pull(_good, should_continue=lambda: next(left, False))
+    assert out["status"] == "PARTIAL" and out["errors"] == ["out of time at ETH"]
+    assert len([p for p in sent if p["type"] == "fundingHistory"]) == 1
+    assert "should_continue" in inspect.signature(hl.HyperliquidPuller.pull_all).parameters
+
+
+def test_a_dropped_database_session_costs_one_step():
+    puller = _bare(hl.HyperliquidPuller, FakeEngine(_Conn()))
+    failures = iter([OperationalError("x", {}, Exception("server closed the connection"))])
+
+    def existing(*_):
+        for exc in failures:
+            raise exc
+        return set()
+
+    with patch.object(puller, "_post", side_effect=_good), patch.object(puller, "_get_existing_dates", side_effect=existing), \
+         patch.object(hl, "datetime", _Clock), patch.object(hl.time, "sleep"):
+        out = puller.pull_all(days_back=1)
+    assert out["errors"] == ["BTC funding: database: OperationalError"]
+    assert len(_funding_rows(puller.engine.conn)) == len(hl.HL_COINS) - 1
+
+
+def test_most_coins_gone_is_an_error():
+    out, _, _ = _pull(lambda p: _contexts(hl.CORE_COINS) if p["type"] == "metaAndAssetCtxs" else _good(p))
+    assert out["status"] == "PARTIAL" and "17 of 20" in out["errors"][0]
+
+
+def test_nothing_stored_with_errors_is_failed():
+    def answer(p):
+        if p["type"] == "metaAndAssetCtxs":
+            meta = _contexts()
+            meta[1] = [{**c, "markPx": "0"} for c in meta[1]]
+            return meta
+        return requests.HTTPError("503")
+
+    out, _, _ = _pull(answer)
+    assert _classify_outcome(out)[0] == "FAILED"
 
 
 # ── wiring ──────────────────────────────────────────────────────────────

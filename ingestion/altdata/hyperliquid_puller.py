@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
 from typing import Any
@@ -37,6 +38,7 @@ import requests
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import InterfaceError, OperationalError
 
 from ingestion.base import BasePuller, retry_on_failure
 
@@ -52,7 +54,8 @@ HL_COINS: tuple[str, ...] = CORE_COINS + (
 _HOUR_MS = 3_600_000
 _DAY_MS = 24 * _HOUR_MS
 _PAGE_ROWS = 500          # fundingHistory returns at most this many rows
-_MAX_HOURLY_RATE = 0.04   # the venue caps funding at 4 % an hour
+_MAX_HOURLY_RATE = 0.04   # sanity bound: the venue's own cap has been 4 % an hour or lower
+_MAX_NOT_LISTED = 4       # more tracked coins gone than this is a broken answer, not delistings
 _REQUEST_TIMEOUT = 15
 _PAUSE_S = 0.25           # between coins; a default run is about 21 requests
 _PAGE_PAUSE_S = 2.5       # between history pages, for the 1,200 weight a minute limit
@@ -63,30 +66,39 @@ def day_start_ms(day: date) -> int:
     return int(datetime.combine(day, dtime.min, timezone.utc).timestamp() * 1000)
 
 
-def complete_days(rows: list[dict[str, Any]], coin: str) -> dict[date, list[float]]:
-    """Group hourly settlements by UTC day and keep the days that have all 24.
+def complete_days(rows: list[dict[str, Any]], coin: str) -> tuple[dict[date, list[float]], dict[date, str]]:
+    """Group hourly settlements by UTC day.
+
+    Returns:
+        The days that have all 24 settlements, and for every other day seen
+        why it is not usable. A bad settlement spoils its own day only.
 
     Raises:
-        ValueError: on another coin's row, a rate that is not a number or is
-            above the venue's cap, or two settlements in one hour.
+        ValueError: on another coin's row: the whole answer is wrong.
     """
-    by_hour: dict[int, float] = {}
+    hours: dict[date, dict[int, float]] = {}
+    unusable: dict[date, str] = {}
     for row in rows:
         if row.get("coin") != coin:
             raise ValueError(f"funding row for {row.get('coin')!r} in the {coin} answer")
+        hour = int(row["time"]) // _HOUR_MS
+        day = datetime.fromtimestamp(hour * 3600, timezone.utc).date()
         rate = float(row["fundingRate"])
         if not math.isfinite(rate) or abs(rate) > _MAX_HOURLY_RATE:
-            raise ValueError(f"{coin}: hourly funding {rate} is outside the venue's cap")
-        hour = int(row["time"]) // _HOUR_MS
-        if hour in by_hour:
-            raise ValueError(f"{coin}: two funding settlements in one hour")
-        by_hour[hour] = rate
+            unusable.setdefault(day, f"hourly funding {rate} is out of bounds")
+        elif hour in hours.setdefault(day, {}):
+            unusable.setdefault(day, "two funding settlements in one hour")
+        else:
+            hours[day][hour] = rate
+    for day, rates in hours.items():
+        if len(rates) != 24:
+            unusable.setdefault(day, f"{len(rates)} of 24 funding settlements")
+    good = {day: [rates[h] for h in sorted(rates)] for day, rates in hours.items() if day not in unusable}
+    return good, unusable
 
-    days: dict[date, list[float]] = {}
-    for hour in sorted(by_hour):
-        day = datetime.fromtimestamp(hour * 3600, timezone.utc).date()
-        days.setdefault(day, []).append(by_hour[hour])
-    return {day: rates for day, rates in days.items() if len(rates) == 24}
+
+class PullStopped(RuntimeError):
+    """The scheduler's time for this run is over."""
 
 
 class HyperliquidPuller(BasePuller):
@@ -128,11 +140,15 @@ class HyperliquidPuller(BasePuller):
             raise ValueError("universe and contexts differ in length")
         return {u["name"]: c for u, c in zip(universe, contexts) if not u.get("isDelisted")}
 
-    def _fetch_funding(self, coin: str, start_ms: int, end_ms: int) -> list[dict[str, Any]]:
+    def _fetch_funding(
+        self, coin: str, start_ms: int, end_ms: int, should_continue: Callable[[], bool] = lambda: True,
+    ) -> list[dict[str, Any]]:
         """Hourly settlements with start_ms <= time < end_ms, oldest first."""
         rows: list[dict[str, Any]] = []
         cursor = start_ms
         while cursor < end_ms:
+            if not should_continue():
+                raise PullStopped
             page = self._post(
                 {"type": "fundingHistory", "coin": coin, "startTime": cursor, "endTime": end_ms - 1}
             )
@@ -175,37 +191,46 @@ class HyperliquidPuller(BasePuller):
         with self.engine.begin() as conn:
             return self._insert(conn, f"hyperliquid.{coin}.open_interest_usd", retrieved_at.date(), value, payload), None
 
-    def _pull_funding(self, coin: str, today: date, days_back: int) -> tuple[int, str | None]:
+    def _pull_funding(
+        self, coin: str, today: date, days_back: int, gaps: list[str], should_continue: Callable[[], bool],
+    ) -> tuple[int, str | None]:
         """Store each completed day in the window that is not stored yet.
 
         Returns the rows committed and, when yesterday could not be stored,
-        why. An older day the venue never completes is left out without an
-        error: repeating it every run would hide a new failure.
+        why. An older day the venue never completes goes into ``gaps`` and is
+        not an error: repeating it every run would hide a new failure.
         """
         series_id = f"hyperliquid.{coin}.funding_1d"
         window = [today - timedelta(days=n) for n in range(days_back, 0, -1)]
-        inserted = 0
-        # Fetching under the lock makes overlapping runs take turns, so a run
-        # that waited sees the other one's rows and does not store them again.
-        with self.engine.begin() as conn:
-            self._file_advisory_lock(conn, series_id)
+        with self.engine.connect() as conn:
             stored = self._get_existing_dates(series_id, conn, window[0], window[-1])
-            missing = [day for day in window if day not in stored]
-            if not missing:
-                return 0, None
-            rows = self._fetch_funding(coin, day_start_ms(missing[0]), day_start_ms(today))
-            retrieved_at = datetime.now(timezone.utc)
-            days = complete_days(rows, coin)
-            for day in missing:
-                if day in days:
-                    payload = {"retrieved_at": retrieved_at.isoformat(), "hourly": days[day]}
-                    inserted += self._insert(conn, series_id, day, math.fsum(days[day]), payload)
+        missing = [day for day in window if day not in stored]
+        if not missing:
+            return 0, None
+        # Downloaded with no transaction open: a slow venue must not hold a
+        # connection or the lock.
+        rows = self._fetch_funding(coin, day_start_ms(missing[0]), day_start_ms(today), should_continue)
+        retrieved_at = datetime.now(timezone.utc)
+        days, unusable = complete_days(rows, coin)
+        inserted = 0
+        if any(day in days for day in missing):
+            # Overlapping runs take turns here, and each looks again at what
+            # is stored, so a day is never stored twice.
+            with self.engine.begin() as conn:
+                self._file_advisory_lock(conn, series_id)
+                stored = self._get_existing_dates(series_id, conn, window[0], window[-1])
+                for day in missing:
+                    if day in days and day not in stored:
+                        payload = {"retrieved_at": retrieved_at.isoformat(), "hourly": days[day]}
+                        inserted += self._insert(conn, series_id, day, math.fsum(days[day]), payload)
+        reasons = {day: unusable.get(day, "no funding settlements") for day in missing if day not in days}
         yesterday = window[-1]
-        if yesterday in missing and yesterday not in days:
-            return inserted, f"{yesterday} does not have 24 funding settlements"
-        return inserted, None
+        gaps.extend(f"{coin} {day}: {why}" for day, why in reasons.items() if day != yesterday)
+        return inserted, f"{yesterday}: {reasons[yesterday]}" if yesterday in reasons else None
 
-    def pull_all(self, days_back: int = 20) -> dict[str, Any]:
+    def pull_all(
+        self, days_back: int = 20, should_continue: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
         """Snapshot open interest and store completed funding days.
 
         Parameters:
@@ -213,40 +238,59 @@ class HyperliquidPuller(BasePuller):
                 in one request per coin. A longer history (for example 130, for
                 a one-year baseline's minimum) is paged slowly and takes about
                 six minutes: run it by hand, not from the scheduler.
+            should_continue: The scheduler's deadline check. When it turns
+                false the run stops before its next request and is PARTIAL;
+                the next run stores what is missing.
         """
         if days_back < 1:
             raise ValueError("days_back must be at least 1")
+        keep_going = should_continue or (lambda: True)
         contexts = self._fetch_contexts()
         retrieved_at = datetime.now(timezone.utc)
         inserted = 0
         errors: list[str] = []
+        gaps: list[str] = []
         not_listed = [c for c in HL_COINS if c not in contexts]
         if not_listed:
             log.warning("Hyperliquid: not listed any more: {c}", c=", ".join(not_listed))
             errors.extend(f"{c}: not listed" for c in not_listed if c in CORE_COINS)
+            if len(not_listed) > _MAX_NOT_LISTED:
+                errors.append(f"{len(not_listed)} of {len(HL_COINS)} tracked coins are not listed")
 
-        for coin in HL_COINS:
-            if coin in not_listed:
-                continue
-            for label, step in (
-                ("open interest", lambda c=coin: self._pull_open_interest(c, contexts[c], retrieved_at)),
-                ("funding", lambda c=coin: self._pull_funding(c, retrieved_at.date(), days_back)),
-            ):
-                try:
-                    rows, problem = step()
-                    inserted += rows
-                except (requests.RequestException, OSError, ValueError, KeyError, TypeError) as exc:
-                    problem = str(exc) or type(exc).__name__
-                if problem:
-                    log.warning("Hyperliquid {c} {l}: {e}", c=coin, l=label, e=problem)
-                    errors.append(f"{coin} {label}: {problem}")
-            time.sleep(_PAUSE_S)
+        listed = [c for c in HL_COINS if c not in not_listed]
+        try:
+            for coin in listed:
+                for label, step in (
+                    ("open interest", lambda c=coin: self._pull_open_interest(c, contexts[c], retrieved_at)),
+                    ("funding", lambda c=coin: self._pull_funding(
+                        c, retrieved_at.date(), days_back, gaps, keep_going)),
+                ):
+                    if not keep_going():
+                        raise PullStopped
+                    try:
+                        rows, problem = step()
+                        inserted += rows
+                    except (requests.RequestException, OSError, ValueError, KeyError, TypeError) as exc:
+                        problem = str(exc) or type(exc).__name__
+                    except (OperationalError, InterfaceError) as exc:
+                        # A dropped session costs this step, not the later coins.
+                        problem = f"database: {type(exc).__name__}"
+                    if problem:
+                        log.warning("Hyperliquid {c} {l}: {e}", c=coin, l=label, e=problem)
+                        errors.append(f"{coin} {label}: {problem}")
+                time.sleep(_PAUSE_S)
+        except PullStopped:
+            log.warning("Hyperliquid: out of time at {c}", c=coin)
+            errors.append(f"out of time at {coin}")
 
+        if gaps:
+            log.info("Hyperliquid: days without usable funding: {g}", g="; ".join(gaps))
         log.info("Hyperliquid: {n} rows, {e} errors", n=inserted, e=len(errors))
         result: dict[str, Any] = {
-            "status": "PARTIAL" if errors else "SUCCESS",
+            "status": ("PARTIAL" if inserted else "FAILED") if errors else "SUCCESS",
             "rows_inserted": inserted,
             "not_listed": not_listed,
+            "gaps": gaps,
         }
         if errors:
             result["errors"] = errors
