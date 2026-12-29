@@ -542,7 +542,7 @@ def test_defect3_bull_score_uses_abs_for_negative_z_bullish_signals(monkeypatch)
     monkeypatch.setitem(
         sys.modules,
         "intelligence.confidence_calibration",
-        SimpleNamespace(calibrate_confidence=lambda v, *a: v),
+        SimpleNamespace(publish_confidence=lambda v, *a: (v, {})),
     )
     monkeypatch.setenv("GRID_SIGNAL_OVERRIDES_ENABLED", "false")
     import intelligence.signal_weight_overrides as swo
@@ -570,7 +570,7 @@ def test_defect4_dead_credit_routing_removed(monkeypatch) -> None:
     monkeypatch.setitem(
         sys.modules,
         "intelligence.confidence_calibration",
-        SimpleNamespace(calibrate_confidence=lambda v, *a: v),
+        SimpleNamespace(publish_confidence=lambda v, *a: (v, {})),
     )
 
     messages: list[str] = []
@@ -608,7 +608,7 @@ def test_defect5_oracle_one_ticker_passes_ticker_to_find_anti_signals(monkeypatc
     monkeypatch.setitem(
         sys.modules,
         "intelligence.confidence_calibration",
-        SimpleNamespace(calibrate_confidence=lambda v, *a: v),
+        SimpleNamespace(publish_confidence=lambda v, *a: (v, {})),
     )
 
     preds = oracle._oracle_one_ticker(1, "XOM", 1, NOW, {}, horizon_days=1)
@@ -623,7 +623,7 @@ def test_followup1_external_anti_signals_cached_once_per_ticker_across_n_models(
     monkeypatch.setitem(
         sys.modules,
         "intelligence.confidence_calibration",
-        SimpleNamespace(calibrate_confidence=lambda v, *a: v),
+        SimpleNamespace(publish_confidence=lambda v, *a: (v, {})),
     )
 
     signals = [
@@ -687,7 +687,7 @@ def test_followup2_regulatory_anti_signals_apply_only_to_bullish_directions(monk
     monkeypatch.setitem(
         sys.modules,
         "intelligence.confidence_calibration",
-        SimpleNamespace(calibrate_confidence=lambda v, *a: v),
+        SimpleNamespace(publish_confidence=lambda v, *a: (v, {})),
     )
 
     reg_calls = 0
@@ -776,7 +776,7 @@ def test_defect6_proportional_veto_no_double_count_and_hard_vetoes(monkeypatch) 
     monkeypatch.setitem(
         sys.modules,
         "intelligence.confidence_calibration",
-        SimpleNamespace(calibrate_confidence=lambda v, *a: v),
+        SimpleNamespace(publish_confidence=lambda v, *a: (v, {})),
     )
     import intelligence.signal_weight_overrides as swo
     monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
@@ -839,7 +839,7 @@ def test_defect7_count_robust_confidence_does_not_saturate(monkeypatch) -> None:
         sys.modules,
         "intelligence.confidence_calibration",
         SimpleNamespace(
-            calibrate_confidence=lambda value, model_name, engine: (seen_raw.append(value) or value)
+            publish_confidence=lambda value, model_name, engine: (seen_raw.append(value) or value, {})
         ),
     )
 
@@ -865,6 +865,26 @@ def test_defect7_count_robust_confidence_does_not_saturate(monkeypatch) -> None:
     assert preds_low[0].confidence == pytest.approx(0.5, abs=1e-4)
 
 
+def test_an_unproven_confidence_is_stated_as_no_edge_and_its_raw_value_is_stored(monkeypatch) -> None:
+    """The real publisher, with a curve table that cannot be read."""
+    monkeypatch.setattr(oe, "_USE_SIGNAL_REGISTRY", False)
+    import intelligence.signal_weight_overrides as swo
+    from intelligence import confidence_calibration as cc
+    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
+    cc.invalidate_cache()
+    sigs = [oe.Signal(f"s{i}", "equity", 1.0, 1.0, "bullish", 1.0, 0) for i in range(6)]
+    oracle = _bare_oracle(signals=sigs, daily_vol=0.01)
+    oracle._find_anti_signals = lambda sigs, direction, ticker=None, **kw: []
+    try:
+        pred = oracle._oracle_one_ticker(1, "SPY", 1, NOW, {}, horizon_days=1)[0]
+    finally:
+        cc.invalidate_cache()
+    raw = 0.5 + 0.45 * math.tanh(6.0 / math.sqrt(6.0) / 3.0)
+    assert raw > 0.75 and pred.confidence == cc.UNPROVEN_CEILING
+    assert pred.flow_context["confidence_raw"] == pytest.approx(raw)
+    assert pred.flow_context["confidence_status"] == "unproven"
+
+
 # ── Defect 8: Volatility- and horizon-scaled expected move + no_vol reject ───
 
 
@@ -875,7 +895,7 @@ def test_defect8_expected_move_vol_and_horizon_scaled(monkeypatch) -> None:
     monkeypatch.setitem(
         sys.modules,
         "intelligence.confidence_calibration",
-        SimpleNamespace(calibrate_confidence=lambda v, *a: v),
+        SimpleNamespace(publish_confidence=lambda v, *a: (v, {})),
     )
 
     # 3 agreeing signals at z=1.5, w=1.0 -> strength = 4.5 / sqrt(3) = 2.5981 -> strength_norm = 0.8660
@@ -921,7 +941,7 @@ def test_defect8_rejects_with_no_vol_when_realized_vol_unavailable(monkeypatch) 
     monkeypatch.setitem(
         sys.modules,
         "intelligence.confidence_calibration",
-        SimpleNamespace(calibrate_confidence=lambda v, *a: v),
+        SimpleNamespace(publish_confidence=lambda v, *a: (v, {})),
     )
 
     sigs = [oe.Signal(f"s{i}", "equity", 1.0, 1.5, "bullish", 1.0, 0) for i in range(3)]

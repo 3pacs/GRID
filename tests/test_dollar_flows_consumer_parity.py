@@ -135,8 +135,8 @@ def readers(pg_engine, monkeypatch):
             {"n": MODEL, "src": json.dumps(["dollar_flows"])})
 
     monkeypatch.setattr(oracle_engine, "datetime", _PinnedClock)
-    monkeypatch.setattr(confidence_calibration, "calibrate_confidence",
-                        lambda raw, _model, _engine: float(raw))
+    monkeypatch.setattr(confidence_calibration, "publish_confidence",
+                        lambda raw, _model, _engine: (float(raw), {}))
 
     def _registry(ticker: str) -> dict:
         with pg_engine.connect() as conn:

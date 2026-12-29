@@ -1,0 +1,5 @@
+- 2026-12-29 claude, branch `claude/confidence-raw-source-20261229`, base origin/main 8fa946f4. Source and tests; nothing live changes until it is merged and deployed.
+  - Why: the nightly `confidence_reliability_curves` rebuild grouped forecasts by the stored confidence, which the table had already adjusted, while the engine looks a cell up by the raw value. The raw value was stored nowhere. PR 1937 found no direction skill in the stated confidence.
+  - Change: each forecast stores `confidence_raw` and `confidence_status` in `flow_context`. The table is built from raw values of fairly graded public forecasts only, and keeps a cell only when it beats the other calls of the same side, day and expiry. An unproven confidence is stated at no more than 0.5.
+  - Verified: unit tests, and the rebuild on a local PostgreSQL 16.
+  - Left: Codex's accept, the coordinator's ACK and Anik's yes. The change reaches the Oracle when its process restarts on the new release.

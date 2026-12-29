@@ -384,7 +384,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 
 #### `intelligence/confidence_calibration.py` — 392 LOC
 **Docstring:** Per-model confidence reliability curves.
-**Functions:** `ensure_tables`, `CalibrationCurve`, `invalidate_cache`, `calibrate_confidence`, `calibrate_confidence_default`, `build_reliability_curves`, `main`
+**Functions:** `ensure_tables`, `CalibrationCurve`, `invalidate_cache`, `measured_confidence`, `publish_confidence`, `calibrate_confidence`, `calibrate_confidence_default`, `GradedCall`, `proven_cells`, `build_reliability_curves`, `main`
 **Reads:** `__future__`, `argparse`, `dataclasses`, `db`, `loguru`, `sqlalchemy`, `sys`, `typing`
 **Imported by:** `intelligence/news_impact.py`, `oracle/contrast_distillation.py`, `oracle/engine.py`, `oracle/forecaster_adapter.py`, `oracle/psi_model.py`
 

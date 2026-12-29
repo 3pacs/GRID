@@ -283,7 +283,7 @@ def _ticker_oracle(read: oe.OptionsSignalRead, reference: dict[str, Any], seen: 
 def _quiet_model_extras(monkeypatch) -> None:
     monkeypatch.setattr(oe, "_USE_SIGNAL_REGISTRY", False)
     monkeypatch.setitem(sys.modules, "intelligence.confidence_calibration",
-                        SimpleNamespace(calibrate_confidence=lambda v, *a: v))
+                        SimpleNamespace(publish_confidence=lambda v, *a: (v, {})))
     monkeypatch.setenv("GRID_SIGNAL_OVERRIDES_ENABLED", "false")
     import intelligence.signal_weight_overrides as swo
 

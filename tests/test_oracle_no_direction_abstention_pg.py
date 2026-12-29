@@ -88,7 +88,7 @@ def pg(pg_engine: Engine):
 def _isolate(monkeypatch):
     monkeypatch.setattr(oe, "_USE_SIGNAL_REGISTRY", False)
     monkeypatch.setitem(sys.modules, "intelligence.confidence_calibration",
-                        SimpleNamespace(calibrate_confidence=lambda v, *a: v,
+                        SimpleNamespace(publish_confidence=lambda v, *a: (v, {}),
                                         calibrate_confidence_default=lambda v, m: v))
     monkeypatch.setattr(confidence_calibration, "calibrate_confidence_default", lambda v, m: v)
     import intelligence.signal_weight_overrides as swo
