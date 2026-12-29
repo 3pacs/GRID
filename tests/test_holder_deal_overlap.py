@@ -16,6 +16,7 @@ cleanup fixture wipes every row the test wrote when it exits.
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -30,8 +31,11 @@ from intelligence.holder_deal_overlap import (
     SIGNAL_MAX_DEAL_AGE_DAYS,
     OverlapRow,
     detect_overlap_for_deal,
+    apply_removal,
     fetch_overlaps_for_actor,
     find_deals,
+    plan_removal,
+    restore_removed,
     run,
     store_deal,
 )
@@ -453,48 +457,121 @@ def _today() -> date:
     return datetime.now(timezone.utc).date()
 
 
-def test_a_row_whose_holding_is_gone_is_removed(live_engine: Engine, ticker_prefix: str, signals) -> None:
+def _deal(engine: Engine, prefix: str, ann: date) -> None:
+    _insert_deal_announcement(engine, acquirer=f"{prefix}A", target=f"{prefix}T", announcement_date=ann)
+
+
+def _mine(entries: list[dict], prefix: str) -> list[tuple[str, str]]:
+    return [(e["row"]["filer_name"].removeprefix(prefix + "_"), e["reason"]) for e in entries
+            if e["row"]["acquirer_ticker"].startswith(prefix)]
+
+
+FORGET = "DELETE FROM institutional_holdings WHERE holder_name = :h"
+
+
+@pytest.mark.parametrize("missing", ["leg", "deal"])
+def test_a_partial_load_removes_and_signals_nothing(live_engine: Engine, ticker_prefix: str, signals, missing) -> None:
+    """Other deals and holdings are there; this deal's own data is not."""
+    ann = _today() - timedelta(days=60)
+    _deal(live_engine, ticker_prefix, ann)
+    _hold(live_engine, ticker_prefix, "FUND", ann - timedelta(days=20))
+    _insert_deal_announcement(live_engine, acquirer=f"{ticker_prefix}X", target=f"{ticker_prefix}Y", announcement_date=ann)
+    run(live_engine)
+    before = _stored(live_engine, ticker_prefix)
+    signals.clear()
+    if missing == "leg":
+        _change(live_engine, "DELETE FROM institutional_holdings WHERE ticker = :t", t=f"{ticker_prefix}T")
+    else:
+        _change(live_engine, "DELETE FROM capital_flows WHERE actor_id = :a", a=f"{ticker_prefix}A")
+    assert run(live_engine)["rows_not_found"] >= 1
+    assert _stored(live_engine, ticker_prefix) == before != []
+    plan = plan_removal(live_engine)
+    assert _mine(plan["remove"], ticker_prefix) == []
+    ((_, reason),) = _mine(plan["keep"], ticker_prefix)
+    assert ("no filer has" if missing == "leg" else "not stored now") in reason
+    assert signals == []
+
+
+def test_removal_needs_evidence_and_can_be_undone(live_engine: Engine, ticker_prefix: str, signals) -> None:
     ann = _today() - timedelta(days=400)
-    _insert_deal_announcement(live_engine, acquirer=f"{ticker_prefix}A", target=f"{ticker_prefix}T", announcement_date=ann)
+    _deal(live_engine, ticker_prefix, ann)
+    for n, filer in enumerate(("KEEP", "NONE", "LESS", "OLDNAME")):
+        _hold(live_engine, ticker_prefix, filer, ann - timedelta(days=20), value=9e6 + n)
+    run(live_engine)
+    before = _stored(live_engine, ticker_prefix)
+    _change(live_engine, FORGET, h=f"{ticker_prefix}_NONE")
+    _change(live_engine, FORGET + " AND ticker = :t", h=f"{ticker_prefix}_LESS", t=f"{ticker_prefix}T")
+    _change(live_engine, "UPDATE institutional_holdings SET holder_name = :n WHERE holder_name = :h",
+            n=f"{ticker_prefix}_NEWNAME", h=f"{ticker_prefix}_OLDNAME")
+    run(live_engine)
+    assert set(before) < set(_stored(live_engine, ticker_prefix))       # a run removes nothing
+    before = _stored(live_engine, ticker_prefix)
+
+    plan = json.loads(json.dumps(plan_removal(live_engine)))
+    ((kept, why),) = _mine(plan["keep"], ticker_prefix)                 # gone altogether: perhaps never loaded
+    assert kept == "NONE" and "no holdings are stored under this name" in why
+    plan["remove"] = [e for e in plan["remove"] if e["row"]["acquirer_ticker"].startswith(ticker_prefix)]
+    reasons = dict(_mine(plan["remove"], ticker_prefix))
+    assert reasons.keys() == {"LESS", "OLDNAME"}
+    assert "do not include both legs" in reasons["LESS"] and f"{ticker_prefix}_NEWNAME" in reasons["OLDNAME"]
+    assert apply_removal(live_engine, plan) == 2
+    assert [r[0] for r in _stored(live_engine, ticker_prefix)] == [f"{ticker_prefix}_{f}" for f in ("KEEP", "NEWNAME", "NONE")]
+    with pytest.raises(ValueError):
+        apply_removal(live_engine, plan)
+    assert restore_removed(live_engine, plan) == 2
+    assert restore_removed(live_engine, plan) == 0
+    assert _stored(live_engine, ticker_prefix) == before
+    assert _mine(plan_removal(live_engine)["remove"], ticker_prefix) == _mine(plan["remove"], ticker_prefix)
+
+
+@pytest.mark.parametrize("change", ["holding came back", "row was refreshed"])
+def test_a_plan_that_no_longer_holds_removes_nothing(live_engine: Engine, ticker_prefix: str, signals, change) -> None:
+    ann = _today() - timedelta(days=400)
+    _deal(live_engine, ticker_prefix, ann)
+    for filer in ("KEEP", "ONE", "TWO"):
+        _hold(live_engine, ticker_prefix, filer, ann - timedelta(days=20))
+    run(live_engine)
+    for filer in ("ONE", "TWO"):
+        _change(live_engine, FORGET + " AND ticker = :t", h=f"{ticker_prefix}_{filer}", t=f"{ticker_prefix}T")
+    plan = plan_removal(live_engine)
+    plan["remove"] = [e for e in plan["remove"] if e["row"]["acquirer_ticker"].startswith(ticker_prefix)]
+    assert len(plan["remove"]) == 2
+    if change == "holding came back":
+        _hold(live_engine, ticker_prefix, "ONE", ann - timedelta(days=20))
+    else:
+        _change(live_engine, "UPDATE holder_deal_overlap SET as_of = NOW() WHERE filer_name = :f", f=f"{ticker_prefix}_ONE")
+    with pytest.raises(ValueError, match="nothing removed"):
+        apply_removal(live_engine, plan)
+    assert len(_stored(live_engine, ticker_prefix)) == 3
+
+
+def test_a_deal_with_a_corrected_date(live_engine: Engine, ticker_prefix: str, signals) -> None:
+    ann = _today() - timedelta(days=400)
+    _deal(live_engine, ticker_prefix, ann)
+    _hold(live_engine, ticker_prefix, "FUND", ann - timedelta(days=20))
+    run(live_engine)
+    corrected = ann - timedelta(days=3)
+    _change(live_engine, "UPDATE capital_flows SET fiscal_period = :d WHERE actor_id = :a", d=corrected, a=f"{ticker_prefix}A")
+    run(live_engine)
+    plan = plan_removal(live_engine)
+    assert _mine(plan["remove"], ticker_prefix) == [("FUND", f"the deal is dated {corrected} now")]
+    plan["remove"] = [e for e in plan["remove"] if e["row"]["acquirer_ticker"].startswith(ticker_prefix)]
+    assert apply_removal(live_engine, plan) == 1
+    assert _stored(live_engine, ticker_prefix) == [(f"{ticker_prefix}_FUND", corrected, True)]
+
+
+def test_the_drawer_says_when_a_row_was_not_found_again(live_engine: Engine, ticker_prefix: str, signals) -> None:
+    ann = _today() - timedelta(days=400)
+    _deal(live_engine, ticker_prefix, ann)
     for filer in ("KEEP", "GONE"):
         _hold(live_engine, ticker_prefix, filer, ann - timedelta(days=20))
     run(live_engine)
-    assert [r[0] for r in _stored(live_engine, ticker_prefix)] == [f"{ticker_prefix}_GONE", f"{ticker_prefix}_KEEP"]
-
-    gone = "DELETE FROM institutional_holdings WHERE holder_name = :h"
-    _change(live_engine, gone, h=f"{ticker_prefix}_GONE")
-    assert run(live_engine)["rows_removed"] == 1
-    assert [r[0] for r in _stored(live_engine, ticker_prefix)] == [f"{ticker_prefix}_KEEP"]
-    _change(live_engine, gone, h=f"{ticker_prefix}_KEEP")               # the last one: the deal has no overlap left
-    _insert_holding(live_engine, ticker=f"{ticker_prefix}Z", holder=f"{ticker_prefix}_ELSE", report_date=ann, value_usd=1.0)
+    _change(live_engine, FORGET, h=f"{ticker_prefix}_GONE")
+    _change(live_engine, "UPDATE holder_deal_overlap SET as_of = as_of - INTERVAL '3 days' WHERE acquirer_ticker = :a",
+            a=f"{ticker_prefix}A")
     run(live_engine)
-    assert _stored(live_engine, ticker_prefix) == []
-
-
-def test_a_deal_with_a_corrected_date_leaves_no_second_row(live_engine: Engine, ticker_prefix: str, signals) -> None:
-    ann = _today() - timedelta(days=400)
-    _insert_deal_announcement(live_engine, acquirer=f"{ticker_prefix}A", target=f"{ticker_prefix}T", announcement_date=ann)
-    _hold(live_engine, ticker_prefix, "FUND", ann - timedelta(days=20))
-    run(live_engine)
-    _change(live_engine, "UPDATE capital_flows SET fiscal_period = :d WHERE actor_id = :a",
-            d=ann - timedelta(days=3), a=f"{ticker_prefix}A")
-    run(live_engine)
-    assert _stored(live_engine, ticker_prefix) == [(f"{ticker_prefix}_FUND", ann - timedelta(days=3), True)]
-
-
-@pytest.mark.parametrize("missing", ["deals", "holdings"])
-def test_a_missing_source_removes_nothing(live_engine: Engine, ticker_prefix: str, signals, monkeypatch, missing) -> None:
-    ann = _today() - timedelta(days=400)
-    _insert_deal_announcement(live_engine, acquirer=f"{ticker_prefix}A", target=f"{ticker_prefix}T", announcement_date=ann)
-    _hold(live_engine, ticker_prefix, "FUND", ann - timedelta(days=20))
-    run(live_engine)
-    before = _stored(live_engine, ticker_prefix)
-    if missing == "deals":
-        monkeypatch.setattr("intelligence.holder_deal_overlap.find_deals", lambda _engine: [])
-    else:
-        monkeypatch.setattr("intelligence.holder_deal_overlap._HAS_HOLDINGS_SQL", text("SELECT false"))
-    assert run(live_engine)["rows_removed"] == 0
-    assert _stored(live_engine, ticker_prefix) == before != []
+    found = {r["filer_name"]: r["stale"] for r in fetch_overlaps_for_actor(live_engine, f"{ticker_prefix}A")}
+    assert found == {f"{ticker_prefix}_KEEP": False, f"{ticker_prefix}_GONE": True}
 
 
 def test_an_overlap_is_signalled_once_and_again_on_a_quick_exit(live_engine: Engine, ticker_prefix: str, signals) -> None:
@@ -514,16 +591,15 @@ def test_an_overlap_is_signalled_once_and_again_on_a_quick_exit(live_engine: Eng
     assert signals == [(fund, 0.5), (fund, 1.0)]
 
 
-def test_an_old_deal_is_stored_but_not_signalled(live_engine: Engine, ticker_prefix: str, signals) -> None:
-    """A corrected 13F can add an overlap to a deal of years ago: no news today."""
-    ann, deal = date(2024, 6, 3), dict(acquirer_ticker=f"{ticker_prefix}A", target_ticker=f"{ticker_prefix}T")
+@pytest.mark.parametrize("age,fires", [(-1, 0), (0, 1), (SIGNAL_MAX_DEAL_AGE_DAYS, 1), (SIGNAL_MAX_DEAL_AGE_DAYS + 1, 0)])
+def test_only_a_recent_deal_is_signalled(live_engine: Engine, ticker_prefix: str, signals, age, fires) -> None:
+    """A corrected 13F can add an overlap to a deal of years ago: stored, but no news today."""
+    ann = date(2024, 6, 3)
     _hold(live_engine, ticker_prefix, "FUND", ann - timedelta(days=20))
-    rows = detect_overlap_for_deal(live_engine, announcement_date=ann, **deal)
-    last = ann + timedelta(days=SIGNAL_MAX_DEAL_AGE_DAYS)
-    assert store_deal(live_engine, rows, announcement_date=ann, today=last + timedelta(days=1), **deal) == (0, 0)
-    assert signals == [] and len(_stored(live_engine, ticker_prefix)) == 1
-    assert store_deal(live_engine, [], announcement_date=ann, today=last, **deal) == (1, 0)
-    assert store_deal(live_engine, rows, announcement_date=ann, today=last, **deal) == (0, 1)
+    rows = detect_overlap_for_deal(
+        live_engine, announcement_date=ann, acquirer_ticker=f"{ticker_prefix}A", target_ticker=f"{ticker_prefix}T")
+    assert store_deal(live_engine, rows, today=ann + timedelta(days=age)) == fires == len(signals)
+    assert len(_stored(live_engine, ticker_prefix)) == 1
 
 
 def test_overlap_row_dataclass_defaults() -> None:

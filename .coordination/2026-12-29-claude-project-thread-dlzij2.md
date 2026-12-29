@@ -1,7 +1,9 @@
 - 2026-12-29, Claude (GRID project session), branch `claude/project-thread-dlzij2`, base 8d253f3a0
-  - `intelligence/holder_deal_overlap.py`: each run stores exactly what it finds. A row whose holding is gone, or whose deal is gone or has another date, is removed; with no deals or no holdings at all nothing is removed.
-  - An overlap is signalled once, when first stored as pre-positioned (again on a new quick exit), and only for a deal of the last 140 days. Before: all 23 pre-positioned overlaps, two signals each, every night, for deals of 2024-04-24 and 2025-12-05.
-  - Measured in griddb (read only, 2026-12-29): 42 stored rows, 17 of them not found again since 2026-09-28; 3,906 `SignalFired` audit rows since 2026-09-28, none in `signal_sources` or `decision_journal`. The next run after the release should remove the 17 and signal nothing.
-  - Checked: PostgreSQL 15 with every migration, 238 related tests; three of the new tests fail on the old code.
-  - Found, not changed: `contracts/handlers/oracle_signals.py` inserts into `signal_sources.metadata`, a column griddb does not have, so any signal it receives is lost with a warning.
-  - Left: Codex's review, the owner's word to merge. The 13F replacement (GRID#1918) should run only after this is live.
+  - `intelligence/holder_deal_overlap.py`: an overlap is signalled once, when first stored as pre-positioned (again on a new quick exit), and only for a deal announced 0 to 140 days ago. Before: every pre-positioned overlap, two signals each, every night, for deals of 2024-04-24 and 2025-12-05.
+  - A run never deletes. It counts the stored rows it did not find (`rows_not_found`), and the drawer payload marks a row `stale` when no run has found it for two days.
+  - Removal is an operator's step in `scripts/run_holder_deal_overlap.py`: `--plan-removal FILE` (reads only), `--remove FILE --yes` (all or none, every row and reason checked again under a table lock), `--restore FILE --yes`. A row is removed only when the stored data says why: the same positions under another name, a filer whose stored holdings lack a leg, or a deal with another date. Otherwise it is kept, with the reason.
+  - After Codex's CHANGE at fab13f21: that head deleted whatever a run did not find, which a partial load could have caused.
+  - Measured in griddb (read only, 2026-12-29): 42 stored rows. The 17 not found since 2026-09-28 are copies of 17 current rows under the filer's older name; the plan lists exactly those and keeps none. 3,906 `SignalFired` audit rows since 2026-09-28, none in `signal_sources` or `decision_journal`.
+  - Checked: PostgreSQL 15 with every migration, 244 related tests.
+  - Found, not changed: `contracts/handlers/oracle_signals.py` inserts into `signal_sources.metadata`, a column griddb does not have, so any signal it receives should be lost with a warning.
+  - Left: Codex's review, the owner's word to merge, and separately the owner's word to remove the 17 rows, from a fresh plan. The 13F replacement (GRID#1918) should run only after this is live.

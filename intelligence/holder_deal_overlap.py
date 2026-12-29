@@ -24,10 +24,11 @@ Signal logic (see ``migrations/0034_holder_deal_overlap.sql``):
        A missing report or a missing target row is unknown, not an exit,
        and stays unflagged.
 
-The table is what the latest run found, one row per
-    (deal_announcement_date, acquirer_ticker, target_ticker, filer_name):
-a row whose holding or deal is gone or corrected is removed. An overlap is
-signalled once, when it is first stored as pre-positioned (again if a quick
+Idempotent: upserts on
+    (deal_announcement_date, acquirer_ticker, target_ticker, filer_name)
+so the daily Hermes job can refresh in place without dup rows. A stored row
+the run does not find stays, with its old ``as_of``; ``plan_removal`` and
+``apply_removal`` are for an operator. An overlap is signalled once, when it is first stored as pre-positioned (again if a quick
 exit follows), and only for a deal of the last ``SIGNAL_MAX_DEAL_AGE_DAYS``.
 
 All SQL uses SQLAlchemy ``text()`` + ``.bindparams()`` — no string
@@ -36,8 +37,9 @@ formatting.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from loguru import logger as log
@@ -68,6 +70,9 @@ MIN_POSITION_USD: float = 500_000.0
 # filing that says anything about a deal is the one for the next quarter end: up
 # to 92 days after the announcement, plus 45 days to file and a few to load it.
 SIGNAL_MAX_DEAL_AGE_DAYS: int = 140
+
+# The job runs daily; one missed run is not enough to call a stored row stale.
+STALE_AFTER: timedelta = timedelta(days=2)
 
 
 # ── Data class ───────────────────────────────────────────────────────
@@ -233,16 +238,24 @@ _UPSERT_SQL = text(
 
 _STORED_SQL = text(
     """
-    SELECT id, filer_name, pre_position_flag, quick_exit_flag
+    SELECT filer_name, pre_position_flag, quick_exit_flag
     FROM holder_deal_overlap
     WHERE deal_announcement_date = :d AND acquirer_ticker = :a AND target_ticker = :t
     """
 )
-_STORED_DEALS_SQL = text(
-    "SELECT id, deal_announcement_date, acquirer_ticker, target_ticker FROM holder_deal_overlap"
+_ALL_STORED_SQL = text("SELECT to_jsonb(o) FROM holder_deal_overlap o ORDER BY o.id")
+_LAST_REPORT_SQL = text(
+    "SELECT MAX(report_date) FROM " + REPORTED_HOLDINGS + " "
+    "WHERE ticker = :ticker AND report_date < :announcement_date AND report_date >= :min_date"
 )
-_DELETE_SQL = text("DELETE FROM holder_deal_overlap WHERE id = ANY(:ids)")
-_HAS_HOLDINGS_SQL = text("SELECT EXISTS (SELECT 1 FROM " + REPORTED_HOLDINGS + ")")
+_FILER_ROWS_SQL = text(
+    "SELECT COUNT(*) FROM " + REPORTED_HOLDINGS + " WHERE holder_name = :filer AND report_date = :d"
+)
+_RESTORE_SQL = text(
+    "INSERT INTO holder_deal_overlap "
+    "SELECT * FROM jsonb_populate_record(NULL::holder_deal_overlap, CAST(:row AS jsonb)) "
+    "ON CONFLICT DO NOTHING"
+)
 
 
 # ── Public API ───────────────────────────────────────────────────────
@@ -423,28 +436,27 @@ def _build_narrative(
     )
 
 
-def store_deal(
-    engine: Engine,
-    rows: list[OverlapRow],
-    *,
-    announcement_date: date,
-    acquirer_ticker: str,
-    target_ticker: str,
-    today: date | None = None,
-) -> tuple[int, int]:
-    """Make the stored rows of one deal exactly ``rows``. Returns (removed, signalled).
+def store_deal(engine: Engine, rows: list[OverlapRow], *, today: date | None = None) -> int:
+    """Upsert the overlaps found for one deal. Returns the number of signals fired.
+
+    Nothing is removed here: a run that finds less may have read a partial
+    load (see ``plan_removal``).
 
     SYNTH-24: an overlap that is new as pre-positioned, or whose quick exit is
     new, fires a ``SignalFired`` contract when the deal is recent. It fires
     after the rows are committed, and a failure to emit never undoes them.
     """
-    key = {
-        "d": announcement_date,
-        "a": _normalize_ticker(acquirer_ticker),
-        "t": _normalize_ticker(target_ticker),
-    }
+    if not rows:
+        return 0
+    deal = rows[0]
     with engine.begin() as conn:
-        stored = {r.filer_name: r for r in conn.execute(_STORED_SQL, key)}
+        stored = {
+            r.filer_name: r
+            for r in conn.execute(
+                _STORED_SQL,
+                {"d": deal.deal_announcement_date, "a": deal.acquirer_ticker, "t": deal.target_ticker},
+            )
+        }
         for r in rows:
             conn.execute(
                 _UPSERT_SQL,
@@ -462,13 +474,10 @@ def store_deal(
                     "narrative": r.narrative,
                 },
             )
-        gone = [stored[f].id for f in stored.keys() - {r.filer_name for r in rows}]
-        if gone:
-            conn.execute(_DELETE_SQL, {"ids": gone})
 
     today = today or datetime.now(timezone.utc).date()
-    if (today - announcement_date).days > SIGNAL_MAX_DEAL_AGE_DAYS:
-        return len(gone), 0
+    if not 0 <= (today - deal.deal_announcement_date).days <= SIGNAL_MAX_DEAL_AGE_DAYS:
+        return 0
 
     # Raw scans without a material position are too noisy to feed oracle directly.
     signalled = 0
@@ -485,20 +494,107 @@ def store_deal(
                 "holder_deal_overlap emit skipped for {a}/{t}: {e}",
                 a=r.acquirer_ticker, t=r.target_ticker, e=str(exc),
             )
-    return len(gone), signalled
+    return signalled
 
 
-def remove_other_deals(engine: Engine, deals: list[dict[str, Any]]) -> int:
-    """Remove rows of a deal that is no longer announced, or now has another date."""
-    current = {
-        (d["announcement_date"], _normalize_ticker(d["acquirer_ticker"]), _normalize_ticker(d["target_ticker"]))
-        for d in deals
-    }
+# ── Removing rows that are not found any more ────────────────────────
+#
+# Not finding a row proves nothing by itself: a load can be partial for one deal
+# while every other one is complete. So the scheduled run never deletes. An
+# operator saves a plan, reads it, and applies it; each row in it has a reason
+# that the stored data states, and all of them are checked again under a lock.
+
+
+def plan_removal(engine: Engine) -> dict[str, list[dict[str, Any]]]:
+    """Stored rows a run would not find now. Reads only.
+
+    ``remove``: the stored data says why the row is wrong. ``keep``: it only
+    fails to say that the row is right. Each entry has the whole row, so the
+    saved plan is also the copy that ``restore_removed`` puts back.
+    """
+    dates: dict[tuple[str, str], set[date]] = {}
+    for d in find_deals(engine):
+        pair = _normalize_ticker(d["acquirer_ticker"]), _normalize_ticker(d["target_ticker"])
+        dates.setdefault(pair, set()).add(d["announcement_date"])
+    with engine.connect() as conn:
+        stored = [r[0] for r in conn.execute(_ALL_STORED_SQL)]
+
+    found: dict[tuple[str, str, date], list[OverlapRow]] = {}
+    plan: dict[str, list[dict[str, Any]]] = {"remove": [], "keep": []}
+    for row in stored:
+        pair = row["acquirer_ticker"], row["target_ticker"]
+        announced = date.fromisoformat(row["deal_announcement_date"])
+        if announced not in dates.get(pair, set()):
+            now = ", ".join(str(d) for d in sorted(dates.get(pair, set())))
+            verdict = ("remove", f"the deal is dated {now} now") if now else ("keep", "the deal is not stored now")
+        else:
+            key = (*pair, announced)
+            if key not in found:
+                found[key] = detect_overlap_for_deal(
+                    engine, announcement_date=announced, acquirer_ticker=pair[0], target_ticker=pair[1]
+                )
+            if row["filer_name"] in {r.filer_name for r in found[key]}:
+                continue
+            twins = [r.filer_name for r in found[key] if _positions(r) == _positions(OverlapRow(**{
+                f: row[f] for f in OverlapRow.__dataclass_fields__}))]
+            if len(twins) == 1:
+                verdict = "remove", f"the same positions are found under the name {twins[0]} now"
+            else:
+                verdict = _why_not_found(engine, row["filer_name"], pair, announced)
+        plan[verdict[0]].append({"id": row["id"], "reason": verdict[1], "row": row})
+    return plan
+
+
+def _positions(r: OverlapRow) -> tuple[str, float, float]:
+    """What two rows of one deal share when they are one filer under two names."""
+    return str(r.holding_report_date), float(r.acquirer_position_value_usd or 0), float(r.target_position_value_usd or 0)
+
+
+def _why_not_found(engine: Engine, filer: str, pair: tuple[str, str], announced: date) -> tuple[str, str]:
+    """``("remove" | "keep", reason)`` for a filer that is not among a stored deal's overlaps."""
+    min_date = date.fromordinal(max(1, announced.toordinal() - LOOKBACK_DAYS))
+    with engine.connect() as conn:
+        reports = {
+            t: conn.execute(
+                _LAST_REPORT_SQL, {"ticker": t, "announcement_date": announced, "min_date": min_date}
+            ).scalar()
+            for t in pair
+        }
+        missing = [t for t, d in reports.items() if d is None]
+        if missing:
+            return "keep", f"no filer has a stored holding of {' or '.join(missing)} before the deal"
+        quarters = sorted(set(reports.values()))
+        counts = [conn.execute(_FILER_ROWS_SQL, {"filer": filer, "d": d}).scalar() for d in quarters]
+    unread = [str(d) for n, d in zip(counts, quarters) if not n]
+    if unread:                                                  # never loaded, or stored under another name
+        return "keep", f"no holdings are stored under this name for {', '.join(unread)}"
+    said = ", ".join(f"{n} for {d}" for n, d in zip(counts, quarters))
+    return "remove", f"this filer's stored holdings ({said}) do not include both legs"
+
+
+def apply_removal(engine: Engine, plan: dict[str, list[dict[str, Any]]]) -> int:
+    """Delete the plan's ``remove`` rows, all or none. Returns the number deleted.
+
+    Raises ValueError and deletes nothing when a row, or the reason to remove
+    it, is not what the plan says any more.
+    """
     with engine.begin() as conn:
-        gone = [r[0] for r in conn.execute(_STORED_DEALS_SQL) if tuple(r[1:]) not in current]
-        if gone:
-            conn.execute(_DELETE_SQL, {"ids": gone})
-    return len(gone)
+        conn.execute(text("LOCK TABLE holder_deal_overlap IN SHARE ROW EXCLUSIVE MODE"))
+        now = {e["id"]: e for e in plan_removal(engine)["remove"]}
+        changed = [e["id"] for e in plan["remove"] if now.get(e["id"]) != e]
+        if changed:
+            raise ValueError(f"changed since the plan was saved, nothing removed: ids {changed}")
+        ids = [e["id"] for e in plan["remove"]]
+        deleted = conn.execute(text("DELETE FROM holder_deal_overlap WHERE id = ANY(:ids)"), {"ids": ids}).rowcount
+        if deleted != len(ids):
+            raise ValueError(f"{deleted} rows deleted for {len(ids)} planned, nothing removed")
+    return deleted
+
+
+def restore_removed(engine: Engine, plan: dict[str, list[dict[str, Any]]]) -> int:
+    """Put a plan's removed rows back as they were; one that a run stored again stays. Returns the count."""
+    with engine.begin() as conn:
+        return sum(conn.execute(_RESTORE_SQL, {"row": json.dumps(e["row"])}).rowcount for e in plan["remove"])
 
 
 def _emit_holder_overlap_signal(r: OverlapRow) -> None:
@@ -549,7 +645,7 @@ class RunStats:
     overlaps_written: int = 0
     pre_positioned: int = 0
     quick_exits: int = 0
-    rows_removed: int = 0
+    rows_not_found: int = 0
     signals_fired: int = 0
     errors: list[str] = field(default_factory=list)
 
@@ -559,7 +655,7 @@ class RunStats:
             "overlaps_written": self.overlaps_written,
             "pre_positioned": self.pre_positioned,
             "quick_exits": self.quick_exits,
-            "rows_removed": self.rows_removed,
+            "rows_not_found": self.rows_not_found,
             "signals_fired": self.signals_fired,
             "errors": list(self.errors),
         }
@@ -570,23 +666,11 @@ def run(
     *,
     min_position_usd: float = MIN_POSITION_USD,
 ) -> dict[str, Any]:
-    """Full detection pass: scan deals, detect overlaps, store what was found.
-
-    With no deals or no holdings at all the source is missing, which says
-    nothing about the stored rows: they stay.
-    """
+    """Full detection pass: scan deals, detect overlaps, upsert rows."""
     stats = RunStats()
     deals = find_deals(engine)
     stats.deals_scanned = len(deals)
-    with engine.connect() as conn:
-        has_holdings = bool(conn.execute(_HAS_HOLDINGS_SQL).scalar())
-    if not deals or not has_holdings:
-        log.warning(
-            "holder_deal_overlap: nothing to compare (deals={d}, holdings={h}); stored rows kept",
-            d=len(deals), h=has_holdings,
-        )
-        return stats.to_dict()
-    stats.rows_removed = remove_other_deals(engine, deals)
+    found: set[tuple[str, str, str, str]] = set()
 
     for deal in deals:
         try:
@@ -597,16 +681,11 @@ def run(
                 target_ticker=deal["target_ticker"],
                 min_position_usd=min_position_usd,
             )
-            removed, signalled = store_deal(
-                engine,
-                rows,
-                announcement_date=deal["announcement_date"],
-                acquirer_ticker=deal["acquirer_ticker"],
-                target_ticker=deal["target_ticker"],
-            )
+            stats.signals_fired += store_deal(engine, rows)
             stats.overlaps_written += len(rows)
-            stats.rows_removed += removed
-            stats.signals_fired += signalled
+            found |= {
+                (str(r.deal_announcement_date), r.acquirer_ticker, r.target_ticker, r.filer_name) for r in rows
+            }
             stats.pre_positioned += sum(1 for r in rows if r.pre_position_flag)
             stats.quick_exits += sum(1 for r in rows if r.quick_exit_flag)
         except Exception as exc:
@@ -617,13 +696,19 @@ def run(
             log.warning(msg)
             stats.errors.append(msg)
 
+    with engine.connect() as conn:
+        stats.rows_not_found = sum(
+            (r["deal_announcement_date"], r["acquirer_ticker"], r["target_ticker"], r["filer_name"]) not in found
+            for r in conn.execute(_ALL_STORED_SQL).scalars()
+        )
+
     log.info(
-        "holder_deal_overlap: deals={d} overlaps={o} pre={p} exits={q} removed={r} signals={s}",
+        "holder_deal_overlap: deals={d} overlaps={o} pre={p} exits={q} not_found={r} signals={s}",
         d=stats.deals_scanned,
         o=stats.overlaps_written,
         p=stats.pre_positioned,
         q=stats.quick_exits,
-        r=stats.rows_removed,
+        r=stats.rows_not_found,
         s=stats.signals_fired,
     )
     return stats.to_dict()
@@ -643,7 +728,8 @@ def fetch_overlaps_for_actor(
     Used by ``api/routers/actor_detail.py`` to expose the
     ``pre_positioned_by_filers`` payload on the drawer. A row built from
     placeholder holdings is left out: the detector writes none any more,
-    but the ones it wrote before are still stored.
+    but the ones it wrote before are still stored. A row no run has found
+    for ``STALE_AFTER`` (or of unknown age) comes with ``stale`` true.
     """
     sql = text(
         """
@@ -651,7 +737,7 @@ def fetch_overlaps_for_actor(
                filer_name, acquirer_position_value_usd,
                target_position_value_usd, holding_report_date,
                days_before_announcement, pre_position_flag,
-               quick_exit_flag, narrative
+               quick_exit_flag, narrative, as_of
         FROM holder_deal_overlap o
         WHERE pre_position_flag = true
           AND (acquirer_ticker = :a OR target_ticker = :a)
@@ -693,6 +779,8 @@ def fetch_overlaps_for_actor(
                         "pre_position_flag": bool(r[8]),
                         "quick_exit_flag": bool(r[9]),
                         "narrative": r[10],
+                        "last_found_at": r[11].isoformat() if r[11] else None,
+                        "stale": r[11] is None or datetime.now(timezone.utc) - r[11] > STALE_AFTER,
                     }
                 )
     except Exception as exc:

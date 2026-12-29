@@ -636,7 +636,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 
 #### `intelligence/holder_deal_overlap.py` — 611 LOC
 **Docstring:** Holder / deal overlap detector — "pre-positioning" cross-reference.
-**Functions:** `OverlapRow`, `find_deals`, `detect_overlap_for_deal`, `store_deal`, `remove_other_deals`, `RunStats`, `run`, `fetch_overlaps_for_actor`
+**Functions:** `OverlapRow`, `find_deals`, `detect_overlap_for_deal`, `store_deal`, `plan_removal`, `apply_removal`, `restore_removed`, `RunStats`, `run`, `fetch_overlaps_for_actor`
 **Reads:** `__future__`, `contracts`, `dataclasses`, `datetime`, `loguru`, `sqlalchemy`, `typing`, `uuid`
 **Imported by:** `api/routers/actor_detail.py`
 

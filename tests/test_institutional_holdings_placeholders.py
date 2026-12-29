@@ -127,7 +127,7 @@ def test_overlap_rows_already_derived_from_them_are_not_served(engine):
             "CREATE TABLE holder_deal_overlap (deal_announcement_date DATE, acquirer_ticker TEXT, target_ticker TEXT, "
             "filer_name TEXT, acquirer_position_value_usd NUMERIC, target_position_value_usd NUMERIC, "
             "holding_report_date DATE, days_before_announcement INTEGER, pre_position_flag BOOLEAN, "
-            "quick_exit_flag BOOLEAN, narrative TEXT)"))
+            "quick_exit_flag BOOLEAN, narrative TEXT, as_of TIMESTAMP)"))
         for filer, acq, tgt, held in (
             ("BlackRock", 5_000_000_000, 5_000_000_000, Q4),
             ("Vanguard Group", 1_234, 6_000_000_000, date(2025, 3, 31)),   # one leg invented, the other a later filing
@@ -137,7 +137,7 @@ def test_overlap_rows_already_derived_from_them_are_not_served(engine):
             ("No Report Date LP", 5_000_000_000, 7_000_000, None),
         ):
             conn.execute(text(
-                "INSERT INTO holder_deal_overlap VALUES (:d, 'AMD', 'AAPL', :f, :a, :t, :h, 32, 1, 0, 'n')"),
+                "INSERT INTO holder_deal_overlap VALUES (:d, 'AMD', 'AAPL', :f, :a, :t, :h, 32, 1, 0, 'n', NULL)"),
                 {"d": date(2025, 6, 1), "f": filer, "a": acq, "t": tgt, "h": held})
     served = {r["filer_name"] for r in hdo.fetch_overlaps_for_actor(engine, "AAPL")}
     assert served == {"Real Fund LP", "Round Number LP", "Later Fund LP", "No Report Date LP"}
