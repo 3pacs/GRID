@@ -448,7 +448,8 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
   `committed`, or `explicit` for a path a caller passed), `membership.file` names it, `membership.runtime` gives
   the setting, what became of the runtime file (`used`, `not_configured`, `absent`, `unreadable`, `refused`,
   `not_an_extension`, `older`), the reason and its sha256 when it was read, and `membership.committed_sha256`
-  is the committed file of the release that ran. `membership.checked` is the file's own note of how
+  is the committed file of the release that ran. With origin `explicit` neither `membership.runtime` nor
+  `membership.committed_sha256` is there: no choice was made. `membership.checked` is the file's own note of how
   `checked_through` was confirmed: a hand run names the change history only; the daily refresh also carries
   `current_list` (page, revision, revision time, sha256, member count) and the history's sha256 and last row.
   It is a fingerprint of what was selected, not custody.
