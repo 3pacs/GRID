@@ -1,0 +1,141 @@
+{
+  "as_of": "2026-12-29T22:30:00+00:00",
+  "calendar": "pinned XNYS: efa8897e2fd94afd4f9f9b29951f142b97aece83812aca7403026df1ec4eb8ad",
+  "code_sha256": "7f4212737301660ee077a6b4164178dbef327b6354efe8bed8ddfa574ef864b4",
+  "contracts_read": 51196,
+  "definitions_sha256": "b27018589fe1b9d658a7cbf7e81f240f4381f22d6be3962ddc7f4821bbc8943b",
+  "dropped_quotes": {
+    "no_bid": 8446,
+    "stale_quote": 215
+  },
+  "end": "2026-12-29",
+  "excluded": {
+    "2026-10-01": "snapshot_too_early",
+    "2026-10-02": "snapshot_too_early",
+    "2026-10-05": "snapshot_too_early",
+    "2026-10-06": "snapshot_too_early",
+    "2026-10-07": "snapshot_too_early",
+    "2026-10-08": "snapshot_too_early",
+    "2026-10-09": "snapshot_too_early",
+    "2026-10-12": "snapshot_too_early",
+    "2026-10-13": "snapshot_too_early",
+    "2026-10-14": "snapshot_too_early",
+    "2026-10-15": "snapshot_too_early",
+    "2026-10-16": "snapshot_too_early",
+    "2026-10-19": "snapshot_too_early",
+    "2026-10-20": "snapshot_too_early",
+    "2026-10-21": "snapshot_too_early",
+    "2026-10-22": "snapshot_too_early",
+    "2026-10-23": "snapshot_too_early",
+    "2026-10-26": "spot_clock_missing",
+    "2026-10-27": "snapshot_too_early",
+    "2026-10-28": "snapshot_too_early",
+    "2026-10-29": "snapshot_too_early",
+    "2026-10-30": "snapshot_too_early",
+    "2026-11-02": "snapshot_too_early",
+    "2026-11-03": "snapshot_too_early",
+    "2026-11-04": "snapshot_too_early",
+    "2026-11-05": "snapshot_too_early",
+    "2026-11-06": "snapshot_too_early",
+    "2026-11-09": "snapshot_too_early",
+    "2026-11-10": "snapshot_too_early",
+    "2026-11-11": "spot_stale",
+    "2026-11-12": "snapshot_too_early",
+    "2026-11-13": "snapshot_too_early",
+    "2026-11-16": "snapshot_too_early",
+    "2026-11-17": "spot_stale",
+    "2026-11-18": "snapshot_too_early",
+    "2026-11-19": "spot_stale",
+    "2026-11-20": "no_capture",
+    "2026-11-23": "snapshot_too_early",
+    "2026-11-24": "snapshot_too_early",
+    "2026-11-25": "snapshot_too_early",
+    "2026-11-27": "snapshot_too_early",
+    "2026-11-30": "snapshot_too_early",
+    "2026-12-01": "snapshot_too_early",
+    "2026-12-02": "snapshot_too_early",
+    "2026-12-03": "snapshot_too_early",
+    "2026-12-04": "snapshot_too_early",
+    "2026-12-07": "snapshot_too_early",
+    "2026-12-08": "snapshot_too_early",
+    "2026-12-09": "snapshot_too_early",
+    "2026-12-10": "snapshot_too_early",
+    "2026-12-11": "snapshot_too_early"
+  },
+  "excluded_reasons": {
+    "no_capture": 1,
+    "snapshot_too_early": 46,
+    "spot_clock_missing": 1,
+    "spot_stale": 3
+  },
+  "executable_quotes": false,
+  "horizons": {
+    "1": {
+      "both": 8,
+      "implied": 11,
+      "implied_reasons": {
+        "no_capture": 1,
+        "snapshot_too_early": 46,
+        "spot_clock_missing": 1,
+        "spot_stale": 3
+      },
+      "realized": 59,
+      "realized_reasons": {
+        "bar_missing": 1,
+        "dividend_amount_not_recorded": 1,
+        "window_not_finished": 1
+      }
+    },
+    "21": {
+      "both": 0,
+      "implied": 2,
+      "implied_reasons": {
+        "no_capture": 1,
+        "no_expiry_at_or_around_window_end": 9,
+        "snapshot_too_early": 46,
+        "spot_clock_missing": 1,
+        "spot_stale": 3
+      },
+      "realized": 34,
+      "realized_reasons": {
+        "dividend_amount_not_recorded": 7,
+        "window_not_finished": 21
+      }
+    },
+    "5": {
+      "both": 1,
+      "implied": 11,
+      "implied_reasons": {
+        "no_capture": 1,
+        "snapshot_too_early": 46,
+        "spot_clock_missing": 1,
+        "spot_stale": 3
+      },
+      "realized": 51,
+      "realized_reasons": {
+        "bar_missing": 1,
+        "dividend_amount_not_recorded": 5,
+        "window_not_finished": 5
+      }
+    }
+  },
+  "inputs_sha256": "b06f884e0478350edd1a06f8714eaf73d5290cafda85c416bce5f675dc7c9624",
+  "providers": {
+    "cboe": 7,
+    "not recorded": 29,
+    "schwab": 25
+  },
+  "refused_expiries": {
+    "too_few_strikes": 1
+  },
+  "rows_sha256": "4d044524ddc789fb71dc71bbda766162fe7ac570422d19ab6a4ed8ea5c33b0ca",
+  "schema": "spy-vol-panel/1-manifest",
+  "sessions": 62,
+  "sessions_measured": 11,
+  "start": "2026-10-01",
+  "tenors_measured": {
+    "30": 4,
+    "7": 11
+  },
+  "use": "diagnostic measurement only: no executable fills and no strategy returns"
+}
