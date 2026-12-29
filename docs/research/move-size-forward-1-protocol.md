@@ -25,7 +25,7 @@ counted, and scores computed from the bytes that were hashed. It also puts a pla
 ## What is judged: 1 and 5 sessions ahead
 Error is QLIKE on the summed daily variance. The average is over the two horizons. The 21-session forecast is saved and reported, not judged: 84 sessions hold
 four separate 21-session periods. The verdict day comes ten sessions after the last forecast, so the last 11 of those outcomes are still running then. That is by design and no lack of data: the result gives
-the sessions whose 21-session outcome has ended (73 without a closure) and the share of those that was scored.
+the sessions whose 21-session outcome has ended (73) and the share of those that was scored.
 
 **The stocks pass when all of these hold:**
 1. The median stock's error is at least 5 % below GRID's estimate, and at least 5 % below the same estimate on a trailing scale. A stock with nothing scored counts as no improvement.
@@ -66,11 +66,12 @@ name. The rule is the default. The model is offered only if it fits and beats th
   days they cover, and `status --anchor` checks one. Whether copies were kept has to be said beside the result.
 - Dividends after the history file are not taken out of the overnight move, as in exam C. That adds a small move on a few days a year for each payer, to the model, the rule and GRID's estimate alike.
 - Stored Tiingo days are not revised, so a wrong price stays wrong for all of them.
-- The model reads 22 sessions without a gap, as in the exams. A price that never arrives costs that name about five weeks of forecasts. One that is only late costs nothing once it is in.
-- The registered sessions stay the registered sessions. Missing prices, for one name or for all of them, are missing data and count against the test. A session leaves the count
-  only if the exchange did not open, and that has to be proven at the time by its own notice about that very day. `closure` takes the saved page from nyse.com, nasdaqtrader.com or sec.gov and refuses it
-  unless it names the date and says the market is closed then. The log keeps the address, the page's hash, the words, who checked it and when. It has to be written before the next scheduled session
-  opens. Later than that, or without such a notice, the day stays in the count as missing. A price or VIX stored for the day voids the record. The verdict lists every day taken out.
+- The registered sessions stay the registered sessions. Nothing in the log takes one out: a day without prices, for one name or for all of them, counts against the test, whether a source failed
+  or the exchange did not open.
+- The model reads 22 rows without a gap, as in the exams. A price that never arrives costs that one name about five weeks of forecasts; one that is only late costs nothing once it is in. A day on which
+  no name at all has a price is left out of what the model reads, for whatever reason, so it does not silence every name. It stays in the count. One such day costs 2 of the 84 sessions one session ahead and 6 of 84
+  at five sessions, so the test can carry one and hardly a second.
+- An unscheduled closure can be noted with the exchange's own saved notice. The note tells a reader why a day is empty. It changes no count, and the verdict says if the saved notice has changed or gone.
 - One four-month stretch is one kind of market.
 
 ## Not started by merging

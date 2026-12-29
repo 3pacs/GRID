@@ -5,7 +5,7 @@
     python -m scripts.move_size_forward run     --log-dir DIR                               # evening and morning, every day
     python -m scripts.move_size_forward status  --log-dir DIR [--anchor OFFHOST_COPY]       # counts, never a score; exit 1 when behind
     python -m scripts.move_size_forward closure --log-dir DIR --session 2027-03-04 --source https://www.nyse.com/... \\
-        --notice saved-page.html --checked-by NAME                                          # the exchange does not open that day
+        --notice saved-page.html --checked-by NAME                                          # a note for the reader; it changes no count
     python -m scripts.move_size_forward audit   --log-dir DIR --session 2027-02-01          # recompute one saved forecast
 
 Rules and pass bars: docs/research/move-size-forward-1-protocol.md. Days, names and hashes: docs/research/move-size/forward-1.json.
@@ -19,12 +19,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import html
 import io
 import json
 import math
 import os
-import re
 import sys
 import time
 from collections import defaultdict
@@ -237,10 +235,13 @@ def base_arrays(got: dict, names: list[str], first: str, last: str) -> tuple[dic
     return {"days": np.array(days), "names": np.array(names), **out, "vix": vix}, {"jumps_blanked": blanked, "short_history": short}
 
 
-def panel(base: dict, records: list[dict], through: str) -> dict:
-    """What the model sees: the base and every price the log holds, one row a session to ``through``. The first value saved for a
-    day stays. Splits after the base move the adjusted close; dividends after it do not. A session leaves the axis only when a closure
-    record says the exchange did not open and no price or VIX for it was ever stored; missing data alone never removes one."""
+def panel(base: dict, records: list[dict], through: str, *, for_model: bool = False) -> dict:
+    """The base and every price the log holds, one row a session to ``through``. The first value saved for a day stays. Splits after
+    the base move the adjusted close; dividends after it do not.
+
+    Scores use every registered session: nothing in the log can take one out. ``for_model`` leaves out the rows on which no name has a
+    price, whatever the reason, because the frozen model reads 22 rows without a gap and one empty row would silence every name for a
+    month. That changes what a forecast is made from, never which forecasts and outcomes are counted."""
     old = [str(d) for d in base["days"]]
     after = date.fromisoformat(old[-1]) + timedelta(days=1)
     days = old + sessions(after, date.fromisoformat(through))
@@ -265,21 +266,20 @@ def panel(base: dict, records: list[dict], through: str) -> dict:
         for d, v in rec["vix"].items():
             if d in at and np.isnan(vix[at[d]]):
                 vix[at[d]] = v
-    said = {rec["session"] for rec in records if rec["kind"] == "closure"}
-    shut = np.array([d in said for d in days]) & np.isnan(x["close"]).all(axis=1) & np.isnan(vix)
     last_factor = np.ones(len(names))
     for j in range(len(names)):
         ok = np.flatnonzero(np.isfinite(base["adj"][:, j]) & (base["close"][:, j] > 0))
         if len(ok):
             last_factor[j] = base["adj"][ok[-1], j] / base["close"][ok[-1], j]
-    adj = np.vstack([base["adj"], x["close"][len(old):] * last_factor * np.cumprod(split, axis=0)[len(old):]])[~shut]
-    x, vix = {k: y[~shut] for k, y in x.items()}, vix[~shut]
-    closed, days = [d for d, z in zip(days, shut) if z], [d for d, z in zip(days, shut) if not z]
+    adj = np.vstack([base["adj"], x["close"][len(old):] * last_factor * np.cumprod(split, axis=0)[len(old):]])
+    if for_model:
+        some = np.isfinite(x["close"]).any(axis=1)
+        x, adj, vix, days = {k: y[some] for k, y in x.items()}, adj[some], vix[some], [d for d, z in zip(days, some) if z]
     v, r = ms.daily_variance(x["open"], x["high"], x["low"], x["close"], adj)
     stale = np.isnan(vix)
     carried = vix.copy()
     carried[1:] = np.where(stale[1:], vix[:-1], vix[1:])           # one session at most, as in the exams
-    return {"days": days, "names": names, "v": v, "r": r, "vix": carried, "vix_carried": stale & np.isfinite(carried), "closed": closed}
+    return {"days": days, "names": names, "v": v, "r": r, "vix": carried, "vix_carried": stale & np.isfinite(carried)}
 
 
 def panel_sha(p: dict) -> str:
@@ -410,7 +410,7 @@ def _prepare(read: Callable, now: datetime, reg: dict, spec: ms.Spec) -> tuple[d
         recent.append({"kind": "bars", **new_bars(bars(got, some), [], last)})
     arrays = {k: x if k in ("days", "vix") else np.concatenate([a[k] for a, _ in parts], axis=x.ndim - 1) for k, x in parts[0][0].items()}
     left_out = {"jumps_blanked": {n: d for _, o in parts for n, d in o["jumps_blanked"].items()}, "short_history": [n for _, o in parts for n in o["short_history"]]}
-    p = panel(arrays, recent, today)
+    p = panel(arrays, recent, today, for_model=True)
     saved = forecast_last(p, reg, spec)
     without = [n for n in names if any(x is None for h in ms.HORIZONS for x in saved[n][str(h)])]
     seen: dict = {}
@@ -535,10 +535,10 @@ def run(log_dir: Path, read: Callable, clock: Callable[[], datetime], repo: Path
         if t == reg["verdict_on"]:
             p = panel(base, [*records, *write], t)
             write.append({"kind": "verdict", "id": reg["id"], "panel_sha256": panel_sha(p), "promotion_allowed": False,
-                          **_plain(verdict(p, [*records, *write], reg))})
+                          "closures_noted": closure_notes(log_dir, records), **_plain(verdict(p, [*records, *write], reg))})
             out["did"] = "wrote the verdict"
         elif t not in done:
-            p = panel(base, [*records, *write], t)
+            p = panel(base, [*records, *write], t, for_model=True)
             saved = forecast_last(p, reg, spec)
             out["names_with_a_forecast"] = sum(saved[n]["1"][0] is not None for n in names)
             if t in asked:
@@ -557,57 +557,46 @@ def run(log_dir: Path, read: Callable, clock: Callable[[], datetime], repo: Path
 CLOSURE_SOURCES = ("nyse.com", "nasdaqtrader.com", "sec.gov")
 
 
-def _notice_says_closed(notice: bytes, session: str) -> str | None:
-    """The words around the day in the exchange's notice, when they say that it is closed all that day; otherwise None."""
-    text = " ".join(html.unescape(re.sub(r"<(script|style)\b.*?</\1\s*>|<[^>]*>", " ", notice.decode("utf-8", "replace"), flags=re.DOTALL | re.IGNORECASE)).split())
-    d = date.fromisoformat(session)
-    month, short = f"{d:%B}", rf"{d:%b}t?\.?"                      # January, Jan., Sept.
-    day = rf"(?<!\d)(?:(?:{month}|{short}) 0?{d.day}(?:st|nd|rd|th)?,? {d.year}|0?{d.day} (?:{month}|{short}) {d.year}|{session}|0?{d.month}/0?{d.day}/{d.year})(?!\d)"
-    for m in re.finditer(day, text, re.IGNORECASE):
-        near = text[max(0, m.start() - 200):m.end() + 200]
-        if re.search(r"\b(?:closed|closure|will close|will not open|not be open)\b", near, re.IGNORECASE) and not re.search(r"\bclos\w+ early\b|\bearly[- ]clos|\bclos\w+ at \d", near, re.IGNORECASE):
-            return near
-    return None
-
-
 def closure(log_dir: Path, session: str, source: str, notice: bytes, checked_by: str, clock: Callable[[], datetime], repo: Path = REPO) -> dict:
-    """Put an unscheduled exchange closure in the log, proven by the exchange's or the SEC's own notice about that very day.
+    """Note in the log that the exchange did not open on a session of the test. For whoever reads the result: it changes no count.
 
-    ``notice`` is the saved page. It is kept beside the log and pinned by its hash, with the words that name the day, who checked it and
-    when. Refused when the notice does not say the market is closed that day, when the next scheduled session has opened (nothing is taken
-    out afterwards), for a day that is no session of this test or has a stored price or VIX, for a second record, and after the verdict.
-    Without a record the day stays in the count as missing."""
+    The saved page is kept beside the log and pinned by its hash, with its address, who read it, when it was recorded and whether that was
+    before the next scheduled session opened. What the page says is for the reader to judge."""
     reg, reg_sha = load_registration(repo)
     log = open_log(log_dir, reg_sha)
     url = urlsplit(source)
     host = url.hostname or ""
     if url.scheme != "https" or url.path in ("", "/") or not any(host == h or host.endswith("." + h) for h in CLOSURE_SOURCES):
         raise Refused(f"a closure needs the notice itself, on {', '.join(CLOSURE_SOURCES)}")
-    if not checked_by.strip():
-        raise Refused("a closure needs the name of whoever checked the notice")
+    if not checked_by.strip() or not notice.strip():
+        raise Refused("a closure needs the saved notice and the name of whoever read it")
     with log.locked():
         drop_torn_tails(log)
         records = _checked(log)
         if any(r["kind"] == "verdict" for r in records):
             raise Refused("the verdict is in")
-        if session not in sessions(date.fromisoformat(records[0]["base_last"]) + timedelta(days=1), date.fromisoformat(reg["verdict_on"])):
+        if session not in sessions(date.fromisoformat(reg["first_forecast"]), date.fromisoformat(reg["verdict_on"])):
             raise Refused(f"{session} is not a session of this test")
         if any(r["kind"] == "closure" and r["session"] == session for r in records):
-            raise Refused(f"{session} is already recorded as closed")
-        rows, _, vix = _held(records)
-        if session in vix or any(session in days for days in rows.values()):
-            raise Refused(f"prices are stored for {session}: the market was open")
-        words = _notice_says_closed(notice, session)
-        if words is None:
-            raise Refused(f"the notice does not say that the market is closed on {session}")
-        now = clock()
-        if now >= deadline(session):
-            raise Refused(f"the session after {session} has opened: the day stays in the count as missing")
-        digest = hashlib.sha256(notice).hexdigest()
+            raise Refused(f"{session} is already noted")
+        now, digest = clock(), hashlib.sha256(notice).hexdigest()
         kept = log_dir / f"closure-{session}-{digest[:12]}.html"
         kept.write_bytes(notice)
         return log.append_locked([{"kind": "closure", "session": session, "source": source, "notice_sha256": digest, "notice_file": kept.name,
-                                   "notice_says": words, "checked_by": checked_by.strip(), "run_at": now.isoformat()}])[0]
+                                   "checked_by": checked_by.strip(), "before_next_session": now < deadline(session), "run_at": now.isoformat()}])[0]
+
+
+def closure_notes(log_dir: Path, records: list[dict]) -> list[dict]:
+    """The closures noted, each with whether its saved notice is still the one that was hashed and whether prices are stored for the day."""
+    rows, _, vix = _held(records)
+    out = []
+    for r in records:
+        if r["kind"] == "closure":
+            path, d = log_dir / Path(r["notice_file"]).name, r["session"]
+            state = "missing" if not path.exists() else "as recorded" if hashlib.sha256(path.read_bytes()).hexdigest() == r["notice_sha256"] else "changed"
+            out.append({**{k: r[k] for k in ("session", "source", "checked_by", "before_next_session")}, "notice": state,
+                        "prices_stored": d in vix or any(d in days for days in rows.values())})
+    return out
 
 
 def _checked(log: ForwardLog, anchor: Path | None = None) -> list[dict]:
@@ -626,7 +615,7 @@ def audit(log_dir: Path, session: str, repo: Path = REPO) -> dict:
     at = next((i for i, r in enumerate(records) if r["kind"] == "forecast" and r["session"] == session), None)
     if at is None:
         raise Refused(f"no forecast was saved for {session}")
-    p = panel(load_base(log_dir, records[0]["base_sha256"]), records[:at], session)
+    p = panel(load_base(log_dir, records[0]["base_sha256"]), records[:at], session, for_model=True)
     again = forecast_last(p, reg, _spec(reg, repo))
     a, b = ([_number(x) for n in p["names"] for h in ms.HORIZONS for x in f[n][str(h)]] for f in (again, records[at]["forecasts"]))
     return {"session": session, "same_prices": panel_sha(p) == records[at]["panel_sha256"],
@@ -644,7 +633,7 @@ def status(log_dir: Path, now: datetime, anchor: Path | None = None, repo: Path 
     behind = [d for d in asked if deadline(d) <= now and d not in done]
     if deadline(reg["verdict_on"]) <= now and "verdict" not in kinds:
         behind.append("verdict")
-    return {"id": reg["id"], "closures": [{k: r[k] for k in ("session", "source", "notice_says", "checked_by", "run_at")} for r in records if r["kind"] == "closure"], "forecasts": kinds.count("forecast"), "missed": [r["session"] for r in records if r["kind"] == "missed"],
+    return {"id": reg["id"], "closures_noted": closure_notes(log_dir, records), "forecasts": kinds.count("forecast"), "missed": [r["session"] for r in records if r["kind"] == "missed"],
             "vix_carried": sum(bool(r.get("vix_carried")) for r in records), "behind": behind, "last_run": records[-1]["run_at"], "off_host_copy_checked": anchor is not None,
             "verdict": next((r for r in records if r["kind"] == "verdict"), None)}
 
@@ -730,7 +719,7 @@ def _spy(p: dict, s: dict, count: dict, asked: int, reg: dict) -> dict:
 
 def verdict(p: dict, records: list[dict], reg: dict) -> dict:
     """The registered comparison, over every registered name and session. With too little saved it says so and gives no score."""
-    days = [d for d in sessions(date.fromisoformat(reg["first_forecast"]), date.fromisoformat(reg["last_forecast"])) if d not in p["closed"]]
+    days = sessions(date.fromisoformat(reg["first_forecast"]), date.fromisoformat(reg["last_forecast"]))
     bar, hs = reg["bar"], reg["judged_horizons"]
     s = {h: _one_horizon(p, records, days, h) for h in ms.HORIZONS}
     stocks = np.array([n not in reg["etfs"] for n in p["names"]])
@@ -739,7 +728,7 @@ def verdict(p: dict, records: list[dict], reg: dict) -> dict:
                       "stocks_scored_share": float(s[h]["ok"][:, stocks].mean()),
                       **{f"{n}_scored": int(s[h]["ok"][:, p["names"].index(n)].sum()) for n in reg["etfs"]}} for h in ms.HORIZONS}
     carried = sum(bool(r["vix_carried"]) for r in records if r["kind"] == "forecast")
-    support = {"sessions_asked": len(days), "closed": p["closed"], "sessions_saved": sum(r["kind"] == "forecast" for r in records), "vix_carried": carried, "by_horizon": count,
+    support = {"sessions_asked": len(days), "sessions_saved": sum(r["kind"] == "forecast" for r in records), "vix_carried": carried, "by_horizon": count,
                "names_never_scored": [n for j, n in enumerate(p["names"]) if not s[1]["ok"][:, j].any()]}
     thin = [f"{h} sessions ahead: {count[str(h)]['stocks_scored_share']:.0%} of stock forecasts scored" for h in hs
             if count[str(h)]["stocks_scored_share"] < bar["scored_share"]]

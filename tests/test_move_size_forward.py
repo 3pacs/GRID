@@ -2,7 +2,6 @@
 scores come from what was saved. Made-up prices only; no result file and no database is read."""
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import shutil
@@ -504,110 +503,106 @@ def test_too_little_saved_gives_no_score(world):
 
 
 NOTICE = "https://www.nyse.com/trader-update/history#1"
-PAGE = "<html><style>p {{}}</style><p>The New York Stock Exchange will be <b>closed</b> on Thursday,\n{} to honor a national day of mourning.</p>"
+SAYS = {"closed": b"The New York Stock Exchange will be closed on Thursday, February 4, 2027.",
+        "not closed": b"The NYSE will NOT be closed on February 4, 2027; trading is normal.",
+        "offices": b"On February 4, 2027 NYSE offices are closed; exchange trading is open.", "another day": b"Closed on January 9, 2025."}
 
 
-def record(world, day: str, said: str, source: str = NOTICE, page: str = PAGE, by: str = "A. Reader") -> dict:
-    return fwd.closure(world.dir, day, source, page.format(said).encode(), by, world.clock, world.repo)
+def note(world, day: str = "2027-02-04", page: bytes = SAYS["closed"], source: str = NOTICE, by: str = "A. Reader") -> dict:
+    return fwd.closure(world.dir, day, source, page, by, world.clock, world.repo)
 
 
-def test_an_outage_of_every_source_is_missing_data_and_no_closure(world):
+def shut_down(world, *days: str) -> None:
+    world.gone |= {(n, d) for n in (*NAMES, "VIX") for d in days}
+
+
+def test_an_outage_of_every_source_stays_in_the_count(world):
     world.open()
     out = ("2027-02-04", "2027-02-09")
-    world.gone |= {(n, d) for n in (*NAMES, "VIX") for d in out}
+    shut_down(world, *out)
     world.through("2027-02-22", skip=out)
     world.run("2027-02-23")
     v = world.of("verdict")[0]
-    assert v["result"] == "INCOMPLETE" and v["support"]["closed"] == [] and v["support"]["sessions_asked"] == 10 and v["support"]["sessions_saved"] == 8
+    assert v["result"] == "INCOMPLETE" and v["support"]["sessions_asked"] == 10 and v["support"]["sessions_saved"] == 8 and v["closures_noted"] == []
     assert v["support"]["by_horizon"]["1"]["asked"] == 60 and [r["session"] for r in world.of("missed")] == list(out)
 
 
-def test_a_closure_the_exchange_announced_is_no_session(world):
+def test_a_noted_closure_changes_no_count_whatever_the_notice_says(tmp_path):
+    worlds = {}
+    for says in (None, *SAYS):
+        w = worlds[says] = World(tmp_path / str(says))
+        w.open()
+        shut_down(w, "2027-02-04")
+        w.now = at("2027-02-04", 12)
+        if says:
+            assert note(w, page=SAYS[says])["before_next_session"] is True
+        for d in ("2027-02-03", "2027-02-05", "2027-02-23"):
+            w.run(d)
+    plain = worlds.pop(None)
+    want = plain.of("verdict")[0]
+    assert want["closures_noted"] == [] and want["support"]["sessions_asked"] == 10 and want["support"]["by_horizon"]["5"]["asked"] == 60
+    for w in worlds.values():
+        got = w.of("verdict")[0]
+        assert got["support"] == want["support"] and got["panel_sha256"] == want["panel_sha256"]
+        assert [r["forecasts"] for r in w.of("forecast")] == [r["forecasts"] for r in plain.of("forecast")]
+        assert got["closures_noted"] == [{"session": "2027-02-04", "source": NOTICE, "checked_by": "A. Reader", "before_next_session": True,
+                                          "notice": "as recorded", "prices_stored": False}]
+
+
+def test_one_empty_day_does_not_silence_the_model_for_a_month(world):
     world.open()
-    world.gone |= {(n, "2027-02-04") for n in (*NAMES, "VIX")}
-    world.through("2027-02-03")
+    shut_down(world, "2027-02-04")
+    world.through("2027-02-12", skip=("2027-02-04",))
+    saved = world.of("forecast")
+    assert [r["session"] for r in saved] == [d for d in fwd.sessions(date(2027, 2, 1), date(2027, 2, 12)) if d != "2027-02-04"]
+    assert all(x[0] is not None for r in saved for f in r["forecasts"].values() for x in f.values())
+    assert fwd.audit(world.dir, "2027-02-08", world.repo) == {"session": "2027-02-08", "same_prices": True, "same_forecasts": True}
+    p = fwd.panel(fwd.load_base(world.dir, world.log()[0]["base_sha256"]), world.log(), "2027-02-12")
+    assert "2027-02-04" in p["days"] and np.isnan(p["v"][p["days"].index("2027-02-04")]).all()              # the scores keep the empty day
+
+
+def test_one_empty_day_in_84_costs_the_outcomes_around_it_and_no_more():
+    p, recs, reg = _judge(model=1.0, rule=1.5, half=1.0)
+    i = 40
+    for k in ("v", "r"):
+        p[k][i:i + 2] = np.nan                                                       # the day itself, and the next day's move from it
+    del recs[i]
+    v = fwd.verdict(p, recs, reg)
+    by = v["support"]["by_horizon"]
+    assert v["result"] == "JUDGED" and v["support"]["sessions_asked"] == 84 and v["support"]["sessions_saved"] == 83
+    assert (by["1"]["asked"], by["1"]["scored"], by["5"]["scored"]) == (84 * 42, 82 * 42, 78 * 42)
+
+
+def test_a_note_needs_its_source_a_reader_and_a_session_of_the_test(world):
+    world.open()
+    world.run("2027-02-01")
     world.now = at("2027-02-04", 12)
-    got = record(world, "2027-02-04", "February 4, 2027")
-    assert got["run_at"] == world.now.isoformat() and got["source"] == NOTICE and got["prev_sha256"] and got["checked_by"] == "A. Reader"
-    assert "closed on Thursday, February 4, 2027 to honor" in got["notice_says"]
-    assert hashlib.sha256((world.dir / got["notice_file"]).read_bytes()).hexdigest() == got["notice_sha256"]
-    for d in world.days:
-        if "2027-02-04" < d <= "2027-02-22":
-            world.run(d)
-    assert [c["session"] for c in world.status()["closures"]] == ["2027-02-04"]
-    world.run("2027-02-23")
-    v = world.of("verdict")[0]
-    assert v["support"]["closed"] == ["2027-02-04"] and v["support"]["sessions_asked"] == v["support"]["sessions_saved"] == 9
-    assert v["result"] == "JUDGED" and v["support"]["by_horizon"]["5"]["scored"] == 54
-    assert all(x[0] is not None for r in world.of("forecast") for f in r["forecasts"].values() for x in f.values())
-    with pytest.raises(fwd.Refused, match="verdict is in"):
-        record(world, "2027-02-23", "February 23, 2027")
-
-
-def test_a_closure_needs_the_right_place_day_and_reader(world):
-    world.open()
-    world.gone |= {(n, "2027-02-02") for n in (*NAMES, "VIX")}
-    world.run("2027-02-01")
-    world.now = at("2027-02-02", 12)
-    before, said = world.log(), "February 2, 2027"
-    for day, k, why in (("2027-02-02", {"source": "http://www.nyse.com/a"}, "notice itself"), ("2027-02-02", {"source": "https://nyse.com.example.org/a"}, "notice itself"),
-                        ("2027-02-02", {"source": "https://notnyse.com/a"}, "notice itself"), ("2027-02-02", {"source": "https://www.nyse.com/"}, "notice itself"),
-                        ("2027-02-02", {"by": " "}, "whoever checked"), ("2027-02-06", {}, "not a session"), ("2027-01-14", {}, "not a session"), ("2027-02-01", {}, "was open")):
-        with pytest.raises(fwd.Refused, match=why):
-            record(world, day, said, **k)
-    assert world.log() == before and not list(world.dir.glob("closure-*"))
-    record(world, "2027-02-02", said)
-    with pytest.raises(fwd.Refused, match="already recorded"):
-        record(world, "2027-02-02", said)
-
-
-@pytest.mark.parametrize("page, ok", [
-    ("Markets will be closed Tuesday, February 2, 2027.", True), ("The Exchange will not open on Feb. 2, 2027.", True), ("Market closure: 02/02/2027", True),
-    ("NYSE closed 2027-02-02", True), ("All markets closed on 2 February 2027", True), ("The market will close on February 2nd, 2027 in tribute.", True),
-    ("The market will be closed on February 3, 2027.", False), ("Closed on February 2, 2026.", False), ("Closed on February 22, 2027.", False),
-    ("Closed 12/02/2027.", False), ("Fee change effective February 2, 2027.", False), ("The market will close early, at 1:00 p.m., on February 2, 2027.", False),
-    ("The market will close at 1:00 p.m. on February 2, 2027.", False), ("Early closing: February 2, 2027", False),
-    ("As announced early today, the market is closed on February 2, 2027.", True),
-    ("Closed for Good Friday. " + "x " * 200 + "Fee filing of February 2, 2027.", False), ("<script>closed February 2, 2027</script>Welcome", False), ("", False)])
-def test_the_notice_has_to_say_the_market_is_closed_that_very_day(page, ok):
-    assert (fwd._notice_says_closed(page.encode(), "2027-02-02") is not None) is ok
-
-
-def test_a_notice_about_another_day_takes_nothing_out(world):
-    world.open()
-    world.gone |= {(n, "2027-02-02") for n in (*NAMES, "VIX")}
-    world.run("2027-02-01")
-    world.now = at("2027-02-02", 12)
     before = world.log()
-    with pytest.raises(fwd.Refused, match="does not say"):
-        record(world, "2027-02-02", "January 9, 2025")
-    assert world.log() == before
+    for day, k, why in (("2027-02-04", {"source": "http://www.nyse.com/a"}, "notice itself"), ("2027-02-04", {"source": "https://nyse.com.example.org/a"}, "notice itself"),
+                        ("2027-02-04", {"source": "https://notnyse.com/a"}, "notice itself"), ("2027-02-04", {"source": "https://www.nyse.com/"}, "notice itself"),
+                        ("2027-02-04", {"by": " "}, "name of whoever"), ("2027-02-04", {"page": b" "}, "saved notice"), ("2027-02-06", {}, "not a session"),
+                        ("2027-01-29", {}, "not a session")):
+        with pytest.raises(fwd.Refused, match=why):
+            note(world, day, **k)
+    assert world.log() == before and not list(world.dir.glob("closure-*"))
+    note(world)
+    with pytest.raises(fwd.Refused, match="already noted"):
+        note(world)
 
 
-def test_nothing_is_taken_out_once_the_next_session_has_opened(world):
+def test_a_notice_that_changed_or_is_gone_is_reported(world):
     world.open()
-    world.gone |= {(n, "2027-02-02") for n in (*NAMES, "VIX")}
     world.run("2027-02-01")
-    world.now = at("2027-02-03", 9, 30)
-    with pytest.raises(fwd.Refused, match="stays in the count"):
-        record(world, "2027-02-02", "February 2, 2027")
-    world.now -= timedelta(seconds=1)
-    assert record(world, "2027-02-02", "February 2, 2027")["session"] == "2027-02-02"
-
-
-@pytest.mark.parametrize("came", ["AAA", "VIX"])
-def test_a_price_that_turns_up_for_a_closed_day_voids_the_closure(world, came):
-    world.open()
-    world.gone |= {(n, "2027-02-02") for n in (*NAMES, "VIX")}
-    world.run("2027-02-01")
-    world.now = at("2027-02-02", 12)
-    record(world, "2027-02-02", "February 2, 2027")
-    base = fwd.load_base(world.dir, world.log()[0]["base_sha256"])
-    assert fwd.panel(base, world.log(), "2027-02-03")["closed"] == ["2027-02-02"]
-    world.gone.discard((came, "2027-02-02"))
-    world.run("2027-02-03")
-    p = fwd.panel(base, world.log(), "2027-02-03")
-    assert p["closed"] == [] and p["days"][-2] == "2027-02-02"
+    world.now = at("2027-02-05", 9, 30)
+    got = note(world)
+    path = world.dir / got["notice_file"]
+    assert got["before_next_session"] is False and path.read_bytes() == SAYS["closed"]
+    path.write_bytes(SAYS["not closed"])
+    assert world.status()["closures_noted"][0]["notice"] == "changed"
+    path.unlink()
+    assert world.status()["closures_noted"][0]["notice"] == "missing"
+    world.run("2027-02-05")
+    assert world.status()["closures_noted"][0]["prices_stored"] is True
 
 
 def test_with_no_price_at_all_nothing_is_saved(world):
@@ -634,7 +629,7 @@ def _made_up(names: list[str], days: list[str], model: float, rule: float, half:
     true = np.exp(np.sin(np.arange(n) / 9))[:, None] * np.ones((1, k))
     r = rng.normal(0, 1, (n, k)) * np.sqrt(true)
     v = true * np.exp(rng.normal(-0.005, 0.1, (n, k)))
-    p = {"days": axis, "names": names, "v": v, "r": r, "closed": []}
+    p = {"days": axis, "names": names, "v": v, "r": r}
     recs = []
     for i, d in enumerate(days):
         f = {}
