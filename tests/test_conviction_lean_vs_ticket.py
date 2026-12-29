@@ -104,7 +104,7 @@ def test_a_failed_prediction_is_unknown_and_names_the_failed_checks() -> None:
     assert lean["missing"]["layers"] is None and lean["missing"]["receipts"] is None
     assert body["ticket_status"] == {
         "ticket_allowed": False,
-        "reason": "required check failed: counterfactual_stress, prediction, provenance",
+        "reason": "required check failed: prediction, provenance",
     }
 
 
@@ -114,9 +114,29 @@ def test_a_missing_optional_check_does_not_hide_the_lean() -> None:
 
     with patch("intelligence.counterfactual_stress.run_stress_test", boom):
         body, _ = _get()
-    assert body["unified_verdict"] == "no_trade"
+    # The stress test is advisory: the verdict stays and says it was not stress-tested.
+    assert body["unified_verdict"] == _get()[0]["unified_verdict"] == "low"
+    assert any("not stress-tested" in reason for reason in body["verdict_reasons"])
+    assert body["ticket_status"]["ticket_allowed"] is False
     assert (body["lean"]["direction"], body["lean"]["status"]) == ("up", "partial")
     assert body["lean"]["missing"]["checks"] == ["counterfactual_stress"]
+
+
+def test_a_failed_required_check_blocks_the_ticket_and_does_not_hide_the_lean() -> None:
+    def failed(*_a: Any, **_k: Any) -> Any:
+        return None, None, "pattern_library failed: no history"
+
+    # With receipts this call gets a ticket, so only the failed check can refuse it.
+    assert _get(receipts=True)[0]["ticket_status"]["ticket_allowed"] is True
+    with patch.object(dg, "_run_pattern_library", failed):
+        body, decision = _get(receipts=True)
+    assert body["unified_verdict"] == "no_trade"
+    assert decision.trade_ticket is None
+    assert body["ticket_status"] == {
+        "ticket_allowed": False, "reason": "required check failed: pattern_library",
+    }
+    assert body["lean"]["direction"] == "up"
+    assert body["lean"]["missing"]["checks"] == ["pattern_library"]
 
 
 @pytest.mark.parametrize("offline", [
