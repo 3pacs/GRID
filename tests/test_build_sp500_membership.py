@@ -160,7 +160,7 @@ def test_only_a_download_moves_checked_through(tmp_path, monkeypatch):
     class _Resp:
         def __enter__(self): return self
         def __exit__(self, *a): return False
-        def read(self): return text.encode()
+        def read(self, n=-1): return text.encode()
 
     monkeypatch.setattr(B.urllib.request, "urlopen", lambda *a, **k: _Resp())
     monkeypatch.setattr(sys, "argv", ["build", "--out", str(out)])
