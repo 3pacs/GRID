@@ -65,3 +65,15 @@ does not show the top band is good either: there is no fairly graded call in it.
 
 **Coverage.** Predictions created from 2026-12-03 are private-use rows, which the public cohort leaves
 out. Part B and the calibration table therefore stop at predictions created in November.
+
+## Corrected run
+
+A source review of PR 1937 found two rules that depended on row order. The corrected code (commit
+`77e9a56`, rules in the protocol's last section) was run on the same record on 2026-12-29.
+
+- **Part A: nothing moved.** None of the 97,094 pick pairs and 7,433 check pairs held two versions or
+  conflicting returns. The three picked units now show no mean and no t, not zero.
+- **Part B: same reading.** Three official tickers had no price change and left the base rate. In the
+  rescores, 36 had no change and 2 contradicted each other. Both rank correlations are unchanged.
+- **Skill against the other tickers**, from the corrected code: below 0.50 +0.13 points (SE 0.33), 0.50 to
+  0.55 +0.42 (3.24), 0.55 to 0.85 +0.06 (0.47).
