@@ -11,13 +11,13 @@ It reads only files already pinned in this repository. Nothing is fetched and no
 
 ## What it shows
 
-**Operating cash flow fell $26.3B from Q1 to Q2 FY2027 while earnings rose. Two items explain more
-than all of it.**
+**Operating cash flow fell $26.3B from Q1 to Q2 FY2027 while earnings rose. Two items are larger
+than the whole fall.**
 
 | Change in operating cash flow, Q1 to Q2 | USD millions |
 |---|---|
 | Earnings before working capital | +7,985 |
-| Customers taking longer to pay | −20,435 |
+| Receivables residual (constant AR/revenue assumption; includes shipment timing and payment terms) | −20,435 |
 | Income tax: accrued in Q1, paid down in Q2 | −13,401 |
 | Prepayments to suppliers and other assets | −4,514 |
 | Inventory | −1,364 |
@@ -28,9 +28,10 @@ than all of it.**
 - **The tax part is timing.** Implied cash taxes were about $1.2B in Q1 and $17.1B in Q2, against tax
   expense of $11.6B and $11.8B. The 10-Q says there were no estimated tax payments in Q1 and two federal payments in Q2.
   The amounts are an estimate, because the 10-Q does not report income taxes paid.
-- **The slower payment is not shown to be temporary.** Receivables grew $15.1B more than sales growth
-  explains in Q2, and another $5.1B in Q3. NVIDIA names extended payment terms as one cause. How long
-  they last is not disclosed, so the item is marked unknown and cannot be given a multiple.
+- **The receivables residual is not a measure of slower payment.** It is what is left after assuming
+  receivables grow in line with revenue: $15.1B in Q2 and $5.1B in Q3. For Q3 NVIDIA names two causes,
+  shipment timing within the quarter and extended payment terms, and does not split them. How long
+  either lasts is unknown, so the item cannot be given a multiple.
 - **At least 7.8% of H1 revenue ($13.9B of $177.8B) was paid or billed before it was recognized.** The
   rest did not pass through deferred revenue.
 - **None of the 26 demand records in the ledger can be tied to NVIDIA revenue.** Each lists what is
@@ -54,7 +55,8 @@ than all of it.**
 | FCFF (before financing) | 48,222 | 21,175 | 69,396 |
 | FCFE (after financing) | UNAVAILABLE | UNAVAILABLE | 94,791 |
 
-H1 FCFE includes $24.9B of new debt, so it is not a run rate. Net cash at 2026-07-26 was $23,220M.
+H1 FCFE includes $24.9B of net new debt, so it is not a run rate. The 10-Q's financing lines add to
+their reported total with no debt repayment among them, and debt rose by the same amount to within $2M. Net cash at 2026-07-26 was $23,220M.
 Frozen v2 multiplies NVIDIA's own figure, which includes interest income, and then adds the cash that
 earns that interest. In H1 the two bases differ by 0.7%, so v2's results barely depend on it.
 
@@ -70,8 +72,8 @@ earns that interest. In H1 the two bases differ by 0.7%, so v2's results barely 
   should no longer be relied on. Published summaries of the 10-Q say it reports no misstatement in
   earlier results. That sentence was not checked in the filing. The Q1 and Q2 figures here come from
   the filings as first made.
-- **Growth or slower payment** is a split by arithmetic: it holds receivable days constant between
-  quarters. Shipment timing inside a quarter lands in the "slower payment" part.
+- **The receivables split is arithmetic**, not an observation: it holds receivable days constant between
+  quarters.
 - **Interest is taxed at the effective rate**, which is an assumption.
 - **Do not use for earlier dates.** `built_at` is when this companion first existed. A replay of an
   earlier decision must not read it.

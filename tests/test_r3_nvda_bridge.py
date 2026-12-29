@@ -88,7 +88,7 @@ def test_second_quarter_cash_drop_is_split_into_named_parts(companion):
     swing = companion["q1_to_q2_operating_cash_flow_swing"]
     assert swing["total"] == 24077 - 50344 == sum(swing["parts"].values())
     assert swing["parts"]["income_tax_accrued_not_yet_paid"] == (5206 - 10638) - (10638 - 2669)
-    assert swing["parts"]["receivables_from_slower_or_faster_payment"] == -20435
+    assert swing["parts"]["receivables_residual"] == -20435
     taxes = [companion["periods"][p]["cash_timing"]["cash_taxes_implied"]["value"] for p in ("Q1", "Q2", "H1")]
     assert taxes[0] + taxes[1] == pytest.approx(taxes[2], abs=b.ROUNDING)
 
@@ -136,6 +136,27 @@ def test_cash_flow_conventions(companion):
     assert companion["valuation_convention"]["value_per_share"]["value"] is None
 
 
+def test_net_borrowing_subtracts_repayments_and_must_match_the_balance_sheet(companion):
+    borrowed = companion["periods"]["H1"]["conventions"]["fcfe"]["net_borrowing"]
+    assert borrowed["value"] == 24896 and borrowed["repayments"] == {}
+    assert borrowed["debt_change_not_from_cash"] == (33366 - 8468) - 24896
+    lines = {"Proceeds related to issuance of debt, net of costs": 500, "Repayment of debt": -200, "Dividends paid": -9}
+    debt = {"value": 1000}, {"value": 1300}
+    result = b.net_borrowing(lines, *debt)
+    assert result["value"] == 300 and result["repayments"] == {"Repayment of debt": -200}
+    del lines["Repayment of debt"]
+    assert b.net_borrowing(lines, *debt)["value"] is None
+
+
+def test_financing_section_adds_to_the_reported_total():
+    lines = b.financing_section(inputs()[1])
+    assert sum(lines.values()) == -27459
+    changed = inputs()[1].replace(b"24,896", b"24,000")
+    assert changed != inputs()[1]
+    with pytest.raises(ValueError, match="do not add"):
+        b.financing_section(changed)
+
+
 def test_net_cash_is_added_once_and_only_to_fcff():
     flow = {"value": 100.0, "persistence": b.PERSISTENT, "evidence": "synthetic"}
     common = {"multiple": 10, "shares": 10}
@@ -155,6 +176,10 @@ def test_net_cash_is_added_once_and_only_to_fcff():
 # criterion 2
 
 
+def usd(value, unit="millions"):
+    return {"value": value, "currency": "USD", "unit": unit}
+
+
 def lot(**changes):
     base = {
         "ledger_ids": ["synthetic"],
@@ -162,10 +187,11 @@ def lot(**changes):
         "view": "direct",
         "period_start": "2026-07-27",
         "period_end": "2026-10-25",
-        "nvidia_consideration": 100,
+        "nvidia_consideration": usd(100),
         "milestone": "delivered",
-        "recognition_rule": "point in time on delivery",
-        "cancellation_rights": "none after delivery",
+        "milestone_date": "2026-09-01",
+        "recognition_rule": "on_delivery",
+        "cancellation_rights": "none_after_delivery",
         "scenario_assumption": "none, observed",
     }
     return {**base, **changes}
@@ -174,7 +200,7 @@ def lot(**changes):
 def test_direct_and_channel_views_of_one_lot_count_once():
     assert b.recognised_revenue([lot(), lot(view="channel")])["value"] == 100
     assert b.recognised_revenue([lot(), lot(lot_id="lot-2")])["value"] == 200
-    conflict = b.recognised_revenue([lot(), lot(view="channel", nvidia_consideration=120)])
+    conflict = b.recognised_revenue([lot(), lot(view="channel", nvidia_consideration=usd(120))])
     assert conflict["value"] is None and "disagree" in conflict["missing"][0]
 
 
@@ -182,6 +208,45 @@ def test_direct_and_channel_views_of_one_lot_count_once():
 def test_each_missing_term_makes_the_total_unavailable(field):
     result = b.recognised_revenue([lot(), lot(**{"lot_id": "lot-2", field: None})])
     assert result["value"] is None and field in result["missing"][0]
+
+
+def test_units_are_normalized_and_an_amount_without_them_is_refused():
+    assert b.recognise_driver(lot(nvidia_consideration=usd(100, "ones")))["value"] == 0.0001
+    assert b.recognise_driver(lot(nvidia_consideration=usd(0.1, "billions")))["value"] == 100
+    same = [lot(), lot(view="channel", nvidia_consideration=usd(0.1, "billions"))]
+    assert b.recognised_revenue(same)["value"] == 100
+    differs = [lot(), lot(view="channel", nvidia_consideration=usd(100, "ones"))]
+    assert b.recognised_revenue(differs)["value"] is None
+    for bad in (100, {"value": 100, "currency": "USD"}, {**usd(100), "currency": "EUR"}, usd(-1), usd(True)):
+        assert b.recognise_driver(lot(nvidia_consideration=bad))["value"] is None
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"recognition_rule": "on_acceptance"},
+        {"cancellation_rights": "none_after_acceptance"},
+        {"cancellation_rights": "cancellable"},
+        {"recognition_rule": "as agreed"},
+        {"view": "press"},
+        {"period_end": "2026-13-45"},
+        {"period_start": "2026-7-27"},
+        {"period_start": "2026-10-25", "period_end": "2026-07-27"},
+        {"milestone_date": "2026-11-01"},
+    ],
+)
+def test_unmet_or_unknown_terms_are_unavailable(changes):
+    result = b.recognise_driver(lot(**changes))
+    assert result["value"] is None and result["missing"]
+
+
+def test_acceptance_terms_are_met_by_acceptance_and_conflicting_terms_are_refused():
+    strict = {"recognition_rule": "on_acceptance", "cancellation_rights": "none_after_acceptance"}
+    assert b.recognise_driver(lot(milestone="accepted", **strict))["value"] == 100
+    accepted = lot(milestone="accepted")
+    for field, term in strict.items():
+        conflict = b.recognised_revenue([accepted, {**accepted, "view": "channel", field: term}])
+        assert conflict["value"] is None and "disagree" in conflict["missing"][0]
 
 
 def test_undelivered_lots_and_nvidia_obligations_are_not_revenue():
@@ -237,7 +302,7 @@ def test_third_quarter_uses_only_transcribed_figures(companion):
     q3 = companion["q3_partial"]
     for fact in q3["reported"].values():
         assert fact["quote"] in text and fact["source_sha256"] in text
-    moved = q3["receivables_from_growth"]["value"] + q3["receivables_from_slower_or_faster_payment"]["value"]
+    moved = q3["receivables_at_constant_days"]["value"] + q3["receivables_residual"]["value"]
     assert moved == -(81033 - 63059)
     assert q3["operating_bridge"]["value"] is None
 

@@ -14,11 +14,13 @@ Units are USD millions unless a field says otherwise.
 from __future__ import annotations
 
 import argparse
+from datetime import date
 import gzip
 import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import sys
 from typing import Any, Iterable
 
@@ -109,12 +111,21 @@ DRIVER_REQUIRED = (
     "period_end",
     "nvidia_consideration",
     "milestone",
+    "milestone_date",
     "recognition_rule",
     "cancellation_rights",
     "scenario_assumption",
 )
 VIEWS = ("direct", "channel", "end_customer")
-MILESTONES = ("delivered", "accepted")
+#: Milestones that satisfy each supported term. Any other wording is refused, not guessed.
+RECOGNITION_RULES = {"on_delivery": ("delivered", "accepted"), "on_acceptance": ("accepted",)}
+CANCELLATION_ENDS = {"none_after_delivery": ("delivered", "accepted"), "none_after_acceptance": ("accepted",)}
+USD_MILLIONS_PER = {"ones": 1e-6, "thousands": 1e-3, "millions": 1.0, "billions": 1e3}
+#: Debt can drift from cash borrowed by discount accretion; more than this is unexplained.
+DEBT_TOLERANCE = 10
+RECEIVABLES_RESIDUAL_LABEL = (
+    "receivables residual (constant AR/revenue assumption; includes shipment timing and payment terms)"
+)
 
 
 def unavailable(*missing: str) -> dict[str, Any]:
@@ -279,12 +290,13 @@ def cash_timing(
         at_same_days = opening["accounts_receivable"]["value"] * income["revenue"]["value"] / prior_revenue["value"]
         growth = -round(at_same_days - opening["accounts_receivable"]["value"])
         days = -(change["accounts_receivable"]) - growth
-        parts["receivables_from_growth"] = {
+        parts["receivables_at_constant_days"] = {
             **derived(growth, "opening receivables x (revenue / prior-quarter revenue - 1), sign reversed"),
             "persistence": UNKNOWN,
         }
-        parts["receivables_from_slower_or_faster_payment"] = {
-            **derived(days, "balance change not explained by growth, sign reversed"),
+        parts["receivables_residual"] = {
+            **derived(days, "balance change less the constant-days part, sign reversed"),
+            "label": RECEIVABLES_RESIDUAL_LABEL,
             "persistence": UNKNOWN,
         }
         parts["receivables_balance_vs_cash_flow_line"] = {
@@ -380,6 +392,50 @@ def capitalise(flow: dict[str, Any], multiple: float) -> float:
 # ---------------------------------------------------------------- criterion 5
 
 
+def financing_section(filing_html: bytes) -> dict[str, int]:
+    """Every current-period financing line of the pinned 10-Q; it must add to the reported total."""
+    parser = Rows()
+    parser.feed(filing_html.decode("utf-8"))
+    starts = [i for i, row in enumerate(parser.rows) if row.startswith("Cash flows from financing activities:")]
+    if len(starts) != 1:
+        raise ValueError("ambiguous financing section")
+    lines: dict[str, int] = {}
+    for row in parser.rows[starts[0] + 1 :]:
+        match = re.match(r"^(.+?)\s+\$?\s*(\(\s*[\d,]+\s*\)|[\d,]+|\u2014)(?=\s|$)", row)
+        if not match:
+            raise ValueError(f"unreadable financing line: {row!r}")
+        label, text = match[1], match[2]
+        digits = re.sub(r"\D", "", text)
+        value = int(digits or 0) * (-1 if text.startswith("(") else 1)
+        if label.startswith("Net cash used in financing activities"):
+            if sum(lines.values()) != value:
+                raise ValueError("financing lines do not add to the reported total")
+            return lines
+        if label in lines:
+            raise ValueError(f"repeated financing line: {label}")
+        lines[label] = value
+    raise ValueError("financing total not found")
+
+
+def net_borrowing(lines: dict[str, int], opening_debt: dict[str, Any], closing_debt: dict[str, Any]) -> dict[str, Any]:
+    """Cash borrowed less cash repaid, checked against the change in debt on the balance sheet."""
+    proceeds = {k: v for k, v in lines.items() if re.search(r"issuance of (debt|notes)|borrowing", k, re.I) and v > 0}
+    repaid = {k: v for k, v in lines.items() if re.search(r"\b(debt|notes|borrowings?)\b", k, re.I) and v < 0}
+    if opening_debt["value"] is None or closing_debt["value"] is None:
+        return unavailable("opening and closing debt")
+    net = sum(proceeds.values()) + sum(repaid.values())
+    unexplained = closing_debt["value"] - opening_debt["value"] - net
+    if abs(unexplained) > DEBT_TOLERANCE:
+        return unavailable(f"an explanation for USD {unexplained}M of debt change outside the financing lines")
+    return {
+        **derived(net, "debt proceeds, net of costs, less debt repayments"),
+        "proceeds": proceeds,
+        "repayments": repaid,
+        "repayment_evidence": "listed financing lines add to the reported total; debt change matches the net",
+        "debt_change_not_from_cash": unexplained,
+    }
+
+
 def cash_flow_conventions(
     income: dict[str, dict[str, Any]],
     cash: dict[str, dict[str, Any]],
@@ -403,8 +459,10 @@ def cash_flow_conventions(
     else:
         fcfe = derived(
             c["cfo"] + c["capex"] + c["principal"] + net_borrowing["value"],
-            "operating cash flow - capex - principal payments + net borrowing",
+            "operating cash flow - capex - principal payments on property and equipment + net borrowing",
         )
+        fcfe["net_borrowing"] = net_borrowing
+        fcfe["principal_payments"] = "financing of property and equipment; not debt repayment, deducted once"
     return {
         "issuer_free_cash_flow": derived(
             c["cfo"] + c["capex"] + c["principal"],
@@ -444,27 +502,60 @@ def equity_value_per_share(
 # ---------------------------------------------------------------- criterion 2
 
 
+def _iso_date(value: Any) -> date | None:
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _usd_millions(amount: Any) -> float | None:
+    """A stated USD amount in millions. No currency or no unit means no amount."""
+    if not isinstance(amount, dict) or amount.get("currency") != "USD":
+        return None
+    value, unit = amount.get("value"), amount.get("unit")
+    if unit not in USD_MILLIONS_PER or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return round(value * USD_MILLIONS_PER[unit], 6)
+
+
 def recognise_driver(driver: dict[str, Any]) -> dict[str, Any]:
-    """Revenue from one delivery lot, or UNAVAILABLE with every missing term named."""
-    missing = [name for name in DRIVER_REQUIRED if driver.get(name) in (None, "", [])]
+    """Revenue from one delivery lot in USD millions, or UNAVAILABLE with every problem named."""
     if driver.get("nvidia_obligation"):
         raise ValueError("NVIDIA's own purchase obligation can never be NVIDIA revenue")
+    missing = [name for name in DRIVER_REQUIRED if driver.get(name) in (None, "", [])]
     if missing:
         return unavailable(*missing)
+    problems = []
     if driver["view"] not in VIEWS:
-        raise ValueError(f"unknown view {driver['view']!r}")
-    if driver["milestone"] not in MILESTONES:
-        return unavailable("a delivered or accepted milestone")
-    amount = _number(driver["nvidia_consideration"], "nvidia_consideration")
-    if amount < 0:
-        raise ValueError("nvidia_consideration must not be negative")
-    if driver["period_start"] > driver["period_end"]:
-        raise ValueError("driver period ends before it starts")
-    return derived(amount, "NVIDIA consideration for a delivered lot, under the stated recognition rule")
+        problems.append("a supported view")
+    amount = _usd_millions(driver["nvidia_consideration"])
+    if amount is None:
+        problems.append("nvidia_consideration as a non-negative USD value with its unit")
+    start, end, reached = (_iso_date(driver[k]) for k in ("period_start", "period_end", "milestone_date"))
+    if start is None or end is None or reached is None:
+        problems.append("valid ISO dates")
+    elif start > end:
+        problems.append("a period that starts before it ends")
+    elif not start <= reached <= end:
+        problems.append("a milestone reached inside the period")
+    for field, terms in (("recognition_rule", RECOGNITION_RULES), ("cancellation_rights", CANCELLATION_ENDS)):
+        if driver[field] not in terms:
+            problems.append(f"a supported {field}")
+        elif driver["milestone"] not in terms[driver[field]]:
+            problems.append(f"a milestone that satisfies {field} {driver[field]}")
+    if problems:
+        return unavailable(*problems)
+    return {**derived(amount, "NVIDIA consideration for a lot that met its recognition terms"), "unit": "USD millions"}
 
 
 def recognised_revenue(drivers: Iterable[dict[str, Any]]) -> dict[str, Any]:
-    """Total over distinct lots. One lot seen by several parties counts once, if they agree."""
+    """Total over distinct lots. One lot seen by several parties counts once, if every term agrees."""
+    terms = ("period_start", "period_end", "milestone", "milestone_date", "recognition_rule", "cancellation_rights")
     lots: dict[str, tuple] = {}
     missing: list[str] = []
     for index, driver in enumerate(drivers):
@@ -473,12 +564,12 @@ def recognised_revenue(drivers: Iterable[dict[str, Any]]) -> dict[str, Any]:
         if result["value"] is None:
             missing.append(f"{name}: {', '.join(result['missing'])}")
             continue
-        seen = (result["value"], driver["period_start"], driver["period_end"])
+        seen = (result["value"], *(driver[term] for term in terms))
         if lots.setdefault(name, seen) != seen:
-            missing.append(f"{name}: direct and channel views disagree")
+            missing.append(f"{name}: views disagree on amount, period or recognition terms")
     if missing or not lots:
         return unavailable(*(missing or ["a delivery lot with NVIDIA dollars"]))
-    return derived(sum(value for value, _, _ in lots.values()), "sum over distinct lots")
+    return derived(sum(lot[0] for lot in lots.values()), "sum over distinct lots, USD millions")
 
 
 def ledger_drivers(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -504,6 +595,7 @@ def ledger_drivers(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "period_end": record["timing"]["end"],
             "nvidia_consideration": None,
             "milestone": "delivered" if record["stage"] == "delivery" else None,
+            "milestone_date": None,
             "recognition_rule": None,
             "cancellation_rights": None,
             "scenario_assumption": None,
@@ -546,6 +638,9 @@ def build(facts_raw: bytes, filing_raw: bytes, cash_raw: bytes, ledger_raw: byte
         raise ValueError("prior-quarter revenue must be in millions")
     prior_revenue = {"Q1": {"value": prior["value"]}, "Q2": income["Q1"]["revenue"], "H1": None}
 
+    debt = [
+        read_fact(facts, NET_CASH["total_debt"], None, *BALANCE_DATES[name]) for name in (OPENING["H1"], "H1")
+    ]
     periods: dict[str, Any] = {}
     for period, (start, end, accn) in PERIODS.items():
         cash = cash_facts[period]
@@ -553,9 +648,10 @@ def build(facts_raw: bytes, filing_raw: bytes, cash_raw: bytes, ledger_raw: byte
         if abs(cash["net_income"]["value"] - income[period]["net_income"]["value"]) > ROUNDING:
             raise ValueError(f"{period} net income differs between the two sources")
         operating = operating_bridge(income[period])
-        issued = read_fact(facts, "ProceedsFromDebtNetOfIssuanceCosts", start, end, accn)
-        if period == "Q2":
-            issued = unavailable("a three-month debt proceeds line (the 10-Q reports six months only)")
+        if period == "H1":
+            borrowed = net_borrowing(financing_section(filing_raw), *debt)
+        else:
+            borrowed = unavailable("a pinned three-month financing section")
         periods[period] = {
             "period_start": start,
             "period_end": end,
@@ -570,7 +666,7 @@ def build(facts_raw: bytes, filing_raw: bytes, cash_raw: bytes, ledger_raw: byte
                     operating["derived"]["effective_tax_rate"]["value"],
                     "interest taxed at the period's effective rate; the true marginal rate is not disclosed",
                 ),
-                issued,
+                borrowed,
             ),
         }
 
@@ -625,8 +721,12 @@ def build(facts_raw: bytes, filing_raw: bytes, cash_raw: bytes, ledger_raw: byte
             "period_start": "2026-07-27",
             "period_end": "2026-10-25",
             "reported": q3,
-            "receivables_from_growth": derived(growth, "as in cash_timing, against Q2"),
-            "receivables_from_slower_or_faster_payment": derived(days, "as in cash_timing, against Q2"),
+            "receivables_at_constant_days": derived(growth, "as in cash_timing, against Q2"),
+            "receivables_residual": {
+                **derived(days, "as in cash_timing, against Q2"),
+                "label": RECEIVABLES_RESIDUAL_LABEL,
+                "persistence": UNKNOWN,
+            },
             "operating_bridge": unavailable("pinned Q3 income statement"),
             "tax_and_other_timing": unavailable("pinned Q3 balance sheet and cash flow statement"),
         },
@@ -671,7 +771,7 @@ def build(facts_raw: bytes, filing_raw: bytes, cash_raw: bytes, ledger_raw: byte
                 "orders_over_one_year_not_yet_recognized": rpo,
                 "customer_prepayments_and_deferred_revenue_held": roll["closing"],
             },
-            "assumed": ["tax rate on interest", "receivable days held constant when splitting growth from payment speed"],
+            "assumed": ["tax rate on interest", "receivable days held constant when splitting receivables growth"],
             "unknown": {
                 "order_book_of_one_year_or_less": unavailable("NVIDIA does not disclose it"),
                 "h1_revenue_traced_to_a_named_commitment": recognised_revenue([]),
@@ -680,8 +780,8 @@ def build(facts_raw: bytes, filing_raw: bytes, cash_raw: bytes, ledger_raw: byte
                 ),
                 "ledger_drivers": len(drivers),
                 "gross_margin_by_product": unavailable("NVIDIA does not disclose it"),
-                "how_long_slower_customer_payment_lasts": unavailable(
-                    "receivables by payment term", "due dates on the extended-term agreements"
+                "what_is_in_the_receivables_residual": unavailable(
+                    "receivables by payment term", "shipment dates within each quarter"
                 ),
             },
         },

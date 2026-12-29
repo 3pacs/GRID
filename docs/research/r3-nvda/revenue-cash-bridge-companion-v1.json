@@ -193,7 +193,7 @@
  "coverage": {
   "assumed": [
    "tax rate on interest",
-   "receivable days held constant when splitting growth from payment speed"
+   "receivable days held constant when splitting receivables growth"
   ],
   "known": {
    "customer_prepayments_and_deferred_revenue_held": {
@@ -231,21 +231,21 @@
     "status": "UNAVAILABLE",
     "value": null
    },
-   "how_long_slower_customer_payment_lasts": {
-    "kind": "unknown",
-    "missing": [
-     "receivables by payment term",
-     "due dates on the extended-term agreements"
-    ],
-    "status": "UNAVAILABLE",
-    "value": null
-   },
    "ledger_drivers": 26,
    "ledger_drivers_without_nvidia_dollars": 26,
    "order_book_of_one_year_or_less": {
     "kind": "unknown",
     "missing": [
      "NVIDIA does not disclose it"
+    ],
+    "status": "UNAVAILABLE",
+    "value": null
+   },
+   "what_is_in_the_receivables_residual": {
+    "kind": "unknown",
+    "missing": [
+     "receivables by payment term",
+     "shipment dates within each quarter"
     ],
     "status": "UNAVAILABLE",
     "value": null
@@ -338,8 +338,20 @@
    },
    "conventions": {
     "fcfe": {
-     "formula": "operating cash flow - capex - principal payments + net borrowing",
+     "formula": "operating cash flow - capex - principal payments on property and equipment + net borrowing",
      "kind": "derived",
+     "net_borrowing": {
+      "debt_change_not_from_cash": 2,
+      "formula": "debt proceeds, net of costs, less debt repayments",
+      "kind": "derived",
+      "proceeds": {
+       "Proceeds related to issuance of debt, net of costs": 24896
+      },
+      "repayment_evidence": "listed financing lines add to the reported total; debt change matches the net",
+      "repayments": {},
+      "value": 24896
+     },
+     "principal_payments": "financing of property and equipment; not debt repayment, deducted once",
      "value": 94791
     },
     "fcff": {
@@ -586,21 +598,22 @@
       "persistence": "unknown",
       "value": -406
      },
+     "receivables_at_constant_days": {
+      "formula": "opening receivables x (revenue / prior-quarter revenue - 1), sign reversed",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": -7616
+     },
      "receivables_balance_vs_cash_flow_line": {
       "formula": "cash-flow line less balance-sheet change",
       "kind": "derived",
       "persistence": "unknown",
       "value": 1
      },
-     "receivables_from_growth": {
-      "formula": "opening receivables x (revenue / prior-quarter revenue - 1), sign reversed",
+     "receivables_residual": {
+      "formula": "balance change less the constant-days part, sign reversed",
       "kind": "derived",
-      "persistence": "unknown",
-      "value": -7616
-     },
-     "receivables_from_slower_or_faster_payment": {
-      "formula": "balance change not explained by growth, sign reversed",
-      "kind": "derived",
+      "label": "receivables residual (constant AR/revenue assumption; includes shipment timing and payment terms)",
       "persistence": "unknown",
       "value": 5372
      },
@@ -616,7 +629,7 @@
     "fcfe": {
      "kind": "unknown",
      "missing": [
-      "ProceedsFromDebtNetOfIssuanceCosts for 2026-01-26..2026-04-26 in 0001045810-26-000052"
+      "a pinned three-month financing section"
      ],
      "status": "UNAVAILABLE",
      "value": null
@@ -865,21 +878,22 @@
       "persistence": "unknown",
       "value": 2370
      },
+     "receivables_at_constant_days": {
+      "formula": "opening receivables x (revenue / prior-quarter revenue - 1), sign reversed",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": -7286
+     },
      "receivables_balance_vs_cash_flow_line": {
       "formula": "cash-flow line less balance-sheet change",
       "kind": "derived",
       "persistence": "unknown",
       "value": 2
      },
-     "receivables_from_growth": {
-      "formula": "opening receivables x (revenue / prior-quarter revenue - 1), sign reversed",
+     "receivables_residual": {
+      "formula": "balance change less the constant-days part, sign reversed",
       "kind": "derived",
-      "persistence": "unknown",
-      "value": -7286
-     },
-     "receivables_from_slower_or_faster_payment": {
-      "formula": "balance change not explained by growth, sign reversed",
-      "kind": "derived",
+      "label": "receivables residual (constant AR/revenue assumption; includes shipment timing and payment terms)",
       "persistence": "unknown",
       "value": -15063
      },
@@ -895,7 +909,7 @@
     "fcfe": {
      "kind": "unknown",
      "missing": [
-      "a three-month debt proceeds line (the 10-Q reports six months only)"
+      "a pinned three-month financing section"
      ],
      "status": "UNAVAILABLE",
      "value": null
@@ -1102,9 +1116,9 @@
    "inventory": -1364,
    "long_term_income_tax_payable": -100,
    "other_accrued_liabilities": 2776,
+   "receivables_at_constant_days": 330,
    "receivables_balance_vs_cash_flow_line": 1,
-   "receivables_from_growth": 330,
-   "receivables_from_slower_or_faster_payment": -20435,
+   "receivables_residual": -20435,
    "supplier_prepayments_and_other_assets": -4514
   },
   "total": -26267
@@ -1120,14 +1134,16 @@
   },
   "period_end": "2026-10-25",
   "period_start": "2026-07-27",
-  "receivables_from_growth": {
+  "receivables_at_constant_days": {
    "formula": "as in cash_timing, against Q2",
    "kind": "derived",
    "value": -12860
   },
-  "receivables_from_slower_or_faster_payment": {
+  "receivables_residual": {
    "formula": "as in cash_timing, against Q2",
    "kind": "derived",
+   "label": "receivables residual (constant AR/revenue assumption; includes shipment timing and payment terms)",
+   "persistence": "unknown",
    "value": -5114
   },
   "reported": {
@@ -1188,6 +1204,7 @@
       "lot_id",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1218,6 +1235,7 @@
       "period_start",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1248,6 +1266,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1278,6 +1297,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1306,6 +1326,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1332,6 +1353,7 @@
       "lot_id",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1359,6 +1381,7 @@
       "period_start",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1388,6 +1411,7 @@
       "period_start",
       "period_end",
       "nvidia_consideration",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1417,6 +1441,7 @@
       "period_start",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1447,6 +1472,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1478,6 +1504,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1507,6 +1534,7 @@
       "lot_id",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1536,6 +1564,7 @@
       "lot_id",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1564,6 +1593,7 @@
       "lot_id",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1594,6 +1624,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1625,6 +1656,7 @@
       "period_start",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1655,6 +1687,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1686,6 +1719,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1714,6 +1748,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1743,6 +1778,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1770,6 +1806,7 @@
       "period_start",
       "period_end",
       "nvidia_consideration",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1798,6 +1835,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1829,6 +1867,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1857,6 +1896,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1887,6 +1927,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
@@ -1916,6 +1957,7 @@
       "period_end",
       "nvidia_consideration",
       "milestone",
+      "milestone_date",
       "recognition_rule",
       "cancellation_rights",
       "scenario_assumption"
