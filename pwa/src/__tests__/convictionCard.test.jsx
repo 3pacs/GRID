@@ -1,7 +1,10 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { ConvictionCard, summarizeDecision, tickerFromNode } from '../canvas/panels/DetailPanel.jsx';
+import {
+    ConvictionCard, VERDICT_COLORS, modelCounts, summarizeDecision, tickerFromNode,
+} from '../canvas/panels/DetailPanel.jsx';
+import { colors } from '../styles/shared.js';
 
 vi.mock('../api.js', () => ({
     api: { getConvictionDecision: vi.fn() },
@@ -67,6 +70,16 @@ describe('summarizeDecision', () => {
     });
 });
 
+describe('modelCounts', () => {
+    it('says which models the counts cover when they are not all of them', () => {
+        expect(modelCounts({ up: 6, down: 3, neutral: 1, total: 14 })).toBe('6 up, 3 down of the 10 heaviest (14 in all)');
+        expect(modelCounts({ up: 6, down: 3, neutral: 1, total: 10 })).toBe('6 up, 3 down of 10');
+        expect(modelCounts({ up: 0, down: 0, neutral: 0, total: 0 })).toBe('0 up, 0 down of 0');
+        expect(modelCounts({ up: 0, down: 0, neutral: 0, total: null })).toBe('unknown');
+        expect(modelCounts(undefined)).toBe('unknown');
+    });
+});
+
 describe('ConvictionCard', () => {
     it('runs the stack on demand at the chosen horizon and renders the verdict and why', async () => {
         const fetchDecision = vi.fn().mockResolvedValue(DECISION);
@@ -92,6 +105,15 @@ describe('ConvictionCard', () => {
         render(<ConvictionCard ticker="NVDA" fetchDecision={fetchDecision} />);
         fireEvent.click(screen.getByText('Run stack'));
         await waitFor(() => expect(screen.getByText('stack down')).toBeTruthy());
+        expect(screen.getByText('stack down')).toHaveStyle({ color: colors.red });
+    });
+
+    it.each([
+        ['high', 'HIGH'], ['medium', 'MEDIUM'], ['low', 'LOW'], ['no_trade', 'NO TRADE'],
+    ])('gives the %s verdict a colour of its own', async (verdict, label) => {
+        await runCard({ unified_verdict: verdict });
+        expect(VERDICT_COLORS[verdict]).toMatch(/^#[0-9A-F]{6}$/i);
+        expect(screen.getByText(label)).toHaveStyle({ color: VERDICT_COLORS[verdict] });
     });
 
     const runCard = async (extra) => {

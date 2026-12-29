@@ -562,11 +562,11 @@ function ActorDetail({ node }) {
 
 const HORIZON_CHOICES = [7, 30, 90, 180];
 
-const VERDICT_COLORS = {
-    high: colors.success,
-    medium: colors.warning,
-    low: colors.textMuted,
-    no_trade: colors.danger,
+export const VERDICT_COLORS = {
+    high: colors.green,
+    medium: colors.yellow,
+    low: colors.text,
+    no_trade: colors.red,
 };
 
 export function tickerFromNode(node) {
@@ -612,13 +612,22 @@ const LEAN_LABELS = {
 
 const LEAN_STATUS_LABELS = { partial: 'partial', no_known_gaps: 'no known gaps' };
 
+// The server counts the directions of the heaviest votes only, up to ten, so
+// the counts say which models they cover when that isn't all of them.
+export function modelCounts({ up, down, neutral, total } = {}) {
+    if (total == null) return 'unknown';
+    const counted = up + down + neutral;
+    return counted < total
+        ? `${up} up, ${down} down of the ${counted} heaviest (${total} in all)`
+        : `${up} up, ${down} down of ${total}`;
+}
+
 // Two answers the verdict folds into one: which way GRID leans, and whether
 // it issued a ticket. Whatever the server sends as null reads "unknown".
 export function LeanAndTicket({ lean, ticketStatus }) {
     if (!lean || !ticketStatus) return null;
     const { label, color } = LEAN_LABELS[lean.direction] || LEAN_LABELS.unknown;
     const support = lean.raw_signed_support;
-    const models = lean.models || {};
     const gaps = [
         ['checks', lean.missing?.checks],
         ['layers', lean.missing?.layers],
@@ -628,7 +637,7 @@ export function LeanAndTicket({ lean, ticketStatus }) {
     const rows = [
         ['Raw support (-1 to 1, not a probability)',
             support != null ? `${support > 0 ? '+' : ''}${support.toFixed(2)}` : 'unknown'],
-        ['Models', models.total != null ? `${models.up} up, ${models.down} down of ${models.total}` : 'unknown'],
+        ['Models', modelCounts(lean.models || undefined)],
         ['Calibrated probability',
             lean.base_probability != null ? `${(lean.base_probability * 100).toFixed(0)}%` : 'unknown'],
         ['Input age', lean.input_age_hours != null ? `${lean.input_age_hours.toFixed(1)}h` : 'unknown'],
@@ -722,7 +731,7 @@ export function ConvictionCard({ ticker, fetchDecision }) {
                     </div>
                 )}
                 {state.status === 'error' && (
-                    <div style={{ ...S.emptyText, marginTop: '8px', color: colors.danger }}>{state.error}</div>
+                    <div style={{ ...S.emptyText, marginTop: '8px', color: colors.red }}>{state.error}</div>
                 )}
                 {summary && (
                     <div style={{ marginTop: '10px' }} data-testid="conviction-result">
