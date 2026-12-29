@@ -20,6 +20,13 @@ value can leave through it.
 Same scanner rules and limits as ``tests/test_options_raw_read_guard.py``:
 string constants only (docstrings excluded). A table name assembled at run time
 is not seen.
+
+One such read is deliberate and pinned elsewhere: the admin-only confidence
+cells (``intelligence/admin_confidence.py``) read every forecast through
+``raw_confidence.fairly_graded_calls(include_private=True)``, which swaps the
+fragment for the plain table. ``tests/test_admin_confidence.py`` fails when any
+other caller asks for that, and when anything but the admin-only route reads
+what the build stores.
 """
 
 from __future__ import annotations
