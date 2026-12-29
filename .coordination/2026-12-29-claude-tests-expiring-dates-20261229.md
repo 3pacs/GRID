@@ -1,0 +1,3 @@
+- 2026-12-29 claude, branch `claude/tests-expiring-dates-20261229`, base origin/main 766e8aa5c. Tests only; no live code, no stored data.
+  - `tests/test_future_dated_reads_guard.py` planted its future row at the fixed date 2026-12-31. From 2026-12-31 00:00 UTC that row is not in the future, so the readers return it correctly and all 10 tests fail. A CI step runs this file and fails on a skip, so every pull request would have gone red. The future row is now 30 days after today; `_PAST` was already relative.
+  - Verified on a local PostgreSQL 16 with Python and the database both at 2026-12-31 UTC: 10 of 10 fail before, 10 of 10 pass after. They also pass at today's date, 2027-01-01 and 2027-01-04.
