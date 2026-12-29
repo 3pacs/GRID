@@ -248,12 +248,16 @@ class Index:
                 out.append((t, at, end, False))
             return out
 
+    def before(self, ticker: str, day: str) -> tuple[str, str] | None:
+        """The log's last rename into ``ticker`` by ``day``: (its day, the old ticker), or None."""
+        return max(((d, old) for old, new in self.renamed.items() for d, to in new.items() if to == ticker and d <= day),
+                   default=None)
+
     def names(self, symbol: str, day: str) -> set[str]:
         """Every ticker the member has had: back through the log's renames up to ``day``, and on from there."""
         out, t, at = {w[0] for w in self.walk(symbol, day)}, symbol, day
         while True:
-            back = max(((d, old) for old, new in self.renamed.items() for d, to in new.items() if to == t and d <= at),
-                       default=None)
+            back = self.before(t, at)
             if back is None or back[1] in out:
                 return out
             at, t = back
@@ -378,6 +382,8 @@ class Resolver:
         * another company held the file's ticker on ``day``, and no ticker passed straight from the filer to the owner
           (DOW became DWDP under a new parent, which then took DuPont's DD: that file starts with DuPont's prices)."""
         owner = self._owner(f)
+        if entity is None and (back := self.index.before(s, day)):   # its first filing under the new ticker came later
+            entity = self.identity.owner_of(back[1], _shift(back[0], -1))
         if owner is None or entity is None or owner == entity:
             return True, entity or owner
         rows, names = self.identity.tickers.get(owner, []), self.index.names(s, day)

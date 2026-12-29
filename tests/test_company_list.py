@@ -339,12 +339,13 @@ def test_a_ticker_passed_straight_to_the_new_parent_keeps_the_history(tmp_path):
     """Watson became Actavis (ACT), whose new parent kept ACT and then took Allergan's AGN."""
     stays = [*STAYS, ("WPI", "Watson", "2009-12-01", "2013-01-24"), ("ACT", "Actavis", "2013-01-24", "2015-06-15"),
              ("AGN", "Allergan plc", "2015-06-15", "2020-05-12")]
-    held = [*HELD, (60, "WPI", "2006-01-03", "2013-01-23"), (60, "ACT", "2013-01-24", "2013-09-30"), (61, "ACT", "2013-10-01", "2015-06-14"),
+    held = [*HELD, (60, "WPI", "2006-01-03", "2013-01-23"), (60, "ACT", "2013-03-04", "2013-09-30"), (61, "ACT", "2013-10-01", "2015-06-14"),
             (61, "AGN", "2015-06-15", "2020-05-11"), (62, "AGN", "2006-01-03", "2015-03-17")]
     cl = built(tmp_path, stays=stays, held=held, renames=[*RENAMES, ("2013-01-24", "WPI", "ACT"), ("2015-06-15", "ACT", "AGN")],
                files=[*FILES, (61, "AGN", "Allergan plc", "2009-01-02", "2020-05-08")])
-    assert [(on(cl, s, d)["perma"], on(cl, s, d)["cik"]) for s, d in (("WPI", "2010-01-04"), ("ACT", "2013-06-03"), ("ACT", "2014-01-03"))] == [
-        (perma(61), 60), (perma(61), 60), (perma(61), 61)]
+    assert [(on(cl, s, d)["perma"], on(cl, s, d)["cik"]) for s, d in (
+        ("WPI", "2010-01-04"), ("ACT", "2013-02-01"), ("ACT", "2013-06-03"), ("ACT", "2014-01-03"))] == [
+        (perma(61), 60), (perma(61), 60), (perma(61), 60), (perma(61), 61)]
 
 
 def test_a_name_matches_whatever_its_spaces_and_hyphens():
