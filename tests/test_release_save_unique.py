@@ -147,6 +147,16 @@ def test_keeps_a_release_with_a_symlink_of_its_own(box, capsys, to_folder):
     assert run(box, capsys) == (1, "not saved: it holds a symlink that the live release lacks")
 
 
+def test_keeps_a_release_whose_older_stash_is_its_own(box, capsys):
+    old, live, _archive = box
+    for text in ("older\n", "newer\n"):
+        write(old / "app.py", text)
+        git(old, "stash")
+    # The live release has the newest stash, which is all that refs/stash names.
+    git(live, "fetch", "-q", str(old), "refs/stash:refs/stash")
+    assert run(box, capsys) == (1, "not saved: it holds a commit that the live release lacks")
+
+
 def test_refuses_too_much_a_missing_archive_and_the_live_release(box, capsys, monkeypatch, tmp_path):
     old, live, archive = box
     write(old / "outputs/a.json", "0123456789")

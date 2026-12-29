@@ -91,9 +91,12 @@ def same(one: Path, other: Path) -> bool:
 
 
 def check_commits(release: Path, live: Path) -> None:
-    """Refuse when a ref or stash points at a commit the live release lacks."""
-    tips = sorted(set(git(release, "for-each-ref", "--format=%(objectname)").split()) | set(git(release, "rev-parse", "HEAD").split()))
-    known = git(live, "cat-file", "--batch-check", stdin="\n".join(tips) + "\n")
+    """Refuse when a ref or any stash points at a commit the live release lacks."""
+    tips = git(release, "for-each-ref", "--format=%(objectname)").split()
+    tips += git(release, "rev-parse", "HEAD").split()
+    # refs/stash is only the newest stash; the older ones are in its reflog.
+    tips += git(release, "stash", "list", "--format=%H").split()
+    known = git(live, "cat-file", "--batch-check", stdin="\n".join(sorted(set(tips))) + "\n")
     if any(line.endswith(" missing") for line in known.splitlines()):
         raise Refused("it holds a commit that the live release lacks")
 
