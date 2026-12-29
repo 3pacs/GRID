@@ -63,21 +63,21 @@ def engine():
 _SEQ = iter(range(1, 10**9))
 
 
-def _pred(eng, *, made: datetime, ticker="SPY", direction="UP", expiry: date = TODAY, conf=0.62, target=745.0,
+def _pred(eng, *, made: datetime, ticker="SPY", direction="CALL", expiry: date = TODAY, conf=0.62, target=745.0,
           entry=739.05, horizon=1, private=False, reason=None, verdict="pending", scored: datetime | None = None,
-          actual=None, move=None, pnl=None, model="momentum"):
+          actual=None, move=None, pnl=None, model="momentum", expected=None):
     with eng.begin() as c:
         c.execute(text(
             "INSERT INTO oracle_predictions (id, created_at, ticker, direction, target_price, entry_price, expiry,"
             " horizon_days, confidence, model_name, recording_policy, verdict, score_notes, flow_context, scored_at,"
-            " actual_price, actual_move_pct, pnl_pct) VALUES (:id, :at, :t, :d, :tp, :ep, :ex, :h, :c, :m,"
-            " 'oracle_forward_v2', :v, :n, :fc, :sc, :ap, :am, :pn)"),
+            " actual_price, actual_move_pct, pnl_pct, expected_move_pct) VALUES (:id, :at, :t, :d, :tp, :ep, :ex, :h, :c, :m,"
+            " 'oracle_forward_v2', :v, :n, :fc, :sc, :ap, :am, :pn, :em)"),
             {"id": f"p{next(_SEQ):08d}", "at": _ts(made), "t": ticker, "d": direction,
              "tp": None if direction == "NONE" else target, "ep": None if direction == "NONE" else entry,
              "ex": expiry.isoformat(), "h": horizon, "c": None if direction == "NONE" else conf, "m": model,
              "v": "no_data" if direction == "NONE" else verdict, "n": reason,
              "fc": json.dumps({"private_use": "schwab"} if private else {}),
-             "sc": _ts(scored) if scored else None, "ap": actual, "am": move, "pn": pnl})
+             "sc": _ts(scored) if scored else None, "ap": actual, "am": move, "pn": pnl, "em": expected})
 
 
 def _session():
@@ -95,7 +95,7 @@ def _forecasts(eng, **kw):
 
 def test_forecasts_listed_with_source_age_and_schwab_label(engine):
     _pred(engine, made=AS_OF - timedelta(hours=3), ticker="SPY", conf=0.7, private=True)
-    _pred(engine, made=AS_OF - timedelta(hours=5), ticker="QQQ", direction="DOWN", conf=0.55, target=480, entry=490)
+    _pred(engine, made=AS_OF - timedelta(hours=5), ticker="QQQ", direction="PUT", conf=0.55, target=480, entry=490)
     _pred(engine, made=AS_OF - timedelta(hours=6), ticker="IWM", expiry=PREV)         # expired before the session
     sec = _forecasts(engine)
     text_ = "\n".join(sec.lines)
@@ -178,6 +178,119 @@ def test_a_failed_read_shows_nothing(engine):
     assert sec.status == "unknown" and not sec.lines and "read failed" in sec.problems[0]
 
 
+# ── One net call per ticker, expiry and forecast day ─────────────────────────
+
+def _net_lines(sec):
+    return [line for line in sec.lines if ", expires " in line]
+
+
+def test_a_repeated_idea_is_one_line_and_does_not_outvote(engine):
+    for hours in (2, 3, 4, 5):                                             # one model, the same call on four passes
+        _pred(engine, made=AS_OF - timedelta(hours=hours), direction="CALL", conf=0.6, model="momentum")
+    for name in ("momentum:v1.1", "momentum:v1.2"):                          # identical content under other names
+        _pred(engine, made=AS_OF - timedelta(hours=2), direction="CALL", conf=0.6, model=name)
+    _pred(engine, made=AS_OF - timedelta(hours=3), direction="PUT", conf=0.8, target=730, model="flow")
+    sec = _forecasts(engine)
+    (line,) = _net_lines(sec)
+    assert "**no net call**; 1 up (stated confidence 60%, target 745.00); 1 down (stated confidence 80%, target 730.00)" in line
+    assert "2 distinct call(s) from 7 stored row(s)" in line
+    assert (sec.facts["net_up"], sec.facts["net_down"], sec.facts["no_net_call"]) == (0, 0, 1)
+    assert sec.facts["forecasts_apply_today"] == 7                         # the stored rows are still counted
+
+
+@pytest.mark.parametrize("up,down,net", [
+    (1, 0, "net UP"), (0, 1, "net DOWN"), (1, 1, None), (2, 1, None), (3, 2, None), (4, 2, None), (3, 1, "net UP"),
+    (1, 3, "net DOWN"), (51, 48, None)])
+def test_ties_and_near_ties_are_no_net_call(engine, up, down, net):
+    for i in range(up + down):
+        _pred(engine, made=AS_OF - timedelta(hours=2), direction="CALL" if i < up else "PUT", conf=0.5 + i / 1000,
+              model=f"m{i}")
+    (line,) = _net_lines(_forecasts(engine))
+    assert f"**{net or 'no net call'}**" in line and f"; {up} up" in line and f"; {down} down" in line
+
+
+def test_net_line_shows_the_disagreement_and_the_spread_not_an_average(engine):
+    for name, side, conf, target in (("a", "CALL", 0.52, 741), ("b", "CALL", 0.9, 750), ("c", "BULLISH", 0.6, 745),
+                                     ("d", "PUT", 0.8, 730), ("e", "NEUTRAL", 0.7, 739)):
+        _pred(engine, made=AS_OF - timedelta(hours=2), direction=side, conf=conf, target=target, model=name)
+    (line,) = _net_lines(_forecasts(engine))
+    assert "**net UP**; 3 up (stated confidence 52% to 90%, target 741.00 to 750.00); 1 down (stated confidence 80%" in line
+    assert "4 distinct call(s) from 5 stored row(s)" in line               # NEUTRAL has no side: stored, not a vote
+
+
+def test_a_model_that_changed_its_mind_counts_once_on_its_last_side(engine):
+    _pred(engine, made=AS_OF - timedelta(hours=5), direction="CALL", model="a")
+    _pred(engine, made=AS_OF - timedelta(hours=2), direction="PUT", model="a")
+    same = AS_OF - timedelta(hours=3)
+    _pred(engine, made=same, direction="CALL", conf=0.7, model="b")          # both sides at one instant: no vote
+    _pred(engine, made=same, direction="PUT", conf=0.7, model="b")
+    (line,) = _net_lines(_forecasts(engine))
+    assert "**net DOWN**; 0 up; 1 down" in line and "1 distinct call(s) from 4 stored row(s)" in line
+
+
+def test_a_models_newer_abstention_withdraws_its_call_and_no_one_elses(engine):
+    later = date(2026, 12, 18)
+    _pred(engine, made=AS_OF - timedelta(hours=5), direction="CALL", model="a")
+    _pred(engine, made=AS_OF - timedelta(hours=2), direction="NONE", model="a", reason="no quote")
+    (line,) = _net_lines(_forecasts(engine))
+    assert "**no net call**; 0 up; 0 down; 1 model(s) abstained after an earlier call, no vote" in line
+    assert "0 distinct call(s) from 1 stored row(s)" in line
+    _pred(engine, made=AS_OF - timedelta(hours=4), direction="CALL", model="b")             # another model
+    _pred(engine, made=AS_OF - timedelta(hours=4), direction="PUT", model="a", expiry=later)  # another expiry
+    _pred(engine, made=AS_OF - timedelta(hours=2), direction="NONE", ticker="QQQ", model="a")  # never called: no line
+    sec = _forecasts(engine)
+    first, second = sorted(_net_lines(sec))
+    assert "expires 2026-12-03" in first and "**net UP**; 1 up" in first and "1 model(s) abstained" in first
+    assert "expires 2026-12-18" in second and "**net DOWN**" in second and "abstained" not in second
+    assert (sec.facts["forecasts_apply_today"], sec.facts["abstentions"]) == (3, 2)
+
+
+def test_a_call_after_an_abstention_counts_and_one_at_the_same_instant_does_not(engine):
+    _pred(engine, made=AS_OF - timedelta(hours=5), direction="NONE", model="a")
+    _pred(engine, made=AS_OF - timedelta(hours=2), direction="CALL", model="a")
+    same = AS_OF - timedelta(hours=3)
+    _pred(engine, made=same, direction="PUT", model="b")
+    _pred(engine, made=same, direction="NONE", model="b")
+    (line,) = _net_lines(_forecasts(engine))
+    assert "**net UP**; 1 up" in line and "; 0 down; 1 model(s) abstained" in line
+
+
+def test_a_day_the_row_limit_cut_is_marked_and_the_newer_day_is_not(engine, monkeypatch):
+    for hours, model in ((2, "a"), (3, "b"), (12, "a"), (13, "b")):                         # two on each New York day
+        _pred(engine, made=AS_OF - timedelta(hours=hours), direction="CALL", model=model, conf=0.5 + hours / 100)
+    monkeypatch.setattr(L, "FORECAST_ROW_CAP", 3)
+    sec = _forecasts(engine)
+    whole, cut = _net_lines(sec)
+    assert "forecast 2026-12-03: **net UP**;" in whole
+    assert "forecast 2026-12-02: **net UP** (incomplete: the row limit cut this day);" in cut
+    assert "1 net line(s) made on 2026-12-02 rest on part of that day" in sec.problems[0]
+
+
+def test_tickers_expiries_and_forecast_days_are_never_netted_together(engine):
+    later = date(2026, 12, 18)
+    _pred(engine, made=AS_OF - timedelta(hours=2), direction="CALL")
+    _pred(engine, made=AS_OF - timedelta(hours=2), direction="PUT", expiry=later)
+    _pred(engine, made=datetime(2026, 12, 3, 4, 30, tzinfo=UTC), direction="PUT")       # 23:30 New York on the 2nd
+    _pred(engine, made=AS_OF - timedelta(hours=2), direction="PUT", ticker="QQQ")
+    sec = _forecasts(engine)
+    heads = [line.split("**;")[0] for line in _net_lines(sec)]
+    assert heads == ["- QQQ, expires 2026-12-03 (horizon 1 d), forecast 2026-12-03: **net DOWN",
+                     "- SPY, expires 2026-12-03 (horizon 1 d), forecast 2026-12-03: **net UP",
+                     "- SPY, expires 2026-12-18 (horizon 1 d), forecast 2026-12-03: **net DOWN",
+                     "- SPY, expires 2026-12-03 (horizon 1 d), forecast 2026-12-02: **net DOWN"]
+
+
+def test_a_large_day_is_netted_whole_and_the_cut_is_counted(engine):
+    for i in range(L.FORECAST_LINES_SHOWN + 2):
+        for side in ("CALL", "PUT") if i == 0 else ("CALL",):
+            for k in range(20):
+                _pred(engine, made=AS_OF - timedelta(hours=2), ticker=f"T{i:02d}", direction=side,
+                      conf=0.5 + k / 100, model=f"{side}{k}")
+    sec = _forecasts(engine)
+    assert len(_net_lines(sec)) == L.FORECAST_LINES_SHOWN and not sec.problems
+    assert "- 2 more line(s) not listed here (1 with no net call)." in sec.lines
+
+
 # ── Track record: public cohort ──────────────────────────────────────────────
 
 def _board(scored=120, accuracy=0.55):
@@ -217,6 +330,74 @@ def test_track_record_names_rows_read_on_a_rescore(engine):
     assert "read a rescore" not in plain
 
 
+def _scored(eng, direction, verdict, pnl, *, days=2, **kw):
+    _pred(eng, made=AS_OF - timedelta(days=days + 1), direction=direction, verdict=verdict, pnl=pnl,
+          scored=AS_OF - timedelta(days=days), **kw)
+
+
+def test_always_up_is_graded_on_the_same_rows_by_the_same_rule(engine):
+    _scored(engine, "CALL", "hit", 2.0, expected=2)
+    _scored(engine, "CALL", "partial", 0.5, expected=2)
+    _scored(engine, "CALL", "miss", -1.0, expected=2)
+    _scored(engine, "PUT", "hit", 3.0, expected=2)              # the price fell: up misses
+    _scored(engine, "PUT", "miss", -1.0, expected=2)            # up 1.0, half the expected 2: up hits
+    _scored(engine, "BEARISH", "miss", -0.4, expected=2)        # up 0.4: up is a partial
+    _scored(engine, "PUT", "miss", -0.6)                        # no expected move stated: the grader's 1% default, a hit
+    _scored(engine, "PUT", "miss", 0.0, expected=2)             # flat: a miss for both
+    _scored(engine, "NEUTRAL", "miss", -1.0)                    # no side, and below no return: left out of both
+    _scored(engine, "CALL", "hit", None)
+    _scored(engine, "PUT", "miss", -9.0, private=True)          # never in a public-cohort figure
+    _scored(engine, "PUT", "miss", -9.0, days=60)               # older than the 30 d line
+    sec = L.oracle_track_record(engine, AS_OF, scoreboard_reader=lambda e: _board())
+    recent = next(line for line in sec.lines if line.startswith("- Always-up baseline, last 30 d"))
+    # up: 1 + (-1.0 hit, -0.6 hit) = 3 hit, 2 partial, 3 miss; the Oracle: 2 hit, 1 partial, 5 miss
+    assert "on the same 8 scored rows: calling up every time gives a hit rate of 50.0% (3 hit, 3 miss, 2 partial" in recent
+    assert "against the Oracle's 31.2%" in recent and "differ only on the 5 down call(s)" in recent
+    assert "mean return 0.06% against 0.31%" in recent            # (2+.5-1-3+1+.4+.6+0)/8 and (2+.5-1+3-1-.4-.6+0)/8
+    assert "2 of the 10 scored are left out of both sides" in recent and "not a test of skill" in recent
+    assert "on the same 9 scored rows" in next(line for line in sec.lines if "baseline, all time" in line)
+    assert sec.facts["always_up_30d"] == {"compared": 8, "left_out": 2, "accuracy": 0.5, "oracle_accuracy": 0.3125}
+
+
+def test_a_failed_baseline_read_is_named_and_costs_nothing_else(engine, monkeypatch):
+    _scored(engine, "CALL", "hit", 1.0)
+
+    def boom(conn, **window):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(L, "_always_up", boom)
+    sec = L.oracle_track_record(engine, AS_OF, scoreboard_reader=lambda e: _board())
+    assert sec.status == "ok" and "always-up baseline not read (RuntimeError)" in sec.problems
+    assert "Always-up" not in "\n".join(sec.lines) and sec.facts["always_up"] is None
+
+
+def test_private_scoring_date_is_one_labelled_line_and_moves_no_public_figure(engine):
+    _scored(engine, "CALL", "hit", 1.0, days=20)
+    before = L.oracle_track_record(engine, AS_OF, scoreboard_reader=lambda e: _board())
+    assert "schwab-private" not in "\n".join(before.lines) and before.facts["private_newest_scored_at"] is None
+    _scored(engine, "PUT", "hit", 9.0, days=1, private=True)
+    _scored(engine, "PUT", "hit", 9.0, days=-1, private=True)     # scored after the as-of: not read
+    after = L.oracle_track_record(engine, AS_OF, scoreboard_reader=lambda e: _board())
+    (added,) = [line for line in after.lines if line not in before.lines]
+    assert "2026-12-02T13:30:00Z (24.0 h old)" in added and added.endswith("**[schwab-private]**")
+    assert after.facts.pop("private_newest_scored_at") == "2026-12-02T13:30:00Z"
+    before.facts.pop("private_newest_scored_at")
+    assert (after.status, after.source_clock, after.problems, after.facts) == (
+        before.status, before.source_clock, before.problems, before.facts)
+    assert after.status == "stale" and "public cohort's newest scored outcome" in after.problems[-1]
+
+
+def test_a_failed_private_read_costs_the_public_record_nothing(engine, monkeypatch):
+    _scored(engine, "CALL", "hit", 1.0)
+    before = L.oracle_track_record(engine, AS_OF, scoreboard_reader=lambda e: _board())
+    monkeypatch.setattr(L, "_NEWEST_PRIVATE_SCORED_SQL", text("SELECT nothing FROM no_such_table"))
+    after = L.oracle_track_record(engine, AS_OF, scoreboard_reader=lambda e: _board())
+    (added,) = [line for line in after.lines if line not in before.lines]
+    assert "schwab-private cohort: not read (OperationalError)" in added
+    assert (after.status, after.source_clock, after.problems, after.facts) == (
+        before.status, before.source_clock, before.problems, before.facts)
+
+
 def test_track_record_stale_when_nothing_scored_for_a_week(engine):
     _pred(engine, made=AS_OF - timedelta(days=20), verdict="hit", scored=AS_OF - timedelta(days=19))
     sec = L.oracle_track_record(engine, AS_OF, scoreboard_reader=lambda e: _board())
@@ -240,9 +421,9 @@ def test_track_record_scoreboard_failure_is_unknown(engine):
 
 def test_yesterday_shows_calls_against_the_close_and_labels_private(engine):
     made = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
-    _pred(engine, made=made, ticker="SPY", direction="UP", verdict="hit", scored=datetime(2026, 12, 2, 21, 5, tzinfo=UTC),
+    _pred(engine, made=made, ticker="SPY", direction="CALL", verdict="hit", scored=datetime(2026, 12, 2, 21, 5, tzinfo=UTC),
           actual=741.2, move=0.29, pnl=0.29, expiry=PREV)
-    _pred(engine, made=made, ticker="QQQ", direction="DOWN", private=True, expiry=TODAY)         # not scored yet
+    _pred(engine, made=made, ticker="QQQ", direction="PUT", private=True, expiry=TODAY)         # not scored yet
     _pred(engine, made=made, ticker="IWM", direction="NONE", reason="x", expiry=PREV)            # an abstention
     sec = L.yesterday_scoreboard(engine, _session(), PREV, AS_OF)
     text_ = "\n".join(sec.lines)
@@ -508,6 +689,7 @@ def test_build_and_render_end_to_end_on_a_query_only_connection(engine):
                     "system_health", "owner_decisions"]
     gap_keys = {g["section"] for g in layout["data_gaps"]}
     assert {"yesterday", "market_state", "regime"} <= gap_keys               # empty tables are gaps, not silence
+    assert "1 forecast(s) apply today (1 schwab-private): 1 net up, 0 net down, 0 with no net call" in md
     assert "[schwab-private]" in md and layout["view"].startswith("owner (private)")
     json.dumps(layout)                                                       # machine-readable twin serialises
 

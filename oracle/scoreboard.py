@@ -200,6 +200,66 @@ def _fetch_overall_stats(engine: Engine, tickers: list[str] | None = None) -> di
     }
 
 
+# "Always up" beside the record. ``pnl_pct`` is the move signed by the call, so the move itself is
+# ``pnl_pct`` for a call that said up and ``-pnl_pct`` for one that said down. An up call on the row is
+# graded as the grader grades a CALL: hit when the move is up by at least ``hit_fraction`` of the row's
+# expected move, partial when it is up by less, miss when flat or down. On a row that said up that IS
+# the stored verdict, so it is read, not recomputed.
+_ALWAYS_UP_SQL = """
+    SELECT COUNT(*), SUM(known),
+           SUM(CASE WHEN known = 1 AND said_up = 0 THEN 1 ELSE 0 END),
+           SUM(CASE WHEN known = 1 AND verdict = 'hit' THEN 1 ELSE 0 END),
+           SUM(CASE WHEN known = 1 AND verdict = 'partial' THEN 1 ELSE 0 END),
+           AVG(CASE WHEN known = 1 THEN pnl_pct END),
+           SUM(CASE WHEN known = 0 THEN 0 WHEN said_up = 1 THEN CASE WHEN verdict = 'hit' THEN 1 ELSE 0 END
+                    WHEN -pnl_pct > 0 AND -pnl_pct >= threshold THEN 1 ELSE 0 END),
+           SUM(CASE WHEN known = 0 THEN 0 WHEN said_up = 1 THEN CASE WHEN verdict = 'partial' THEN 1 ELSE 0 END
+                    WHEN -pnl_pct > 0 AND -pnl_pct < threshold THEN 1 ELSE 0 END),
+           AVG(CASE WHEN known = 0 THEN NULL WHEN said_up = 1 THEN pnl_pct ELSE -pnl_pct END)
+    FROM (SELECT s.verdict, s.pnl_pct,
+                 CASE WHEN s.pnl_pct IS NOT NULL AND p.direction IN <gradeable> THEN 1 ELSE 0 END AS known,
+                 CASE WHEN p.direction IN <long> THEN 1 ELSE 0 END AS said_up,
+                 ABS(COALESCE(p.expected_move_pct, :default_move)) * :hit_fraction AS threshold
+          FROM {source} s JOIN """ + VISIBLE_ORACLE_PREDICTIONS + """ p ON p.id = s.id
+          WHERE s.dedup_keep = TRUE AND s.verdict IN ('hit', 'miss', 'partial')<window>) graded
+"""
+
+
+def always_up_baseline(conn: Connection, *, since: datetime | None = None,
+                       as_of: datetime | None = None) -> dict[str, Any]:
+    """What calling up on every scored row would have done, beside the Oracle, on the same rows.
+
+    Public cohort. Without a window: the rows and verdicts of ``build_oracle_scoreboard``'s overall
+    line, allowlisted rescores included. With ``since`` and ``as_of``: the rows scored in that window,
+    as stored. A row whose stored direction has no graded side, or with no recorded return, is left out
+    of both sides and counted in ``left_out``. It is a base rate for how the market moved over these
+    rows (many of which overlap), not a test of skill.
+    """
+    from evaluation.realized_outcomes import GRADEABLE_DIRECTION_SQL, LIVE_RULE, LONG_DIRECTION_SQL
+
+    sql = _ALWAYS_UP_SQL.replace("<gradeable>", GRADEABLE_DIRECTION_SQL).replace("<long>", LONG_DIRECTION_SQL)
+    params: dict[str, Any] = {"default_move": LIVE_RULE.default_expected_move_pct,
+                              "hit_fraction": LIVE_RULE.hit_fraction}
+    if since is None:
+        query = _scored_query(conn, sql.replace("<window>", ""))
+    else:
+        query = text(sql.replace("<window>", " AND p.scored_at > :since AND p.scored_at <= :as_of")
+                     .replace("{source}", _STORED_SOURCE))
+        params.update(since=since, as_of=as_of)
+    row = conn.execute(query, params).fetchone()
+    scored, compared = _coerce_int(row[0]), _coerce_int(row[1])
+
+    def side(hits: int, partials: int, mean: Any) -> dict[str, Any]:
+        return {"hits": hits, "partials": partials, "misses": compared - hits - partials,
+                "accuracy": _prediction_accuracy(hits, compared - hits - partials, partials),
+                "mean_signed_return_pct": _coerce_float(mean)}
+
+    return {"scored": scored, "compared": compared, "left_out": scored - compared,
+            "down_calls": _coerce_int(row[2]),
+            "oracle": side(_coerce_int(row[3]), _coerce_int(row[4]), row[5]),
+            "always_up": side(_coerce_int(row[6]), _coerce_int(row[7]), row[8])}
+
+
 _MODEL_ROWS_SQL = """
                 WITH stats AS (
                     SELECT model_name,
