@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import create_engine, text
 
-from ingestion.altdata.replace_13f_holdings import HoldingsReplacement
+from ingestion.altdata.replace_13f_holdings import HoldingsReplacement, plan_id
 
 sqlite3.register_adapter(date, lambda d: d.isoformat())
 sqlite3.register_adapter(datetime, lambda d: d.isoformat(sep=" "))
@@ -92,6 +92,16 @@ def job(engine) -> HoldingsReplacement:
     return HoldingsReplacement(engine, now=lambda: NOW)
 
 
+def apply(engine, **kwargs) -> dict:
+    """Plan and apply in one go."""
+    return job(engine).apply(job(engine).plan()[0], **kwargs)
+
+
+def change(engine, sql: str, **params) -> None:
+    with engine.begin() as conn:
+        conn.execute(text(sql), params)
+
+
 class Cases:
     """``engine`` holds the empty tables."""
 
@@ -103,14 +113,14 @@ class Cases:
     def test_plan_counts_and_writes_nothing(self, engine):
         fill(engine)
         before = table(engine)
-        assert job(engine).plan() == self.EXPECTED
+        assert job(engine).plan()[1] == self.EXPECTED
         assert table(engine) == before
         assert table(engine, "institutional_holdings_checks", "cik") == []
 
     def test_a_read_quarter_is_replaced_and_the_others_are_only_marked(self, engine):
         fill(engine)
         before = {row["ticker"]: row for row in table(engine)}
-        assert job(engine).apply("r1") == self.EXPECTED
+        assert apply(engine) == self.EXPECTED
         after = {row["ticker"]: row for row in table(engine)}
 
         assert {t: (r["shares_held"], r["value_usd"]) for t, r in after.items() if r["report_date"] == READ.isoformat()} \
@@ -133,32 +143,66 @@ class Cases:
             assert {k: old[kept][k] for k in ("shares_held", "value_usd", "created_at", "filed_date", "source")} \
                 == {k: before[kept][k] for k in ("shares_held", "value_usd", "created_at", "filed_date", "source")}
 
-        assert job(engine).apply("r1") == {}        # nothing twice
+        assert apply(engine) == {}        # nothing twice
 
     def test_undo_puts_every_row_back(self, engine):
         fill(engine)
         before = table(engine)
-        job(engine).apply("r1")
-        assert job(engine).undo("r1") == {
+        plan, _ = job(engine).plan()
+        job(engine).apply(plan)
+        assert job(engine).undo(plan_id(plan)) == {
             "rows put back": 5, "quarters no longer replaced": 1, "quarters no longer unverified": 2}
         assert table(engine) == before
         assert table(engine, "institutional_holdings_checks", "cik") == []
-        assert job(engine).apply("r2") == self.EXPECTED
 
-    def test_undo_leaves_a_quarter_a_later_filing_rewrote(self, engine):
+    @pytest.mark.parametrize("sql", [
+        "UPDATE institutional_holdings SET shares_held = 9 WHERE ticker = 'SAME'",       # same filing date, same count
+        "UPDATE institutional_holdings SET shares_held = 9 WHERE ticker = 'MISS'",
+        "DELETE FROM institutional_holdings WHERE ticker = 'THOU'",                      # an updated row is gone
+        "UPDATE institutional_holdings SET ticker = 'NEW' WHERE ticker = 'SAME'",
+    ])
+    def test_undo_leaves_a_quarter_that_changed_after_the_replacement(self, engine, sql):
         fill(engine)
-        job(engine).apply("r1")
-        with engine.begin() as conn:
-            conn.execute(text("UPDATE institutional_holdings SET filed_date = :f, shares_held = 9 WHERE ticker = 'SAME'"),
-                         {"f": date(2022, 6, 1)})
+        plan, _ = job(engine).plan()
+        job(engine).apply(plan)
+        change(engine, sql)
         before = table(engine)
-        assert job(engine).undo("r1")["quarters left: a later filing rewrote them"] == 1
+        assert job(engine).undo(plan_id(plan)) == {
+            "quarters left: they changed after the replacement": 1, "quarters no longer unverified": 2}
         assert table(engine) == before
+        assert [m["status"] for m in table(engine, "institutional_holdings_checks", "cik")] == ["replaced"]
+
+    @pytest.mark.parametrize("sql", [
+        "UPDATE institutional_holdings SET shares_held = 200 WHERE ticker = 'THOU'",     # same filing date, same count
+        "UPDATE institutional_holdings SET ticker = 'NEW' WHERE ticker = 'PUTS'",
+        "UPDATE institutional_holdings SET cusip = 'OTHER' WHERE ticker = 'SAME'",
+        "UPDATE institutional_holdings_rebuild SET shares_held = 1 WHERE ticker = 'THOU'",
+        "UPDATE institutional_holdings_rebuild_quarters SET accession = 'A-2' WHERE status = 'read'",
+    ])
+    def test_apply_leaves_a_quarter_the_plan_did_not_see(self, engine, sql):
+        fill(engine)
+        plan, _ = job(engine).plan()
+        change(engine, sql)
+        before = table(engine)
+        counts = job(engine).apply(plan)
+        assert counts.pop("quarters unverified") == 2
+        assert [(k.split(":")[0], n) for k, n in counts.items()] == [("quarters left", 1)]
+        assert table(engine) == before
+
+    def test_apply_does_only_what_the_plan_names(self, engine):
+        fill(engine)
+        plan, _ = job(engine).plan()
+        plan["quarters"] = [q for q in plan["quarters"] if q["report_date"] == WITHHELD.isoformat()]
+        assert job(engine).apply(plan) == {"quarters unverified": 1}
+        with pytest.raises(ValueError, match="plan"):
+            job(engine).apply({"quarters": []})
 
     def test_a_run_stops_and_goes_on(self, engine):
         fill(engine)
-        total = job(engine).apply("r1", max_quarters=1) + job(engine).apply("r1", max_quarters=5)
-        assert total == self.EXPECTED
+        plan, _ = job(engine).plan()
+        plan = json.loads(json.dumps(plan))     # as saved
+        assert job(engine).apply(plan, max_quarters=1) + job(engine).apply(plan, max_quarters=5) == self.EXPECTED
+        assert {m["run_id"] for m in table(engine, "institutional_holdings_checks", "cik")} == {plan_id(plan)}
 
     def test_a_quarter_that_changed_since_the_rebuild_is_left_alone(self, engine):
         store(engine, READ, date(2022, 6, 1), STORED_READ)                       # a later amendment is stored
@@ -173,7 +217,9 @@ class Cases:
         store(engine, pending, FILED, [("A", 1, 1)])
         rebuild(engine, pending, None, "error", [], stored_rows=1)
         before = table(engine)
-        assert job(engine).apply("r1") == {
+        plan, counts = job(engine).plan()
+        assert (plan["quarters"], job(engine).apply(plan)) == ([], {})
+        assert counts == {
             "quarters left: a later filing is stored than the rebuild read": 1,
             "quarters left: its stored rows were added or removed since the rebuild": 1,
             "quarters left: it is stored under another holder name": 1,
@@ -187,22 +233,22 @@ class Cases:
         store(engine, READ, FILED, [("PUTS", 5, 5)])
         rebuild(engine, READ, FILED, "read", [], stored_rows=1)
         before = table(engine)
-        assert job(engine).apply("r1") == {"quarters unverified": 1}
+        assert apply(engine) == {"quarters unverified": 1}
         assert table(engine) == before
 
     def test_zero_shares_and_no_shares_are_the_same_statement(self, engine):
         store(engine, READ, FILED, [("ZERO", None, None)])
         rebuild(engine, READ, FILED, "read", [("ZERO", 0, None)], stored_rows=1)
-        assert job(engine).apply("r1") == {"quarters replaced": 1}
+        assert apply(engine) == {"quarters replaced": 1}
 
     def test_rows_of_another_source_stay(self, engine):
         store(engine, READ, FILED, [("CUR", 1, 1)], holder="Fixture Alpha", source="sec_13f_curated")
         fill(engine)
-        job(engine).apply("r1")
+        apply(engine)
         assert [r["shares_held"] for r in table(engine) if r["source"] == "sec_13f_curated"] == [1]
 
     def test_undo_of_an_unknown_run_is_refused(self, engine):
-        with pytest.raises(ValueError, match="no run"):
+        with pytest.raises(ValueError, match="no quarter"):
             job(engine).undo("nope")
 
     def test_the_drawer_says_which_holdings_are_unverified(self, engine, monkeypatch):
@@ -211,7 +257,7 @@ class Cases:
         have = {"institutional_holdings"}
         monkeypatch.setattr(actor_detail, "_table_exists", lambda _conn, name: name in have)
         fill(engine)
-        job(engine).apply("r1")
+        apply(engine)
         flags = lambda t: [h["unverified"] for h in actor_detail._top_holders(engine, t)]  # noqa: E731
         assert flags("HELD") == [False]                                         # before the migration
         have.add("institutional_holdings_checks")
@@ -222,26 +268,50 @@ class Cases:
         assert flags("HELD") == [False]
 
 
+def sqlite_engine(monkeypatch):
+    eng = create_engine("sqlite:///:memory:")
+    with eng.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE institutional_holdings (id INTEGER PRIMARY KEY AUTOINCREMENT, cik TEXT, holder_name TEXT, "
+            "ticker TEXT, cusip TEXT, shares_held INTEGER, value_usd INTEGER, report_date DATE, filed_date DATE, "
+            "source TEXT, created_at TEXT, UNIQUE (holder_name, ticker, report_date))"))
+        for statement in ddl(monkeypatch):
+            conn.execute(text(statement))
+    return eng
+
+
 class TestSqlite(Cases):
     @pytest.fixture()
     def engine(self, monkeypatch):
-        eng = create_engine("sqlite:///:memory:")
-        with eng.begin() as conn:
-            conn.execute(text(
-                "CREATE TABLE institutional_holdings (id INTEGER PRIMARY KEY AUTOINCREMENT, cik TEXT, holder_name TEXT, "
-                "ticker TEXT, cusip TEXT, shares_held INTEGER, value_usd INTEGER, report_date DATE, filed_date DATE, "
-                "source TEXT, created_at TEXT, UNIQUE (holder_name, ticker, report_date))"))
-            for statement in ddl(monkeypatch):
-                conn.execute(text(statement))
-        return eng
+        return sqlite_engine(monkeypatch)
 
 
-@pytest.mark.parametrize("argv", [["apply"], ["apply", "--run-id", "x"], ["apply", "--yes"], ["undo", "--run-id", "x"]])
-def test_the_script_changes_nothing_without_a_name_and_a_yes(argv, monkeypatch):
+@pytest.mark.parametrize("argv", [["apply"], ["apply", "--plan", "x"], ["apply", "--yes"], ["undo", "--run-id", "x"], ["undo", "--yes"]])
+def test_the_script_changes_nothing_without_a_plan_and_a_yes(argv, monkeypatch):
     from scripts import replace_13f_holdings as script
 
     monkeypatch.setattr(script, "get_engine", lambda: pytest.fail("connected"))
     assert script.main(argv) == 2
+
+
+def test_the_script_carries_out_the_saved_plan(monkeypatch, tmp_path, capsys):
+    from scripts import replace_13f_holdings as script
+
+    eng = sqlite_engine(monkeypatch)
+    fill(eng)
+    before = table(eng)
+    monkeypatch.setattr(script, "get_engine", lambda: eng)
+    saved = tmp_path / "plan.json"
+    assert script.main(["plan", "--save", str(saved)]) == 0
+    assert table(eng) == before
+    with pytest.raises(FileExistsError):
+        script.main(["plan", "--save", str(saved)])
+    capsys.readouterr()
+    assert script.main(["apply", "--plan", str(saved), "--yes"]) == 0
+    run_id = capsys.readouterr().out.splitlines()[0].removeprefix("run id ")
+    assert table(eng) != before
+    assert script.main(["undo", "--run-id", run_id, "--yes"]) == 0
+    assert table(eng) == before
 
 
 def test_the_postgres_file_is_in_the_ci_manifest():

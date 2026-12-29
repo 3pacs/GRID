@@ -64,7 +64,7 @@ from typing import Any, Iterable, Iterator
 import requests
 from loguru import logger as log
 from sqlalchemy import text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from ingestion.altdata import institutional_flows as _flows_13f
 from ingestion.altdata.value_unit_13f import ValueUnit, in_dollars, settle_value_unit
@@ -429,6 +429,19 @@ _KNOWN_REPORT_DATES_SQL = text(
     WHERE cik = :cik AND source = 'sec_13f_live'
     """
 )
+
+
+# One writer at a time per filer and quarter. The replacement of stored quarters
+# (``replace_13f_holdings.py``) takes the same lock: a row lock would not keep a
+# new row out.
+_QUARTER_LOCK_SQL = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+
+
+def lock_quarter(conn: Connection, cik: str, report_date: date) -> None:
+    """Hold the filer-quarter's writer lock until the transaction ends (PostgreSQL)."""
+    if conn.dialect.name == "postgresql":
+        conn.execute(text("SET LOCAL lock_timeout = '60s'"))
+        conn.execute(_QUARTER_LOCK_SQL, {"key": f"institutional_holdings:{cik}:{report_date.isoformat()}"})
 
 
 # What a stored quarter holds: MIN, so one row older than an amendment is enough
@@ -1021,6 +1034,21 @@ class SEC13FLiveIngestor:
 
         rows_written = 0
         with self._engine.begin() as conn:
+            lock_quarter(conn, filer.cik, filing.report_date)
+            # The caller looked for these before the lock. The quarter may have
+            # been replaced since; writing now would leave them standing beside it.
+            gone = {
+                row[0]
+                for row in conn.execute(
+                    _STORED_TICKERS_SQL, {"cik": filer.cik, "report_date": filing.report_date}
+                )
+            } - set(agg)
+            if gone:
+                log.warning(
+                    "13F CIK={c}: report={r} changed while it was read ({n} other stored tickers); nothing written",
+                    c=filer.cik, r=filing.report_date, n=len(gone),
+                )
+                return 0
             for bucket in agg.values():
                 conn.execute(
                     _UPSERT_SQL,

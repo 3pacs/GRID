@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import os
+import threading
+from datetime import date
 from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
 
+from ingestion.altdata import sec_13f_live as live
+from ingestion.altdata.replace_13f_holdings import plan_id
 from tests import test_replace_13f_holdings as shared
 
 DB_URL = os.environ.get("GRID_TEST_DB_URL", "")
@@ -33,13 +37,54 @@ class TestPostgres(shared.Cases):
 
     def test_a_failure_part_way_leaves_the_quarter_as_it_was(self, engine):
         shared.fill(engine)
-        with engine.begin() as conn:        # the archive already holds a row of this run: its insert fails
-            conn.execute(text(
-                "INSERT INTO institutional_holdings_replaced (run_id, row_id, change, cik, report_date, holder_name, ticker, "
-                "replaced_at) SELECT 'r1', id, 'updated', cik, report_date, holder_name, ticker, now() "
-                "FROM institutional_holdings WHERE ticker = 'THOU'"))
+        plan, _ = shared.job(engine).plan()
+        # The archive already holds a row of this run: its insert fails after the new row went in.
+        shared.change(engine,
+            "INSERT INTO institutional_holdings_replaced (run_id, row_id, change, cik, report_date, holder_name, ticker, "
+            "replaced_at) SELECT :run, id, 'updated', cik, report_date, holder_name, ticker, now() "
+            "FROM institutional_holdings WHERE ticker = 'THOU'", run=plan_id(plan))
         before = shared.table(engine)
         with pytest.raises(Exception, match="institutional_holdings_replaced_pkey"):
-            shared.job(engine).apply("r1")
+            shared.job(engine).apply(plan)
         assert shared.table(engine) == before
-        assert shared.table(engine, "institutional_holdings_checks", "cik") == []
+        assert [m["status"] for m in shared.table(engine, "institutional_holdings_checks", "cik")
+                if m["report_date"] == shared.READ.isoformat()] == []
+
+    def test_a_correction_between_the_rebuild_and_the_plan_is_seen(self, engine):
+        """Same filing date, same rows, same created_at: only the row version tells."""
+        shared.fill(engine)
+        shared.change(engine, "UPDATE institutional_holdings SET shares_held = 200 WHERE ticker = 'THOU'")
+        before = shared.table(engine)
+        plan, counts = shared.job(engine).plan()
+        assert counts["quarters left: a stored row was written after the rebuild read it"] == 1
+        shared.job(engine).apply(plan)
+        assert shared.table(engine) == before
+
+    def test_the_live_writer_and_the_replacement_wait_for_each_other(self, engine):
+        """The writer inserts a new ticker, which no row lock would have stopped."""
+        shared.fill(engine)
+        plan, _ = shared.job(engine).plan()
+        done = []
+        thread = threading.Thread(target=lambda: done.append(shared.job(engine).apply(plan)))
+        with engine.begin() as conn:
+            live.lock_quarter(conn, shared.CIK, shared.READ)
+            conn.execute(text("INSERT INTO institutional_holdings (cik, holder_name, ticker, report_date, filed_date, source) "
+                              "VALUES (:c, :h, 'LATE', :r, :f, 'sec_13f_live')"),
+                         {"c": shared.CIK, "h": shared.HOLDER, "r": shared.READ, "f": shared.FILED})
+            thread.start()
+            thread.join(1.0)
+            assert thread.is_alive()
+        thread.join(20)
+        assert done[0]["quarters left: its stored rows were added or removed since the rebuild"] == 1
+        assert "LATE" in {row["ticker"] for row in shared.table(engine)}
+
+    def test_the_live_writer_does_not_write_beside_rows_it_did_not_see(self, engine):
+        shared.fill(engine)
+        shared.apply(engine)
+        before = shared.table(engine)
+        writer = live.SEC13FLiveIngestor(engine=engine, cusip_map=live.CusipTickerMap(data_dirs=[]))
+        filing = live.LatestFiling(accession="A-9", filing_date=date(2022, 6, 1), report_date=shared.READ, form="13F-HR/A")
+        filer = live.Filer("fixture", shared.CIK, shared.HOLDER)
+        amended = [({"cusip": "CUSIPSAME", "shares": 7, "value": 70}, "SAME")]     # settled before MISS was put in
+        assert writer._upsert_positions(filer, filing, amended) == 0
+        assert shared.table(engine) == before

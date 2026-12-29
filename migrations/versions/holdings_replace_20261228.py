@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS institutional_holdings_checks (
     status       TEXT NOT NULL CHECK (status IN ('replaced', 'unverified')),
     reason       TEXT,
     filed_date   DATE,                 -- the mark covers rows filed up to here, not a later filing's
+    before_sha   TEXT NOT NULL,        -- fingerprint of the quarter's stored rows when it was marked
+    after_sha    TEXT NOT NULL,        -- and right after; undo needs the quarter to be exactly this
+    rebuild_sha  TEXT NOT NULL,        -- the rebuild's record and rows this was decided on
     run_id       TEXT NOT NULL,
     checked_at   TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (cik, report_date)
