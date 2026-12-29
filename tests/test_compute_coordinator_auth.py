@@ -394,6 +394,25 @@ def test_enforce_refuses_a_result_after_the_job_was_reclaimed(monkeypatch, keys,
     assert not any("compute_results" in sql or sql.startswith("UPDATE compute_jobs") for sql, _ in db)
 
 
+def test_enforce_does_not_ack_another_workers_recorded_result(monkeypatch, keys, db) -> None:
+    """Re-claimed by worker 4 and completed by it: worker 3's retry is not acknowledged."""
+    use_mode(monkeypatch, "enforce")
+    monkeypatch.setattr(coordinator, "completion_already_recorded", lambda cur, job_id: "COMPLETED")
+    RECLAIMED[7] = 4
+    response = send(client(TAILNET), "POST", "/jobs/7/complete", key=("x99-hex", keys["x99-hex"]),
+                    body={"job_id": 7, "worker_id": 3})
+    assert response.status_code == 409
+    assert not any("compute_results" in sql or sql.startswith("UPDATE") for sql, _ in db)
+
+
+def test_enforce_still_acks_the_owners_own_retry(monkeypatch, keys, db) -> None:
+    use_mode(monkeypatch, "enforce")
+    monkeypatch.setattr(coordinator, "completion_already_recorded", lambda cur, job_id: "COMPLETED")
+    response = send(client(TAILNET), "POST", "/jobs/7/complete", key=("x99-hex", keys["x99-hex"]),
+                    body={"job_id": 7, "worker_id": 3})
+    assert (response.status_code, response.json()["status"]) == (200, "already_recorded")
+
+
 def test_enforce_refuses_a_start_after_the_job_was_reclaimed(monkeypatch, keys, db) -> None:
     use_mode(monkeypatch, "enforce")
     RECLAIMED[7] = 4

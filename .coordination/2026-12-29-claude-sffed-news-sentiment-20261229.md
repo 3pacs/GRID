@@ -4,4 +4,6 @@
   - Point in time: known from `pull_timestamp`. History from the first run is not evidence of what was known then, so `pit_available` is false.
   - `ingestion/smart_scheduler.py`: one entry, checked daily. The scheduler tail pin in `tests/test_hermes_sec_only.py` moved for that entry and needs reviewer acceptance.
   - `normalization/entity_map.py`: mapped, NEEDS_REGISTRY, so nothing resolves until a registration migration. `oracle/feature_polarity.py`: polarity 0.
-  - Left: Codex review, Anik's word to merge, a scheduler activation, then one check that the first run stored about 47 years of days. GRID #1927 shows the reading in the sentiment output.
+  - Correction: grid-hermes runs `PULLER_REGISTRY` itself (`scripts/hermes_operator.py`, `SmartScheduler.tick`) and every push deploy restarts it, so merging starts this feed. No scheduler activation is involved. The owner approved merging on that basis on 2026-12-29.
+  - Merged main ca456d475. The only conflict was the pin line in `tests/test_hermes_sec_only.py`: main's operator pin 400f7dfe and this branch's scheduler pin 84a64897 are both kept.
+  - Left: review of the merged head, then the merge, then one check that the first run stored about 47 years of days.

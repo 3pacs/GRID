@@ -56,6 +56,7 @@ from loguru import logger as log
 from sqlalchemy.engine import Engine
 
 from api.auth import require_auth, require_role
+from api.conviction_split import lean_view, ticket_view
 from api.dependencies import get_db_engine
 from intelligence.decision_gateway import should_i_trade
 from intelligence.llm_narrator import narrate_trade
@@ -311,6 +312,10 @@ def get_ticker_conviction(
     Returns every ``DecisionResponse`` field plus a ``narrative`` field
     from the template-path narrator (no LLM). This is the endpoint the
     PWA dashboard hits when an operator clicks on a ticker.
+
+    ``lean`` (which way GRID leans) and ``ticket_status`` (whether it issued
+    a ticket, and why not) answer the two questions the verdict folds into
+    one; see ``api.conviction_split``. Neither changes the decision.
     """
     symbol = _normalize_ticker(ticker)
     try:
@@ -341,6 +346,8 @@ def get_ticker_conviction(
 
     payload = _serialize_response(decision)
     payload["narrative"] = _serialize_response(narrative)
+    payload["lean"] = lean_view(decision)
+    payload["ticket_status"] = ticket_view(decision)
     return payload
 
 

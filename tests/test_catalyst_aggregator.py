@@ -1,7 +1,7 @@
 """ALPHA-4 — tests for intelligence/catalyst_aggregator.py.
 
 The DB-touching paths (_read_earnings_events, _read_clinical_events) are
-mocked here. Pure-function paths (FOMC seed, OPEX dates, proximity_score
+mocked here. Pure-function paths (FOMC dates, OPEX dates, proximity_score
 math, dedupe, sort order) are tested directly.
 """
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date
 from unittest.mock import MagicMock
 
-
+from intelligence import catalyst_aggregator as ca
 from intelligence.catalyst_aggregator import (
     CATALYST_EARNINGS,
     CATALYST_FOMC,
@@ -21,6 +21,7 @@ from intelligence.catalyst_aggregator import (
     events_for_window,
     nearest_catalyst,
     proximity_score,
+    release_dates_between,
     upcoming_catalysts_summary,
 )
 
@@ -67,6 +68,21 @@ class TestSeededMarketEvents:
         fomc = [e for e in events if e.event_type == CATALYST_FOMC]
         assert len(fomc) == 2  # March 18 + April 29
         assert fomc[0].event_date == date(2026, 3, 18)
+
+    def test_fomc_past_2026_and_the_official_late_2026_dates(self):
+        events = _seeded_market_events(start=date(2026, 10, 1), end=date(2027, 1, 31))
+        fomc = [e.event_date for e in events if e.event_type == CATALYST_FOMC]
+        assert fomc == [date(2026, 10, 28), date(2026, 12, 9), date(2027, 1, 27)]
+
+    def test_window_past_the_list_warns_and_keeps_the_known_dates(self, monkeypatch):
+        warnings: list[str] = []
+        monkeypatch.setattr(ca, "_release_calendar", lambda: {"fomc": [date(2027, 11, 17)]})
+        monkeypatch.setattr(ca.log, "warning", lambda msg, **kw: warnings.append(msg.format(**kw)))
+        assert release_dates_between("fomc", date(2027, 11, 1), date(2027, 11, 17)) == [date(2027, 11, 17)]
+        assert warnings == []
+        assert release_dates_between("fomc", date(2027, 11, 1), date(2027, 12, 31)) == [date(2027, 11, 17)]
+        assert release_dates_between("cpi", date(2027, 11, 1), date(2027, 12, 31)) == []
+        assert len(warnings) == 2 and "2027-11-17" in warnings[0] and "(none listed)" in warnings[1]
 
     def test_no_fomc_outside_window(self):
         events = _seeded_market_events(start=date(2026, 5, 1), end=date(2026, 5, 31))

@@ -7,7 +7,8 @@ among the most market-moving events — hawkish/dovish tone shifts can
 precede rate decisions by weeks.
 
 Data source: https://www.federalreserve.gov/json/ne-speeches.json (public)
-FOMC calendar: hardcoded schedule (updated annually).
+FOMC calendar: statement days in config/econ_release_dates.json, the list the
+market-state record and the forced-flow monitor read.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from loguru import logger as log
 from sqlalchemy.engine import Engine
 
 from ingestion.base import BasePuller, retry_on_failure
+from intelligence.regime.market_state import load_calendar
 
 # Hawkish / dovish keyword dictionaries for scoring
 _HAWKISH_WORDS: list[str] = [
@@ -37,20 +39,6 @@ _DOVISH_WORDS: list[str] = [
     "gradual", "slowdown", "downside risk", "below target", "labor market softening",
     "easing", "rate cut", "disinflation", "progress", "balanced risk",
     "sufficient progress", "data dependent", "appropriate time",
-]
-
-# FOMC meeting dates for 2024-2026 (8 per year, scheduled in advance)
-# Each tuple is (meeting_end_date, statement_release_date)
-_FOMC_DATES: list[str] = [
-    # 2024
-    "2024-01-31", "2024-03-20", "2024-05-01", "2024-06-12",
-    "2024-07-31", "2024-09-18", "2024-11-07", "2024-12-18",
-    # 2025
-    "2025-01-29", "2025-03-19", "2025-05-07", "2025-06-18",
-    "2025-07-30", "2025-09-17", "2025-10-29", "2025-12-17",
-    # 2026
-    "2026-01-28", "2026-03-18", "2026-05-06", "2026-06-17",
-    "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-16",
 ]
 
 # Rate limiting
@@ -96,7 +84,7 @@ class FedSpeechPuller(BasePuller):
             db_engine: SQLAlchemy engine connected to the GRID database.
         """
         super().__init__(db_engine)
-        self._fomc_dates = [date.fromisoformat(d) for d in _FOMC_DATES]
+        self._fomc_dates: list[date] = load_calendar().get("fomc", [])
         log.info(
             "FedSpeechPuller initialised — source_id={sid}", sid=self.source_id
         )
@@ -145,33 +133,33 @@ class FedSpeechPuller(BasePuller):
                 count += 1
         return count
 
-    def _days_since_last_fomc(self, ref_date: date) -> int:
+    def _days_since_last_fomc(self, ref_date: date) -> int | None:
         """Trading days since the most recent FOMC meeting on or before ref_date.
 
         Parameters:
             ref_date: Reference date.
 
         Returns:
-            Trading days since last FOMC meeting, or 999 if none found.
+            Trading days since last FOMC meeting, or None if the list has none.
         """
         past = [d for d in self._fomc_dates if d <= ref_date]
         if not past:
-            return 999
+            return None
         last = max(past)
         return self._trading_days_between(last, ref_date)
 
-    def _days_to_next_fomc(self, ref_date: date) -> int:
+    def _days_to_next_fomc(self, ref_date: date) -> int | None:
         """Trading days until the next FOMC meeting after ref_date.
 
         Parameters:
             ref_date: Reference date.
 
         Returns:
-            Trading days until next FOMC meeting, or 999 if none found.
+            Trading days until next FOMC meeting, or None if the list has none.
         """
         future = [d for d in self._fomc_dates if d > ref_date]
         if not future:
-            return 999
+            return None
         nxt = min(future)
         return self._trading_days_between(ref_date, nxt)
 
@@ -363,6 +351,7 @@ class FedSpeechPuller(BasePuller):
         cal_rows = 0
         freq_rows = 0
         tone_rows = 0
+        unlisted: list[date] = []  # days with no meeting listed before or after them
         try:
             with self.engine.begin() as conn:
                 current = effective_start
@@ -374,7 +363,7 @@ class FedSpeechPuller(BasePuller):
 
                     # fomc_days_since_meeting
                     days_since = self._days_since_last_fomc(current)
-                    if not self._row_exists("fomc_days_since_meeting", current, conn):
+                    if days_since is not None and not self._row_exists("fomc_days_since_meeting", current, conn):
                         self._insert_raw(
                             conn=conn,
                             series_id="fomc_days_since_meeting",
@@ -385,7 +374,9 @@ class FedSpeechPuller(BasePuller):
 
                     # fomc_days_to_meeting
                     days_to = self._days_to_next_fomc(current)
-                    if not self._row_exists("fomc_days_to_meeting", current, conn):
+                    if days_since is None or days_to is None:
+                        unlisted.append(current)
+                    if days_to is not None and not self._row_exists("fomc_days_to_meeting", current, conn):
                         self._insert_raw(
                             conn=conn,
                             series_id="fomc_days_to_meeting",
@@ -445,7 +436,16 @@ class FedSpeechPuller(BasePuller):
         else:
             calendar_error = None
 
-        for feature, rows, error in (("fomc_calendar", cal_rows, calendar_error),
+        # An unknown count is not stored; the leaf fails so that a list that has run out is seen.
+        fomc_error = calendar_error
+        if fomc_error is None and unlisted:
+            fomc_error = (
+                f"no FOMC meeting listed before or after {unlisted[0]}..{unlisted[-1]}: "
+                "regenerate config/econ_release_dates.json (scripts/build_econ_release_dates.py)"
+            )
+            log.warning("FedSpeech FOMC calendar: {e}", e=fomc_error)
+
+        for feature, rows, error in (("fomc_calendar", cal_rows, fomc_error),
                                      ("fed_speech_frequency", freq_rows, calendar_error or fetch_error),
                                      ("fed_tone_7d_avg", tone_rows, calendar_error or fetch_error)):
             leaf: dict[str, Any] = {

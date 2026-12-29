@@ -41,7 +41,7 @@ class _FakeEngine:
 def _generate(monkeypatch, actual_return, outcome="LOSS"):
     row = (7, "SPY", "CALL", 700.0, "2026-12-18", 1.0, 2.0, 0.5, 0.6, "thesis",
            json.dumps({}), "2026-11-20T16:00:00Z", outcome, actual_return,
-           datetime(2026, 11, 21, 21, 0, tzinfo=timezone.utc), "", None, None)
+           datetime(2026, 11, 21, 21, 0, tzinfo=timezone.utc), "", None, None, None)
     seen: dict = {}
     stored: list = []
     emitted: list = []

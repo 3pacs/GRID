@@ -21,7 +21,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 from loguru import logger as log
 from sqlalchemy import text
-from store.institutional_holdings import REPORTED_HOLDINGS
+from store.institutional_holdings import IS_UNVERIFIED, REPORTED_HOLDINGS
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 from api.auth import require_auth
@@ -310,8 +310,9 @@ def _top_holders(engine: Any, ticker: str, limit: int = 10) -> list[dict[str, An
         with engine.connect() as conn:
             if not _table_exists(conn, "institutional_holdings"):
                 return []
+            unverified = IS_UNVERIFIED if _table_exists(conn, "institutional_holdings_checks") else "FALSE"
             rows = conn.execute(text(
-                "SELECT holder_name, shares_held, value_usd, report_date "
+                "SELECT holder_name, shares_held, value_usd, report_date, " + unverified + " "
                 "FROM " + REPORTED_HOLDINGS + " WHERE ticker = :t "
                 "AND report_date = (SELECT MAX(report_date) FROM " + REPORTED_HOLDINGS + " "
                 "                   WHERE ticker = :t) "
@@ -323,6 +324,7 @@ def _top_holders(engine: Any, ticker: str, limit: int = 10) -> list[dict[str, An
                     "shares": int(r[1]) if r[1] is not None else None,
                     "value_usd": float(r[2]) if r[2] is not None else None,
                     "report_date": str(r[3]) if r[3] else None,
+                    "unverified": bool(r[4]),
                 }
                 for r in rows
             ]

@@ -1,22 +1,20 @@
-"""Loguru sink that writes sanitized errors to a git-tracked JSONL file.
+"""Loguru sink that writes sanitized errors to a local JSONL file.
 
 Flow:
   1. ERROR+ log messages are intercepted by ``GitSink.write()``.
   2. The sanitizer scrubs secrets from the message text.
   3. Entries are appended to ``.server-logs/errors.jsonl``.
-  4. A background thread commits and pushes on a configurable interval
-     (default: 5 minutes), batching all buffered entries into one commit.
 
-The push runs in a daemon thread so it never blocks the main application.
-If git operations fail (no remote, auth issues), failures are logged to
-stderr and the system continues — this is best-effort telemetry.
+The file stays on the machine that wrote it. It used to be committed and
+pushed on a timer, but every machine writes its own error stream to the same
+path, so the commits made their branches diverge. ``.gitignore`` now keeps it
+out of git on purpose, which made each timed ``git add`` fail. The module and
+class keep their names because callers and environment flags use them.
 """
 
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 import sys
 import threading
 import time
@@ -34,7 +32,6 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 # Defaults
 # ---------------------------------------------------------------------------
-_DEFAULT_PUSH_INTERVAL_SECONDS = 300  # 5 minutes
 _LOGS_DIR_NAME = ".server-logs"
 _ERRORS_FILE = "errors.jsonl"
 _SELF_LOG_PREFIX = "[server_log]"
@@ -44,13 +41,6 @@ _SELF_LOG_PREFIX = "[server_log]"
 # a single recurring failure from filling the log with thousands of rows.
 _DEDUP_WINDOW_SECONDS = 600  # 10 minutes
 _MAX_FILE_SIZE_MB = 50.0
-
-# Author identity used when the host's git config is empty (production
-# servers often run as a service account with no global user.name/email).
-# Embedding via -c keeps the commit working regardless of host config and
-# stops the recurring "Author identity unknown" ERROR cascade.
-_DEFAULT_AUTHOR_NAME = "GRID Error Logger"
-_DEFAULT_AUTHOR_EMAIL = "grid-bot@localhost"
 
 
 def _stderr_warn(message: str) -> None:
@@ -73,83 +63,32 @@ def _repo_root() -> Path:
     return here.parent.parent.parent
 
 
-def _git(args: list[str], cwd: Path) -> tuple[int, str]:
-    """Run a git command and return (returncode, combined output).
-
-    Always passes -c user.name / -c user.email so commits succeed even when
-    the host has no global git identity configured. Override via
-    GRID_GIT_SINK_AUTHOR_NAME / GRID_GIT_SINK_AUTHOR_EMAIL env vars.
-    """
-    name = os.getenv("GRID_GIT_SINK_AUTHOR_NAME", _DEFAULT_AUTHOR_NAME)
-    email = os.getenv("GRID_GIT_SINK_AUTHOR_EMAIL", _DEFAULT_AUTHOR_EMAIL)
-    identity_args = ["-c", f"user.name={name}", "-c", f"user.email={email}"]
-    try:
-        result = subprocess.run(
-            ["git"] + identity_args + args,
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        return result.returncode, (result.stdout + result.stderr).strip()
-    except Exception as exc:
-        return 1, str(exc)
-
-
-def _clear_stale_index_lock(repo: Path) -> bool:
-    """Remove an old git index lock left behind by a crashed sink process."""
-    lock = repo / ".git" / "index.lock"
-    try:
-        if not lock.exists():
-            return False
-        age_s = max(0.0, time.time() - lock.stat().st_mtime)
-        if age_s < 60:
-            return False
-        lock.unlink()
-        _stderr_warn(f"removed stale .git/index.lock (age={age_s:.0f}s)")
-        return True
-    except OSError:
-        return False
-
-
 class GitSink:
-    """Loguru sink that appends sanitized error entries to a JSONL file
-    and periodically commits + pushes to git.
+    """Loguru sink that appends sanitized error entries to a local JSONL file.
 
     Parameters
     ----------
     repo_root:
         Path to the git repository root.  Defaults to auto-detected.
-    push_interval:
-        Seconds between git commit+push cycles.
     sanitizer:
         Pre-built Sanitizer instance.  If None, one is built from settings.
-    branch:
-        Git branch to push to.  Defaults to the current branch.
     """
 
     def __init__(
         self,
         repo_root: Path | None = None,
-        push_interval: int = _DEFAULT_PUSH_INTERVAL_SECONDS,
         sanitizer: Sanitizer | None = None,
-        branch: str | None = None,
     ) -> None:
         self._repo = repo_root or _repo_root()
         self._logs_dir = self._repo / _LOGS_DIR_NAME
         self._logs_dir.mkdir(exist_ok=True)
         self._errors_path = self._logs_dir / _ERRORS_FILE
         self._sanitizer = sanitizer or build_sanitizer_from_settings()
-        self._push_interval = push_interval
-        self._branch = branch
         self._buffer_lock = threading.Lock()
-        self._pending_count = 0
-        self._timer: threading.Timer | None = None
-        self._stopped = False
         # key = (module, function, line, normalised_message) → (first_ts, count)
         self._dedup: dict[tuple[str, str, int, str], tuple[float, int]] = {}
 
-        # Ensure .server-logs is tracked (create .gitkeep if empty)
+        # The folder itself is tracked, through .gitkeep
         gitkeep = self._logs_dir / ".gitkeep"
         if not gitkeep.exists():
             gitkeep.touch()
@@ -175,8 +114,7 @@ class GitSink:
             int(record.get("line", 0)),
             raw_msg[:240],
         )
-        import time as _t
-        now = _t.time()
+        now = time.time()
         with self._buffer_lock:
             first_ts, count = self._dedup.get(key, (0.0, 0))
             if first_ts and (now - first_ts) < _DEDUP_WINDOW_SECONDS:
@@ -200,7 +138,6 @@ class GitSink:
             sanitized = redact_secrets(self._sanitizer.scrub(json.dumps(entry, default=str)))
             with open(self._errors_path, "a", encoding="utf-8") as f:
                 f.write(sanitized + "\n")
-            self._pending_count += 1
             # Opportunistic rotation — only checked on writes, cheap.
             try:
                 if self._errors_path.stat().st_size > _MAX_FILE_SIZE_MB * 1024 * 1024:
@@ -231,112 +168,8 @@ class GitSink:
         }
 
     # ------------------------------------------------------------------
-    # Git push cycle
+    # Rotation
     # ------------------------------------------------------------------
-
-    def start(self) -> None:
-        """Begin the periodic commit+push timer."""
-        self._stopped = False
-        self._schedule_push()
-
-    def stop(self) -> None:
-        """Cancel the push timer (call on shutdown)."""
-        self._stopped = True
-        if self._timer:
-            self._timer.cancel()
-            self._timer = None
-        # Final flush
-        self._commit_and_push()
-
-    def _schedule_push(self) -> None:
-        if self._stopped:
-            return
-        self._timer = threading.Timer(self._push_interval, self._push_cycle)
-        self._timer.daemon = True
-        self._timer.start()
-
-    def _push_cycle(self) -> None:
-        """Run one commit+push, then reschedule."""
-        try:
-            self._commit_and_push()
-        except Exception as exc:
-            # Never let push failures crash the timer
-            _stderr_warn(f"git push failed: {exc}")
-        finally:
-            self._schedule_push()
-
-    def _commit_and_push(self) -> None:
-        """Commit pending log entries and push to remote."""
-        with self._buffer_lock:
-            if self._pending_count == 0:
-                return
-            count = self._pending_count
-            self._pending_count = 0
-
-        # Stage the errors file. A crashed prior git process can leave
-        # .git/index.lock behind and block the sink indefinitely.
-        rc, out = _git(["add", str(self._errors_path)], self._repo)
-        if (
-            rc != 0
-            and "index.lock" in out.lower()
-            and _clear_stale_index_lock(self._repo)
-        ):
-            rc, out = _git(["add", str(self._errors_path)], self._repo)
-        if rc != 0:
-            _stderr_warn(f"git add failed: {out}")
-            return
-
-        # Commit
-        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        msg = f"server-log: {count} error(s) at {ts}"
-        rc, out = _git(["commit", "-m", msg, "--", str(self._errors_path)], self._repo)
-        if rc != 0:
-            # Nothing to commit (maybe file unchanged) — git emits several
-            # phrasings depending on whether the working tree has other
-            # unrelated changes, so match the union.
-            out_low = out.lower()
-            if (
-                "nothing to commit" in out_low
-                or "no changes added to commit" in out_low
-                or "nothing added to commit" in out_low
-            ):
-                return
-            _stderr_warn(f"git commit failed: {out}")
-            return
-
-        # Push — only if explicitly enabled (default off to prevent
-        # accidental exfiltration of error context to remote git)
-        if os.getenv("GIT_SINK_PUSH_ENABLED", "").lower() not in ("1", "true", "yes"):
-            return
-
-        branch = self._branch or self._detect_branch()
-        if not branch:
-            _stderr_warn("could not detect git branch; skipping push")
-            return
-
-        delays = [2, 4, 8, 16]
-        for attempt, delay in enumerate(delays):
-            rc, out = _git(["push", "origin", branch], self._repo)
-            if rc == 0:
-                return
-            if attempt < len(delays) - 1:
-                import time
-                time.sleep(delay)
-
-        _stderr_warn(f"git push failed after retries: {out}")
-
-    def _detect_branch(self) -> str | None:
-        """Return the current git branch name."""
-        rc, out = _git(["rev-parse", "--abbrev-ref", "HEAD"], self._repo)
-        return out if rc == 0 else None
-
-    # ------------------------------------------------------------------
-    # Manual flush (for critical errors)
-    # ------------------------------------------------------------------
-
-    def flush_now(self) -> None:
-        """Force an immediate commit+push outside the timer cycle."""
-        self._commit_and_push()
 
     def rotate_if_needed(self, max_size_mb: float = _MAX_FILE_SIZE_MB) -> bool:
         """Rotate errors.jsonl if it exceeds max_size_mb.

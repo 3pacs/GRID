@@ -309,7 +309,7 @@ const persistedSanityLayers = [
     ['HISTORICAL_ANALOG', 'Historical analog'],
 ];
 
-// A shadow check (``"shadow": true`` in sanity_status, CROSS_ASSET since #1400)
+// A shadow check (``"shadow": true`` in sanity_status: CROSS_ASSET, LLM_REVIEW)
 // is recorded but never gates a recommendation: it is drawn as a hollow,
 // neutral dot whatever its verdict, so a shadow FAIL is not read as a failed gate.
 const SHADOW_DOT = '#7A8A9A';

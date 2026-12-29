@@ -349,7 +349,7 @@ def test_fedspeeches_all_scores_already_stored_is_no_new_data(monkeypatch):
     engine.begin.return_value.__exit__ = MagicMock(return_value=False)
     puller = fs.FedSpeechPuller.__new__(fs.FedSpeechPuller)
     puller.engine = engine
-    puller._fomc_dates = [_date.fromisoformat(d) for d in fs._FOMC_DATES]
+    puller._fomc_dates = [_date(2000, 1, 1), _date(2100, 1, 1)]
     today = _date.today().isoformat()  # noqa: DTZ011 -- the puller's own local-date window
     puller._fetch_speeches = lambda: [{"d": today, "t": "Inflation remains elevated; rates restrictive"}]
     puller._row_exists = lambda *a: True  # every date already stored
@@ -370,7 +370,7 @@ def test_fedspeeches_feed_failure_is_failed_and_writes_no_speech_zeros():
     engine.begin.return_value.__exit__ = MagicMock(return_value=False)
     puller = fs.FedSpeechPuller.__new__(fs.FedSpeechPuller)
     puller.engine = engine
-    puller._fomc_dates = [_date.fromisoformat(d) for d in fs._FOMC_DATES]
+    puller._fomc_dates = [_date(2000, 1, 1), _date(2100, 1, 1)]
 
     def boom():
         raise ConnectionError("federalreserve.gov unreachable")
@@ -385,6 +385,41 @@ def test_fedspeeches_feed_failure_is_failed_and_writes_no_speech_zeros():
     written = {c.kwargs["series_id"] for c in puller._insert_raw.call_args_list}
     assert written <= {"fomc_days_since_meeting", "fomc_days_to_meeting"}
     assert ss._classify_outcome(list(out.values()))[0] in {"FAILED", "PARTIAL"}
+
+
+
+def test_fedspeeches_fomc_list_that_ran_out_fails_and_stores_no_999():
+    from datetime import date as _date
+
+    from ingestion.altdata import fed_speeches as fs
+
+    engine = MagicMock()
+    engine.begin.return_value.__enter__ = MagicMock(return_value=MagicMock())
+    engine.begin.return_value.__exit__ = MagicMock(return_value=False)
+    puller = fs.FedSpeechPuller.__new__(fs.FedSpeechPuller)
+    puller.engine = engine
+    puller._fomc_dates = [_date(2000, 1, 1)]  # a last meeting, no next one
+    puller._fetch_speeches = lambda: []
+    puller._row_exists = lambda *a: False
+    puller._insert_raw = MagicMock()
+    out = {r["feature"]: r for r in puller.pull_all(days_back=7)}
+    assert out["fomc_calendar"]["status"] == "FAILED"
+    assert "config/econ_release_dates.json" in out["fomc_calendar"]["error"]
+    assert out["fed_speech_frequency"]["status"] == "SUCCESS"
+    written = {c.kwargs["series_id"] for c in puller._insert_raw.call_args_list}
+    assert "fomc_days_since_meeting" in written and "fomc_days_to_meeting" not in written
+
+
+def test_fedspeeches_counts_to_the_next_listed_meeting_across_the_year_end(monkeypatch):
+    from datetime import date as _date
+
+    from ingestion.altdata import fed_speeches as fs
+
+    monkeypatch.setattr(fs.BasePuller, "__init__", lambda self, db_engine: setattr(self, "source_id", 1))
+    puller = fs.FedSpeechPuller(MagicMock())
+    # The Fed's calendar: 2026-12-09, then 2027-01-27. The old list held 2026-12-16 and nothing after it.
+    assert puller._days_since_last_fomc(_date(2026, 12, 11)) == 2
+    assert puller._days_to_next_fomc(_date(2026, 12, 29)) == 21
 
 
 def test_real_failure_producers_report_failed_with_a_reason():

@@ -19,9 +19,10 @@ three SignalFired handlers or a row outcome of EXPIRED cannot close this boundar
 
 ## Proven facts and selective identification limits
 
-- `contracts/handlers/oracle_signals.py` writes canonical
-  `signal_sources.source_type = fundamental_divergence`; `handlers/trust.py`
-  also writes the event source such as `fundamental_divergence:Technology`.
+- Two handlers, removed on 2026-12-29, were written to add events to
+  `signal_sources`: `contracts/handlers/oracle_signals.py` as
+  `fundamental_divergence`, and `handlers/trust.py` as the event source, such as
+  `fundamental_divergence:Technology`. `SignalFired` now reaches only the journal.
   Existing contract IDs can identify direct rows, but neither family proves the
   financial snapshot used. Pending/delayed historical events need blocking too.
 - `intelligence/signal_extractor.py::extract_from_signal_sources` preserves the
@@ -201,8 +202,8 @@ which subpaths this slice guards, preserved history and unresolved materializers
 It contains no production counts and is not a completed transitive inventory.
 
 `contracts/financial_signal_guard.py` recognizes the canonical financial event
-by exact signal type, canonical/colon-prefixed source or producer module. All
-three SignalFired handlers return before imports/provider/database work for that
+by exact signal type, canonical/colon-prefixed source or producer module. The
+one SignalFired handler left, the journal's, returns before imports/provider/database work for that
 family, including delayed/replayed events. This is a suppression barrier, not an
 acceptance gate: adding a current generation to a payload does not bypass it.
 Unrelated signal families keep their existing behavior.

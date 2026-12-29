@@ -40,6 +40,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from intelligence.raw_confidence import RAW_KEY, confidence_context
 from store.options_provenance import (
     ORACLE_PRIVATE_USE_KEY,
     ORACLE_PRIVATE_USE_SCHWAB,
@@ -1402,6 +1403,7 @@ class OracleEngine:
         """
         try:
             from oracle.model_factory import ModelFactory
+            from oracle.vote_size import signed_vote_size
             factory = ModelFactory(self.engine)
             raw = factory.get_signals_for_model(
                 model.name, datetime.now(timezone.utc), ticker=ticker,
@@ -1412,7 +1414,7 @@ class OracleEngine:
             signals = []
             for s in raw:
                 direction = s.get("direction", "neutral")
-                z = float(s.get("z_score") or s.get("value") or 0)
+                z = signed_vote_size(s)
                 conf = float(s.get("confidence", 0.5))
                 name = s.get("source_module", "unknown")
                 family = name.split(":")[1] if ":" in name else name
@@ -2088,6 +2090,10 @@ class OracleEngine:
                             # of an empirical lookup against
                             # confidence_reliability_curves.
                             adjusted = pred.confidence * journal_mult
+                            confidence_ctx = confidence_context(
+                                max(0.0, min(0.95, pred.flow_context.get(RAW_KEY, pred.confidence) * journal_mult)),
+                                getattr(pred, "model_name", "") or "", self.engine,
+                            )
                             try:
                                 from intelligence.confidence_calibration import (
                                     calibrate_confidence,
@@ -2107,7 +2113,7 @@ class OracleEngine:
                                 model_weights={
                                     m.name: m.weight for m in self.models
                                 },
-                                flow_context={**pred.flow_context, **flow_ctx},
+                                flow_context={**pred.flow_context, **flow_ctx, **confidence_ctx},
                             )
                             ticker_predictions.append(pred)
                             _exit(NO_VOTE_CANDIDATE)
@@ -2342,6 +2348,8 @@ class OracleEngine:
                     base_score * coherence * model.weight * convergence_boost * journal_mult
                 )
                 raw_capped = max(0.5, min(0.95, raw_confidence))
+                # Recorded beside the operational confidence below, never used for it.
+                confidence_ctx = confidence_context(raw_capped, model.name, self.engine)
 
                 # Per-model reliability curve (intelligence.confidence_calibration):
                 # falls back to raw_capped when the model has no curve data (cold start).
@@ -2411,7 +2419,7 @@ class OracleEngine:
                     model_name=model.name,
                     model_version=model.version,
                     model_weights={m.name: m.weight for m in self.models},
-                    flow_context={**flow_ctx, "actor_evidence": actor_evidence},
+                    flow_context={**flow_ctx, **confidence_ctx, "actor_evidence": actor_evidence},
                     horizon_days=effective_horizon,
                 )
 

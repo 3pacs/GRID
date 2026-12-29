@@ -259,7 +259,7 @@ def test_the_trade_writer_uses_the_same_rule_and_seams(monkeypatch):
                 if "FROM options_recommendations" in _norm(stmt):
                     res.fetchone.return_value = (
                         7, "SPY", "CALL", 600.0, date(2026, 11, 20), 2.5, 610.0, None, 0.7, "t",
-                        None, RECENT - timedelta(days=3), outcome, ret, RECENT, None, "[]", "[]")
+                        None, RECENT - timedelta(days=3), outcome, ret, RECENT, None, "[]", "[]", None)
                 else:
                     res.fetchone.return_value = None
                     res.fetchall.return_value = []

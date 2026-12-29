@@ -1695,8 +1695,8 @@
     },
     {
       "id": "G14",
-      "text": "no authenticated admission verifier; the provisional checker (cf879835) refuses every ADMITTED",
-      "status": "built 2026-11-14 (analysis/d0_admission.py, tests/test_d0_admission.py), revised 2026-11-21 after the reviewer's HOLD of bc52a40c (frozen per-hypothesis spec, typed gap closure, typed coverage receipts, G15 binding for judged historical D1, boolean reviewer.signed), and again 2026-11-22 after the HOLD of ba0f1211 (reviewer date bound into the digest and statement; G15 closure <= measurement <= reviewer <= admission, no future dates); awaiting reviewer acceptance; VERIFIER_ACCEPTED=false and allowed_signers has no keys, so nothing can be admitted; not closed"
+      "text": "an authenticated admission verifier (none existed when this gap was opened; the provisional checker cf879835 refused every ADMITTED)",
+      "status": "built 2026-11-14 (analysis/d0_admission.py, tests/test_d0_admission.py), revised 2026-11-21 after the reviewer's HOLD of bc52a40c (frozen per-hypothesis spec, typed gap closure, typed coverage receipts, G15 binding for judged historical D1, boolean reviewer.signed), and again 2026-11-22 after the HOLD of ba0f1211 (reviewer date bound into the digest and statement; G15 closure <= measurement <= reviewer <= admission, no future dates); reviewer ACCEPT_ACTIVATION at 567d4c05 (#1129), switched on 2026-12-08 on the operator's go (#1588): VERIFIER_ACCEPTED=true; both keys are registered in allowed_signers: reviewer 2026-12-21 (#1823), operator 2026-12-22 (#1867), pinned by fingerprint (#1882). This enables verification only: it admits nothing and makes no idea ready to sign. Each idea still needs its sample floor, every input qualified, its blocking gaps closed by typed evidence, the reviewer's ACCEPT at the exact head and manifest digest, and both signatures. For what is missing per idea, run python -m analysis.d0_readiness; never infer it from the keys. No typed closure is recorded for this gap"
     },
     {
       "id": "G15",
@@ -1716,5 +1716,5 @@
   ],
   "revision": 10,
   "revised_at": "2026-12-13",
-  "admission_rule": "ADMITTED requires: contract signed and body hash pinned, reviewer signed, measured missingness, a first-availability receipt (not an assertion), durable visibility not UNPROVEN where clock 4 applies, and a file or query receipt. analysis/d0_manifest.py currently checks draft labels only and refuses all ADMITTED labels until an authenticated admission verifier exists. An input label is never a hypothesis admission."
+  "admission_rule": "ADMITTED requires: contract signed and body hash pinned, reviewer signed, measured missingness, a first-availability receipt (not an assertion), durable visibility not UNPROVEN where clock 4 applies, and a file or query receipt. analysis/d0_manifest.py runs the authenticated verifier (analysis/d0_admission.py, accepted 2026-12-08) on every ADMITTED label; with no such label it reports nothing, which is not readiness (python -m analysis.d0_readiness reports that). An input label is never a hypothesis admission."
 }
