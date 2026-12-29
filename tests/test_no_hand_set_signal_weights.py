@@ -101,6 +101,10 @@ def test_a_formerly_weighted_signal_keeps_its_gathered_weight(quiet, key, old_mu
     recorded = {s.name: s.weight for s in preds[0].signals}
     assert recorded[key] == pytest.approx(0.8)
     assert recorded[key] != pytest.approx(0.8 * old_multiplier)
+    # Three equal weights on one side: strength is sqrt(3). A multiplier used
+    # inside the vote alone, with the recorded weight left as gathered, would
+    # move it.
+    assert preds[0].signal_strength == pytest.approx(round(math.sqrt(3), 3))
 
 
 def _card(source: str, weight: float) -> SignalScorecard:

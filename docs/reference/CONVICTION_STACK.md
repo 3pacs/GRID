@@ -101,14 +101,24 @@ rows with every multiplier at 1.0 (counts only; the 30 most recent days with Ora
 - **Gateway decisions.** All 287 stored decision records replay. Aggregate conviction
   moves in every one (267 higher without the table, 20 lower; median +0.06, range −0.12
   to +0.14). None crosses the 0.70 or 0.30 line: 0 provenance verdicts and 0 unified
-  verdicts change.
+  verdicts change. This is thin evidence: all 287 were written on one day (2026-12-27,
+  two hourly batches) and hold only 4 distinct sets of scorecards.
+- **Stored contribution shares.** Each row freezes `signals.signal_contributions`, the
+  share of total signal weight per signal name, and the table was inside those weights.
+  The stored shares reproduce exactly from the stored items in all 5,267 rows that carry
+  both. 1,766 of them had a weighted signal; the largest share moves by 0.01 or more in
+  870 and by 0.05 or more in 636 (median 0.006, 90th percentile 0.10, largest 0.24). The
+  per-signal Brier bootstrap reads these shares and produces `conviction_weight`, so a
+  scorecard rebuilt from rows written before the removal still carries the table's shape
+  until those rows age out. Stored rows are not rewritten.
 - **Partial.** Confidence is not replayable end to end: the journal multiplier, the
   convergence boost and the calibration curve of the day are not stored. On the stored
   factors alone, the confidence input before calibration is identical in 1,026 of 1,104
   rows, moves by 0.01 or more in 12, and lands in another calibration bucket in 4.
 - **Not measurable.** 1,059 older directional rows do not replay (rows up to 2026-11-10
   kept only their top ten signals; rows of 11-11 to 11-19 reproduce their direction but
-  not their stored strength). Calls the engine
+  not their stored strength, most likely because they predate the count-robust strength
+  formula of 2026-11-21). Calls the engine
   vetoed while the table was on were never stored, so whether any would have been
   published without it cannot be counted. The ensemble's combined call and the
   confidence the gateway read were not replayed.
