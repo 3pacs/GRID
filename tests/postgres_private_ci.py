@@ -149,7 +149,7 @@ def private_cluster(entry: PrivateEntry, bindir: Path) -> Iterator[dict[str, str
     sockets.mkdir()
     tcp = entry.port is None
     port = entry.port or _free_port()
-    user = "grid_private"
+    user = APPLICATION_ROLE  # on GRID's server this role owns the tables and runs the migrations
     if not tcp:
         # A socket URL with no user name connects as the account running the tests.
         user = getpass.getuser()
@@ -163,7 +163,8 @@ def private_cluster(entry: PrivateEntry, bindir: Path) -> Iterator[dict[str, str
         _run([str(bindir / "pg_ctl"), "-D", str(data), "-l", str(root / "postgres.log"), "-w", "start"])
         psql = [str(bindir / "psql"), "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", str(sockets), "-p", str(port), "-U", user]
         # Every name below is a constant in this module, never outside input.
-        _run([*psql, "-d", "postgres", "-c", f'CREATE ROLE "{APPLICATION_ROLE}" NOLOGIN'])
+        if user != APPLICATION_ROLE:
+            _run([*psql, "-d", "postgres", "-c", f'CREATE ROLE "{APPLICATION_ROLE}" NOLOGIN'])
         if entry.role:
             _run([*psql, "-d", "postgres", "-c", f'CREATE ROLE "{entry.role}" LOGIN NOSUPERUSER'])
         owner = f' OWNER "{entry.role}"' if entry.role else ""
