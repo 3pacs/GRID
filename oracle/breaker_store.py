@@ -9,6 +9,10 @@ a database error or a value that makes no sense raises
 :class:`BreakerStateUnavailable`, and the breaker treats that as stopped. When
 a missing row is written to, it starts out stopped; only an explicit reset
 turns it off.
+
+Every change is also a row in ``risk_breaker_events``, saved in the same
+transaction. Its id makes a change count once, even when it is saved again
+from disk (``oracle/breaker_pending.py``) after an unclear answer.
 """
 
 from __future__ import annotations
@@ -16,12 +20,14 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from datetime import date, datetime
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
+
+from oracle.breaker_pending import BreakerEvent, PendingEvents
 
 MISSING_STATE_REASON = "saved kill switch state was missing"
 
@@ -47,6 +53,12 @@ _WRITE = text(
     "updated_at = NOW() WHERE id = 1"
 )
 
+_RECORD_EVENT = text(
+    "INSERT INTO risk_breaker_events (id, kind, reason, changed_by, regime, pnl, position_delta, price, event_at) "
+    "VALUES (CAST(:id AS UUID), :kind, :reason, :by, :regime, :pnl, :position_delta, :price, "
+    "CAST(:at AS TIMESTAMPTZ)) ON CONFLICT (id) DO NOTHING RETURNING id"
+)
+
 
 class BreakerStateUnavailable(RuntimeError):
     """The saved kill switch state could not be read or written."""
@@ -67,6 +79,29 @@ class BreakerState:
     updated_at: datetime | None = None
 
 
+def safe_error(exc: BaseException) -> str:
+    """Name a failure without its text, which can hold SQL, parameters and host names."""
+    original = getattr(exc, "orig", None)
+    code = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+    return type(exc).__name__ + (f" (SQLSTATE {code})" if code else "")
+
+
+def _checked(state: BreakerState) -> BreakerState:
+    """Return ``state`` if every value makes sense, or raise ValueError."""
+    exposure = sum(abs(p["size"] * p["price"]) for p in state.positions.values())
+    numbers = [state.daily_pnl, state.total_pnl, exposure, *(p["size"] for p in state.positions.values())]
+    if (
+        not isinstance(state.halted, bool)
+        or not all(math.isfinite(n) for n in numbers)
+        or not all(math.isfinite(p["price"]) and p["price"] > 0 for p in state.positions.values())
+        or (state.pnl_day is not None and state.pnl_day > datetime.now(timezone.utc).date() + timedelta(days=1))
+        or (state.last_halt_at is not None
+            and (not isinstance(state.last_halt_at, datetime) or state.last_halt_at.tzinfo is None))
+    ):
+        raise ValueError("a saved value is not usable")
+    return state
+
+
 def _state_from_row(row: Any) -> BreakerState:
     positions = row.positions
     if not isinstance(positions, dict):
@@ -75,10 +110,7 @@ def _state_from_row(row: Any) -> BreakerState:
         str(market): {"size": float(p["size"]), "price": float(p["price"])}
         for market, p in positions.items()
     }
-    numbers = [row.daily_pnl, row.total_pnl, *(v for p in parsed.values() for v in p.values())]
-    if not isinstance(row.halted, bool) or not all(math.isfinite(n) for n in numbers):
-        raise ValueError("a saved value is not usable")
-    return BreakerState(
+    return _checked(BreakerState(
         halted=row.halted,
         halt_reason=row.halt_reason or "",
         last_halt_at=row.last_halt_at,
@@ -88,14 +120,15 @@ def _state_from_row(row: Any) -> BreakerState:
         positions=parsed,
         changed_by=row.changed_by or "",
         updated_at=row.updated_at,
-    )
+    ))
 
 
 class BreakerStore:
     """Reads and writes the one ``risk_breaker_state`` row."""
 
-    def __init__(self, engine_factory: Callable[[], Engine]) -> None:
+    def __init__(self, engine_factory: Callable[[], Engine], pending: PendingEvents) -> None:
         self._engine_factory = engine_factory
+        self.pending = pending
 
     def read(self) -> BreakerState:
         """Return the saved state, or raise :class:`BreakerStateUnavailable`."""
@@ -109,14 +142,20 @@ class BreakerStore:
         except BreakerStateUnavailable:
             raise
         except Exception as exc:  # noqa: BLE001 — every failure means "unknown", never "off"
-            raise BreakerStateUnavailable(f"{type(exc).__name__}: {exc}") from exc
+            raise BreakerStateUnavailable(safe_error(exc)) from None
 
-    def update(self, change: Callable[[BreakerState], BreakerState]) -> BreakerState:
-        """Apply ``change`` to the saved state under a row lock and return the result."""
+    def update(self, change: Callable[[BreakerState], BreakerState], event: BreakerEvent) -> BreakerState:
+        """Apply ``change`` to the saved state under a row lock and return the result.
+
+        ``event`` describes the change. If it was already saved, nothing changes.
+        """
         try:
             with self._engine_factory().begin() as conn:
                 conn.execute(_TIMEOUTS)
-                state = change(self._locked(conn))
+                state = self._locked(conn)
+                if conn.execute(_RECORD_EVENT, asdict(event)).one_or_none() is None:
+                    return state
+                state = _checked(change(state))
                 conn.execute(_WRITE, {
                     "halted": state.halted,
                     "halt_reason": state.halt_reason,
@@ -129,7 +168,7 @@ class BreakerStore:
                 })
             return state
         except Exception as exc:  # noqa: BLE001 — the caller must know it was not saved
-            raise BreakerStateUnavailable(f"{type(exc).__name__}: {exc}") from exc
+            raise BreakerStateUnavailable(safe_error(exc)) from None
 
     @staticmethod
     def _locked(conn: Connection) -> BreakerState:

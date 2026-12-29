@@ -5,11 +5,13 @@ from __future__ import annotations
 import email
 import json
 from datetime import date
+from pathlib import Path
 
 import pytest
 
 from oracle import risk
-from oracle.breaker_store import BreakerStateUnavailable
+from oracle.breaker_pending import PendingEvents
+from oracle.breaker_store import BreakerStateUnavailable, BreakerStore
 from oracle.risk import CircuitBreaker
 from scripts import kill_switch
 from tests.kill_switch_fakes import FakeStore
@@ -101,11 +103,13 @@ def test_the_daily_limit_ends_with_the_day_but_a_halt_does_not(alerts, monkeypat
     assert CircuitBreaker(store=store).is_halted
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1e300])
 def test_a_loss_that_is_not_a_number_is_refused(bad):
     store = FakeStore()
     with pytest.raises(ValueError):
         CircuitBreaker(store=store).record_outcome("GROWTH", pnl=bad)
+    with pytest.raises(ValueError):
+        CircuitBreaker(store=store).record_outcome("GROWTH", pnl=0.0, position_delta=1.0, price=0.0)
     assert store.row.daily_pnl == 0.0
 
 
@@ -167,4 +171,95 @@ def test_command_turns_it_on_and_off_and_reports_a_failed_save(alerts, monkeypat
     assert kill_switch.main(["off", "--by", "anik", "--reason", "done"]) == 0
     assert json.loads(capsys.readouterr().out)["is_halted"] is False
     store.down = True
+    assert kill_switch.main(["off", "--by", "anik", "--reason", "x"]) == 2
+    assert kill_switch.main(["on", "--by", "anik", "--reason", "x"]) == 3
+    assert "every GRID process" in capsys.readouterr().err
+    store.pending = _full_disk()
     assert kill_switch.main(["on", "--by", "anik", "--reason", "x"]) == 2
+    assert "GLOBAL STOP NOT CONFIRMED" in capsys.readouterr().err
+
+
+def _full_disk() -> PendingEvents:
+    """A folder that cannot be made, because its parent is a file."""
+    return PendingEvents(Path(__file__) / "kill-switch")
+
+
+def test_a_failed_stop_outlives_its_process_while_the_old_row_still_says_off(alerts, monkeypatch):
+    store = FakeStore()
+    store.write_down = True
+    monkeypatch.setattr(risk, "_default_store", lambda: store)
+    assert kill_switch.main(["on", "--by", "anik", "--reason", "stop now"]) == 3
+    assert store.row.halted is False
+
+    other = CircuitBreaker(store=store)
+    assert not _allowed(other) and other.is_halted
+    with pytest.raises(BreakerStateUnavailable):
+        other.reset_kill_switch("go", by="anik")
+
+    store.write_down = False
+    restarted = CircuitBreaker(store=store)
+    assert not _allowed(restarted) and store.row.halt_reason == "stop now"
+    assert store.pending.load() == []
+    assert CircuitBreaker(store=store).is_halted, "it stays on until someone turns it off"
+    restarted.reset_kill_switch("fixed", by="anik")
+    assert store.row.halted is False
+
+
+def test_a_failed_loss_is_counted_once_and_a_reset_waits_for_it(alerts):
+    store = FakeStore()
+    store.write_down = True
+    with pytest.raises(BreakerStateUnavailable):
+        CircuitBreaker(store=store).record_outcome("GROWTH", pnl=-10.0)
+    waiting = store.pending.load()
+    store.write_down = False
+    CircuitBreaker(store=store).reset_kill_switch("checked", by="anik")
+    assert (store.row.daily_pnl, store.row.halted) == (-10.0, False)
+
+    store.pending.save(waiting[0])  # the file outlived its commit
+    assert CircuitBreaker(store=store).get_status()["daily_pnl"] == -10.0
+
+
+def test_a_stop_that_reached_nothing_holds_in_its_process_until_saved(alerts):
+    store = FakeStore(down=True)
+    disk, store.pending = store.pending, _full_disk()
+    breaker = CircuitBreaker(store=store)
+    with pytest.raises(risk.StopNotConfirmed):
+        breaker.activate_kill_switch("stop now")
+    store.pending, store.down = disk, False
+    assert breaker.is_halted and store.row.halt_reason == "stop now"
+    assert [a[0] for a in alerts] == ["Kill switch: global stop NOT confirmed"]
+
+
+@pytest.mark.parametrize("content", ["", "{}", '{"kind": "reset", "reason": "", "by": ""}', "[1]"])
+def test_a_file_that_makes_no_sense_stops_and_blocks_a_reset(alerts, content):
+    store = FakeStore()
+    (store.pending.folder / "x.json").write_text(content)
+    breaker = CircuitBreaker(store=store)
+    assert not _allowed(breaker)
+    with pytest.raises(BreakerStateUnavailable, match="x.json"):
+        breaker.reset_kill_switch("go")
+
+
+def test_one_outage_sends_one_alert_for_all_processes(alerts):
+    store = FakeStore(down=True)
+    assert all(CircuitBreaker(store=store).is_halted for _ in range(3))
+    assert len(alerts) == 1
+    store.down = False
+    assert _allowed(CircuitBreaker(store=store))
+    store.down = True
+    assert CircuitBreaker(store=store).is_halted
+    assert len(alerts) == 2
+
+
+def test_a_database_error_is_named_without_its_text(tmp_path):
+    from sqlalchemy.exc import OperationalError
+
+    class Refused(Exception):
+        sqlstate = "57014"
+
+    def engine():
+        raise OperationalError("SELECT secret_column", {"p": "hunter2"}, Refused("host db.internal"))
+
+    with pytest.raises(BreakerStateUnavailable) as failed:
+        BreakerStore(engine, PendingEvents(tmp_path)).read()
+    assert str(failed.value) == "OperationalError (SQLSTATE 57014)"

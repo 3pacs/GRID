@@ -32,9 +32,14 @@ from zoneinfo import ZoneInfo
 
 from loguru import logger as log
 
-from oracle.breaker_store import BreakerState, BreakerStateUnavailable, BreakerStore
+from oracle.breaker_pending import BreakerEvent, PendingEvents
+from oracle.breaker_store import BreakerState, BreakerStateUnavailable, BreakerStore, safe_error
 
 _NEW_YORK = ZoneInfo("America/New_York")
+
+# No real result or position comes near this. A bigger number is a mistake, and
+# adding it up could overflow and switch the limits off.
+_ABSURD = 1e12
 
 
 def _trading_day() -> date:
@@ -255,6 +260,10 @@ class RiskEvent:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+class StopNotConfirmed(BreakerStateUnavailable):
+    """A stop reached neither the database nor the disk: other processes do not know it."""
+
+
 class CircuitBreaker:
     """Automated circuit breaker for GRID's inference pipeline.
 
@@ -296,8 +305,8 @@ class CircuitBreaker:
     ) -> None:
         self._store = store
         self._lock = threading.RLock()
-        # A stop this process could not save. It holds here until it is saved.
-        self._unsaved_halt: str | None = None
+        # Changes that neither the database nor the disk took. They stop this process only.
+        self._unsaved: list[BreakerEvent] = []
         self._unreadable: str | None = None
         self.config = config or CircuitBreakerConfig()
         rc = self.config.to_risk_config()
@@ -472,32 +481,31 @@ class CircuitBreaker:
             price: Price at which outcome was recorded.
 
         Raises:
-            ValueError: a number is NaN or infinite. Added to the day's losses
-                it would switch every loss limit off.
-            BreakerStateUnavailable: the outcome could not be saved. This
-                process is stopped until it can save that stop.
+            ValueError: a number is NaN, infinite or absurdly large, or the
+                price is not above zero. Added to the day's losses it could
+                switch every loss limit off.
+            BreakerStateUnavailable: the outcome is not in the database yet.
+                Trading is stopped, and the outcome is counted once the
+                database takes it.
         """
-        if not all(math.isfinite(v) for v in (pnl, position_delta, price)):
-            raise ValueError(f"outcome is not finite: pnl={pnl}, position_delta={position_delta}, price={price}")
+        if not all(math.isfinite(v) and abs(v) < _ABSURD for v in (pnl, position_delta, price)) or price <= 0:
+            raise ValueError(f"outcome is not usable: pnl={pnl}, position_delta={position_delta}, price={price}")
+        event = BreakerEvent("outcome", f"result of {pnl:.2f}", "record_outcome", regime=regime, pnl=pnl,
+                             position_delta=position_delta, price=price)
 
         limit_crossed = halted_now = False
 
         def change() -> None:
             nonlocal limit_crossed, halted_now
             was_over, was_halted = self._risk_mgr.daily_loss_exceeded, self._risk_mgr.is_kill_switch_active()
-            self._risk_mgr.update_position(
-                market_id=f"regime_{regime}",
-                size_delta=position_delta,
-                price=price,
-                pnl_delta=pnl,
-            )
+            self._apply_outcome(event)
             limit_crossed = self._risk_mgr.daily_loss_exceeded and not was_over
             halted_now = self._risk_mgr.is_kill_switch_active() and not was_halted
             if self._risk_mgr.is_kill_switch_active():
                 self._last_halt_time = datetime.now(timezone.utc)
 
         with self._lock:
-            self._change(change, by="record_outcome", stop_if_unsaved=f"an outcome of {pnl:.2f} could not be saved")
+            self._change(change, event)
             if self._risk_mgr.is_kill_switch_active():
                 self._record_event("kill_switch", f"Kill switch triggered by P&L update (pnl={pnl})")
             if halted_now:
@@ -513,24 +521,28 @@ class CircuitBreaker:
     def activate_kill_switch(self, reason: str = "Manual activation", by: str = "unknown") -> None:
         """Manually halt all trading.
 
-        Raises BreakerStateUnavailable if the stop could not be saved. This
-        process is stopped all the same; other processes are not.
+        Raises BreakerStateUnavailable if the database did not take the stop.
+        Its text says how far the stop reaches: every GRID process on this
+        server when it was saved to disk, or StopNotConfirmed when only this
+        process is stopped.
         """
-        def change() -> None:
-            self._risk_mgr.manual_kill_switch(reason)
-            self._last_halt_time = datetime.now(timezone.utc)
-
         with self._lock:
-            self._change(change, by=by, stop_if_unsaved=reason)
+            self._change(lambda: self._halt(reason), BreakerEvent("stop", reason, by))
             self._record_event("kill_switch", reason)
         log.warning("Kill switch ACTIVATED by {b} — {r}", b=by, r=reason)
         self._alert("Kill switch ON", f"{reason} (by {by})")
 
     def reset_kill_switch(self, reason: str = "Manual reset", by: str = "unknown") -> bool:
-        """Turn the kill switch off. Loss limits and the cooldown still apply."""
+        """Turn the kill switch off. Loss limits and the cooldown still apply.
+
+        Refused with BreakerStateUnavailable while a stop or a loss is still
+        waiting to be saved: a reset must not erase one.
+        """
         with self._lock:
-            self._change(lambda: self._risk_mgr.reset_kill_switch("RESET KILL SWITCH"), by=by)
-            self._unsaved_halt = None
+            self._save_waiting()
+            self._change(
+                lambda: self._risk_mgr.reset_kill_switch("RESET KILL SWITCH"), BreakerEvent("reset", reason, by),
+            )
             self._record_event("kill_switch", f"Kill switch reset: {reason}")
         log.warning("Kill switch RESET by {b} — {r}", b=by, r=reason)
         self._alert("Kill switch OFF", f"{reason} (by {by})")
@@ -589,47 +601,102 @@ class CircuitBreaker:
         if self._store is None:
             return True
         try:
-            if self._unsaved_halt is not None:
-                self._save_pending_halt(self._unsaved_halt)
-            else:
-                self._load(self._store.read())
+            self._save_waiting()
+            self._load(self._store.read())
         except BreakerStateUnavailable as exc:
             first = self._unreadable is None
             self._unreadable = str(exc)
             if first:  # once per outage, not once per ticket
                 log.error("Kill switch state unavailable, treated as on — {e}", e=str(exc))
-                self._alert("Kill switch state unavailable, treated as ON", str(exc))
+                if self._store.pending.claim_outage_alert():  # and once for all processes
+                    self._alert("Kill switch state unavailable, treated as ON", str(exc))
             return False
         self._unreadable = None
+        self._store.pending.end_outage()
         return True
 
-    def _save_pending_halt(self, reason: str) -> None:
-        def change() -> None:
-            self._risk_mgr.manual_kill_switch(reason)
-            self._last_halt_time = datetime.now(timezone.utc)
+    def _halt(self, reason: str) -> None:
+        self._risk_mgr.manual_kill_switch(reason)
+        self._last_halt_time = datetime.now(timezone.utc)
 
-        self._change(change, by="saved late", stop_if_unsaved=reason)
-        self._unsaved_halt = None
+    def _apply_outcome(self, event: BreakerEvent) -> None:
+        self._risk_mgr.update_position(
+            market_id=f"regime_{event.regime}",
+            size_delta=event.position_delta,
+            price=event.price,
+            pnl_delta=event.pnl,
+        )
 
-    def _change(self, change: Any, *, by: str, stop_if_unsaved: str | None = None) -> None:
-        """Run ``change`` on the current state and save the result, as one step."""
+    def _save_waiting(self) -> None:
+        """Move every stop and loss that is still waiting into the database.
+
+        Raises BreakerStateUnavailable while one is left. A file is removed
+        only after its commit, and its id keeps it from counting twice.
+        """
         if self._store is None:
-            change()
             return
+        pending = self._store.pending
+        try:
+            for event in [*pending.load(), *self._unsaved]:
+                self._save_late(event)
+                pending.remove(event)
+                self._unsaved = [e for e in self._unsaved if e.id != event.id]
+        except (OSError, ValueError) as exc:
+            detail = str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__} in {pending.folder}"
+            raise BreakerStateUnavailable(f"a stop or loss on disk could not be handled: {detail}") from None
 
+    def _save_late(self, event: BreakerEvent) -> None:
+        def change() -> None:
+            if event.kind == "outcome":
+                self._apply_outcome(event)
+                self._halt(f"{event.reason} at {event.at} was saved late, check it")
+            else:
+                self._halt(event.reason)
+
+        self._write(change, event)
+        log.warning("Kill switch: saved a waiting {k} from {a} — {r}", k=event.kind, a=event.at, r=event.reason)
+
+    def _write(self, change: Any, event: BreakerEvent) -> None:
         def apply(state: BreakerState) -> BreakerState:
             self._load(state)
             change()
-            return self._risk_mgr.snapshot(self._last_halt_time, by)
+            return self._risk_mgr.snapshot(self._last_halt_time, event.by)
 
+        self._load(self._store.update(apply, event))
+
+    def _change(self, change: Any, event: BreakerEvent) -> None:
+        """Run ``change`` on the current state and save the result, as one step.
+
+        When the database does not take a stop or a loss, it goes to disk,
+        where it stops every GRID process on this server.
+        """
+        if self._store is None:
+            change()
+            return
         try:
-            self._store.update(apply)
+            self._write(change, event)
         except BreakerStateUnavailable as exc:
-            if stop_if_unsaved is not None and self._unsaved_halt is None:
-                self._unsaved_halt = stop_if_unsaved
-                log.error("Kill switch change not saved, this process is stopped — {e}", e=str(exc))
-                self._alert("Kill switch change NOT saved", f"{stop_if_unsaved}. Only this process is stopped. {exc}")
-            raise
+            if event.kind == "reset":
+                raise
+            try:
+                self._store.pending.save(event)
+            except OSError as disk:
+                self._unsaved.append(event)
+                message = (
+                    f"GLOBAL STOP NOT CONFIRMED ({event.reason}). Only this process is stopped. Stop the GRID "
+                    f"services that trade, or fix the database and turn the switch on again. "
+                    f"Database: {exc}. Disk: {type(disk).__name__} in {self._store.pending.folder}"
+                )
+                log.error("Kill switch: {m}", m=message)
+                self._alert("Kill switch: global stop NOT confirmed", message)
+                raise StopNotConfirmed(message) from None
+            message = (
+                f"Stopped ({event.reason}). The database did not take it ({exc}), so it was saved to disk: every "
+                f"GRID process on this server is stopped. It moves to the database when that answers again."
+            )
+            log.error("Kill switch: {m}", m=message)
+            self._alert("Kill switch ON, database not reached", message)
+            raise BreakerStateUnavailable(message) from None
 
     def _alert(self, subject: str, body: str) -> None:
         """E-mail the owner. Only the saved, shared breaker does; a private one is a test or a replay."""
@@ -641,7 +708,7 @@ class CircuitBreaker:
             if not send_alert(subject, body, "critical"):
                 log.warning("Kill switch alert not sent (alert e-mail is off or failed) — {s}", s=subject)
         except Exception as exc:  # noqa: BLE001 — an alert must never undo a stop
-            log.warning("Kill switch alert failed — {e}", e=str(exc))
+            log.warning("Kill switch alert failed — {e}", e=safe_error(exc))
 
     def _in_cooldown(self) -> bool:
         if self._last_halt_time is None:
@@ -671,9 +738,10 @@ _GLOBAL_BREAKER: CircuitBreaker | None = None
 
 def _default_store() -> BreakerStore | None:
     """The database row every GRID process shares. Tests replace this."""
+    from config import settings
     from db import get_engine
 
-    return BreakerStore(get_engine)
+    return BreakerStore(get_engine, PendingEvents(settings.GRID_KILL_SWITCH_DIR))
 
 
 def get_global_circuit_breaker() -> CircuitBreaker:
