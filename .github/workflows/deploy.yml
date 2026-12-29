@@ -581,7 +581,9 @@ jobs:
       # worker without a receipt (one that predates the protocol, which SIGUSR1
       # would kill) is never signalled; a drain that does not finish within
       # GRID_WORKER_DRAIN_TIMEOUT_S is cancelled with SIGUSR2. Both leave the
-      # unit running on its old tree and report the restart as deferred.
+      # unit running on its old tree and report the restart as deferred. A
+      # deploy that dies mid-drain leaves it to the worker, which ends a drain
+      # itself after GRID_WORKER_DRAIN_MAX_S (1800 s).
       # Restart=always with RestartSec=15 means a crash shows up as
       # activating/auto-restart or a changed MainPID in the settle window.
       - name: Restart grid-worker
@@ -618,13 +620,15 @@ jobs:
           status_file="${GRID_WORKER_STATUS_FILE:-/data/grid/run/worker-status.json}"
           drain_timeout="${GRID_WORKER_DRAIN_TIMEOUT_S:-300}"
           receipt() { python3 scripts/worker_drain_receipt.py check --file "$status_file" "$@"; }
+          # Signal the process that was checked, never "whatever is main now": same user, no sudo.
+          signal_worker() { "${GRID_WORKER_KILL:-/bin/kill}" -s "$1" "$pid"; }
           pid="$(systemctl show -p MainPID --value "$unit")"
           if ! why="$(receipt --pid "$pid")"; then
             echo "::warning::$unit restart deferred, not drained: $why. Restart it by hand once it runs no job."
             exit 0
           fi
           since="$(python3 scripts/worker_drain_receipt.py now)"
-          sudo systemctl kill --kill-who=main -s SIGUSR1 "$unit"
+          signal_worker USR1
           drained=false
           waited=0
           while :; do
@@ -639,7 +643,7 @@ jobs:
           if [ "$drained" != true ]; then
             # Resume only the process that was asked: a new one never saw the request.
             if [ "$(systemctl show -p MainPID --value "$unit")" = "$pid" ]; then
-              sudo systemctl kill --kill-who=main -s SIGUSR2 "$unit" || true
+              signal_worker USR2 || true
             fi
             echo "::warning::$unit restart deferred after ${waited}s: $why. Claims resumed; unit left running."
             exit 0
@@ -652,6 +656,10 @@ jobs:
           now_pid="$(systemctl show -p MainPID --value "$unit")"
           state="$(grid_worker_state)"
           if [ "$now_pid" != "$pid" ] || [ "$state" != "$eligible" ] || ! why="$(receipt --pid "$pid" --since "$since")"; then
+            # The drained process, if it is still the main one, must not stay drained.
+            if [ "$now_pid" = "$pid" ]; then
+              signal_worker USR2 || true
+            fi
             echo "::warning::$unit restart deferred: the drained process $pid is no longer the running one (main pid now ${now_pid:-none}, $state)."
             exit 0
           fi

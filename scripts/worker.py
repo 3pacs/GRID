@@ -443,6 +443,10 @@ DRAIN_PROTOCOL = 1
 #: user as grid-worker, so it reads this file without sudo.
 DEFAULT_STATUS_FILE = "/data/grid/run/worker-status.json"
 
+#: A drain the deploy never ends (its runner died, the run was cancelled) ends here: the
+#: worker claims again after this long. Six times the deploy's own wait (300 s).
+DEFAULT_DRAIN_MAX_S = 1800.0
+
 def process_identity(pid: int | str = "self", proc_root: str = "/proc") -> tuple[str | None, int | None]:
     """(boot id, start time in clock ticks since boot) of *pid*, or Nones where Linux /proc lacks them.
 
@@ -489,6 +493,10 @@ class DrainControl:
         self.worker_id = None
         self._writable = True
         self._pending: collections.deque = collections.deque()
+        try:
+            self.drain_max_s = float(os.environ.get("GRID_WORKER_DRAIN_MAX_S") or DEFAULT_DRAIN_MAX_S)
+        except ValueError:
+            self.drain_max_s = DEFAULT_DRAIN_MAX_S
         self.boot_id, self.start_ticks = process_identity()
 
     def install(self) -> None:
@@ -517,6 +525,10 @@ class DrainControl:
                     self.drain_requested_at = at
             else:
                 self.drain_requested_at = None
+        if self.draining and self._clock() - self.drain_requested_at > self.drain_max_s:
+            log.warning("Drain requested {s:.0f}s ago was never ended; claiming again",
+                        s=self._clock() - self.drain_requested_at)
+            self.drain_requested_at = None
 
     @property
     def draining(self) -> bool:

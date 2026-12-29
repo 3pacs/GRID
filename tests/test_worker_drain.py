@@ -344,3 +344,82 @@ def test_drain_arriving_mid_claim_admits_no_further_claim(monkeypatch, tmp_path,
     assert claims == [False], "a claim was sent after the drain request arrived"
     assert seen[-1]["drained"] is True and seen[-1]["active_jobs"] == 0
     assert all(s["active_jobs"] == 1 for s in seen[:-1] if s["draining"])
+
+
+@pytest.mark.unit
+def test_a_drain_nobody_ends_expires(monkeypatch):
+    """Reviewer note B on #1935: a deploy that dies mid-drain must not stop the worker for good."""
+    monkeypatch.setenv("GRID_WORKER_DRAIN_MAX_S", "600")
+    clock = Clock()
+    drain = worker.DrainControl("/nonexistent/x.json", clock=clock)
+    drain.request()
+    drain.apply_pending()
+    clock.t += 600
+    drain.apply_pending()
+    assert drain.draining                      # at the bound: still draining
+    clock.t += 1
+    drain.apply_pending()
+    assert not drain.draining and drain.claims_allowed()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("value", [None, "", "nonsense"])
+def test_drain_bound_defaults_to_six_deploy_waits(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("GRID_WORKER_DRAIN_MAX_S", raising=False)
+    else:
+        monkeypatch.setenv("GRID_WORKER_DRAIN_MAX_S", value)
+    assert worker.DrainControl("/nonexistent/x.json").drain_max_s == worker.DEFAULT_DRAIN_MAX_S == 1800.0
+
+
+@pytest.mark.unit
+def test_resume_rewrites_the_status_file_and_claiming_restarts(monkeypatch, tmp_path, restore_signals):
+    status = tmp_path / "worker-status.json"
+    monkeypatch.setenv("GRID_WORKER_STATUS_FILE", str(status))
+    monkeypatch.setattr("sys.argv", ["worker.py", "--coordinator", "http://coord", "--max-concurrent", "1"])
+    for name, value in {"detect_cpu_cores": 4, "detect_ram_gb": 8, "detect_gpu": (None, None),
+                        "detect_docker": False, "get_tailscale_ip": "127.0.0.1"}.items():
+        monkeypatch.setattr(worker, name, lambda *a, _v=value, **k: _v)
+    monkeypatch.setattr(worker, "probe_ollama",
+                        lambda: {"available": False, "reason": "test", "models": []})
+    claims: list[int] = []
+
+    class Resp:
+        def __init__(self, data):
+            self._data = data
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._data
+
+    def post(url, *args, **kwargs):
+        if url.endswith("/workers/register"):
+            return Resp({"id": 7})
+        if url.endswith("/jobs/claim"):
+            claims.append(1)
+            return Resp({"status": "no_jobs"})
+        return Resp({})
+
+    monkeypatch.setattr(worker.requests, "post", post)
+    seen: list[tuple] = []
+    n = {"sleeps": 0}
+
+    def sleep(_seconds):
+        n["sleeps"] += 1
+        data = json.loads(status.read_text())
+        seen.append((data["draining"], data["drained"], len(claims)))
+        if n["sleeps"] == 1:
+            os.kill(os.getpid(), signal.SIGUSR1)
+        elif n["sleeps"] == 3:
+            os.kill(os.getpid(), signal.SIGUSR2)
+        elif n["sleeps"] == 5:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(worker.time, "sleep", sleep)
+    worker.main()
+    # pass 1 claims; passes 2-3 drain (no claim); pass 4 writes the resumed state and claims again.
+    assert seen[1][:2] == (True, True) and seen[2][:2] == (True, True)
+    assert seen[1][2] == seen[2][2] == 1
+    assert seen[3][:2] == (False, False) and seen[3][2] == 2

@@ -87,19 +87,28 @@ if cmd == "systemctl":
         pids = state["pids"]
         j = state["pid_queries"]; state["pid_queries"] += 1
         out = str(pids[min(j, len(pids) - 1)]) + "\n"
-    elif args[:3] == ["kill", "--kill-who=main", "-s"] and args[4:] == [UNIT]:
-        sig, w = args[3], state["worker"]
-        state["events"].append(sig)
-        if not w["understands"]:
-            raise SystemExit(f"{sig} sent to a worker that does not speak the drain protocol")
-        if sig == "SIGUSR1" and w["responds"]:
-            _worker(draining=True, requested_at=time.time(), active=1 if w["busy_polls"] != 0 else 0)
-        elif sig == "SIGUSR2":
-            _worker(draining=False, requested_at=None)
     elif args[0] == "status":
         out = "fake status\n"
     else:
         raise SystemExit(f"unexpected systemctl {args!r}")
+elif cmd == "kill":
+    if len(args) != 3 or args[0] != "-s" or args[1] not in ("USR1", "USR2"):
+        raise SystemExit(f"unexpected kill {args!r}")
+    sig, target, w = "SIG" + args[1], int(args[2]), state["worker"]
+    if target != w["pid"]:
+        state["events"].append(f"{sig}->{target}")
+    else:
+        state["events"].append(sig)
+        if not w["understands"]:
+            raise SystemExit(f"{sig} sent to a worker that does not speak the drain protocol")
+        if sig == "SIGUSR1" and w.get("replaced_on_drain"):
+            # The worker exits on the request and systemd's replacement writes its own file.
+            w["pid"], w["start_ticks"] = 5555, 55550
+            _worker(draining=False, requested_at=None, active=0)
+        elif sig == "SIGUSR1" and w["responds"]:
+            _worker(draining=True, requested_at=time.time(), active=1 if w["busy_polls"] != 0 else 0)
+        elif sig == "SIGUSR2":
+            _worker(draining=False, requested_at=None)
 elif cmd == "journalctl":
     out = "fake journal\n"
 elif cmd == "sleep":
@@ -150,7 +159,7 @@ def _run(tmp_path, case, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA, w
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     for name in ("sudo", "systemctl", "journalctl", "sleep", "chmod",
-                 "readlink", "git", "mkdir", "tee", "curl"):
+                 "readlink", "git", "mkdir", "tee", "curl", "kill"):
         leaf = fake_bin / name
         leaf.write_text(f"#!{sys.executable}\n" + _FAKE)
         leaf.chmod(0o700)
@@ -185,7 +194,8 @@ def _run(tmp_path, case, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA, w
     file_pid = w["file_pid"] or first_pid
     sim = {"pid": file_pid, "start_ticks": w["file_start_ticks"] or _ticks(file_pid),
            "draining": False, "requested_at": None, "active": 0,
-           "understands": w["understands"], "responds": w["responds"], "busy_polls": w["busy_polls"]}
+           "understands": w["understands"], "responds": w["responds"], "busy_polls": w["busy_polls"],
+           "replaced_on_drain": w.get("replaced_on_drain", False)}
     if drains and w["advertise"]:
         stale = bool(w.get("stale"))  # a drained receipt left by an earlier, abandoned request
         status_file.write_text(json.dumps({
@@ -206,7 +216,8 @@ def _run(tmp_path, case, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA, w
     output.write_text("")
     env = {"PATH": str(fake_bin), "FAKE_STATE": str(state_path), "FAKE_UNIT": unit,
            "DEPLOY_PATH": deploy, "GITHUB_OUTPUT": str(output), "LC_ALL": "C",
-           "GRID_WORKER_STATUS_FILE": str(status_file), "GRID_WORKER_PROC_ROOT": str(proc)}
+           "GRID_WORKER_STATUS_FILE": str(status_file), "GRID_WORKER_PROC_ROOT": str(proc),
+           "GRID_WORKER_KILL": str(fake_bin / "kill")}
     if drain_timeout is not None:
         env["GRID_WORKER_DRAIN_TIMEOUT_S"] = str(drain_timeout)
 
@@ -433,10 +444,11 @@ def test_receipt_older_than_this_request_never_counts(tmp_path, worker):
 @pytest.mark.unit
 def test_only_grid_worker_is_drained():
     """The goal worker's step is unchanged: it claims no coordinator jobs."""
-    assert "SIGUSR1" not in _step("restart grid-goal-worker")["run"]
+    assert "USR1" not in _step("restart grid-goal-worker")["run"]
     run = _step("restart grid-worker")["run"]
-    assert run.index("SIGUSR1") < run.index('sudo systemctl try-restart "$unit"')
-    assert "--kill-who=main" in run
+    assert run.index("signal_worker USR1") < run.index('sudo systemctl try-restart "$unit"')
+    # The checked pid is signalled, never "the unit's main process now" (systemctl kill).
+    assert '-s "$1" "$pid"' in run and "systemctl kill" not in run and "sudo kill" not in run
 
 
 @pytest.mark.unit
@@ -455,6 +467,37 @@ def test_drained_process_replaced_before_the_restart_defers_it(tmp_path):
 @pytest.mark.unit
 def test_unit_no_longer_eligible_after_the_drain_is_not_restarted(tmp_path):
     state = _run(tmp_path, GW, states=[ELIGIBLE], recheck_state="activating|auto-restart|enabled|{DEPLOY}")
-    assert state["events"] == ["SIGUSR1"]
+    # Same main pid, so it is resumed rather than left drained.
+    assert state["events"] == ["SIGUSR1", "SIGUSR2"]
     assert state["restarts"] == 0
     assert "is no longer the running one" in state["results"][0].stdout
+
+
+@pytest.mark.unit
+def test_worker_replaced_mid_drain_stops_the_wait_and_is_not_signalled_again(tmp_path):
+    """Receipt exit 4 mid-drain (the asked process is gone): no waiting out the timeout, and the
+    replacement, which never saw the request, gets no SIGUSR2."""
+    state = _run(tmp_path, GW, states=[ELIGIBLE], worker={"replaced_on_drain": True},
+                 drain_pids=(4242, 5555))
+    assert state["events"] == ["SIGUSR1"]
+    assert state["restarts"] == 0
+    out = state["results"][0].stdout
+    assert "restart deferred after 0s" in out and "belongs to pid 5555" in out
+
+
+@pytest.mark.unit
+def test_timeout_never_resumes_a_process_other_than_the_drained_one(tmp_path):
+    state = _run(tmp_path, GW, states=[ELIGIBLE], worker={"busy_polls": None}, drain_timeout=4,
+                 drain_pids=(4242, 5555))
+    assert state["events"] == ["SIGUSR1"]
+    assert state["restarts"] == 0
+
+
+@pytest.mark.unit
+def test_recheck_defer_resumes_the_drained_process_when_it_is_still_main(tmp_path):
+    """Reviewer note B on #1935: deferring at the pre-restart recheck must not leave the same,
+    still-running process drained until the next deploy."""
+    state = _run(tmp_path, GW, states=[ELIGIBLE], recheck_state="active|running|disabled|{DEPLOY}")
+    assert state["events"] == ["SIGUSR1", "SIGUSR2"]
+    assert state["restarts"] == 0
+    assert state["worker"]["draining"] is False
