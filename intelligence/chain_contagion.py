@@ -772,7 +772,7 @@ def simulate_contagion(
     worst_ticker = ranked[0]["id"] if ranked else None
 
     # SYNTH-C / SYNTH-35 — non-fatal SignalFired fanout. One signal per
-    # ranked victim so trust_scorer + oracle_signals can pick it up.
+    # ranked victim, for the journal handler (contracts/router.py).
     _emit_contagion_signals(ranked, shock.node_id)
 
     return {

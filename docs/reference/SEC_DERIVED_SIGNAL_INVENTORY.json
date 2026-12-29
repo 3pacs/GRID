@@ -10,19 +10,16 @@
       "id": "signal_event_fanout",
       "kind": "event_replay",
       "paths": [
-        "contracts/handlers/oracle_signals.py",
-        "contracts/handlers/trust.py",
         "contracts/handlers/journal.py"
       ],
       "inputs": [
         "financial_divergence_report"
       ],
       "outputs": [
-        "signal_sources",
         "decision_journal"
       ],
       "status": "guarded_this_slice",
-      "limitation": "Explicit event type, source family or producer marker; no automatic rebinding."
+      "limitation": "Explicit event type, source family or producer marker; no automatic rebinding. The two handlers aimed at signal_sources were removed on 2026-12-29."
     },
     {
       "id": "journal_current_regime",
