@@ -14,8 +14,9 @@ Four modes, run in this order on the database host by an operator the owner has 
   column signature) and the statements that recreate its shape. Each export is then loaded into a
   temporary table from that recipe and read back; the backup fails unless the content matches. The
   directory appears under its final name only when all of this has succeeded.
-* ``dry-run`` -- prints what ``execute`` would find: which tables exist, and whether the manifest and
-  files in ``--out-dir`` check out. Changes nothing.
+* ``dry-run`` -- prints which tables exist and every blocker it can see without a lock: the manifest
+  and files, the database, each table's identity, columns and row count. It does not compare content
+  or test whether a table is in use, so ``execute`` can still refuse. Changes nothing.
 * ``execute`` -- validates the whole manifest and every file first. Then, in ONE transaction: locks
   every present table (``ACCESS EXCLUSIVE``, ``NOWAIT``: a table in use fails the run with nothing
   changed), checks each table is the same object with the same columns as at backup, exports each
@@ -33,7 +34,8 @@ cannot see that from inside the database. A passing source review of this file i
 and is not permission to run it.
 
 What the export is and is not. It is the table's rows as PostgreSQL prints them under fixed session
-settings (:data:`COPY_SETTINGS`), ordered by the whole row's text in the "C" collation. The recorded
+settings (:data:`COPY_SETTINGS`), ordered by the whole row's text in the "C" collation (a table with a
+column named like the export's row alias is refused, since that column would capture the ordering). The recorded
 recipe recreates column names, types and NOT NULL, and lists constraints and indexes as text; it is
 checked by the temporary-table round trip, which compares content, not constraints or ownership.
 
@@ -80,6 +82,9 @@ RECEIPT_NAME = "execute-receipt.json"
 MANIFEST_SCHEMA = "backup-table-cleanup/2"
 RECEIPT_SCHEMA = "backup-table-cleanup-receipt/1"
 EXPORTED, ABSENT = "exported", "absent_at_backup"
+# The export's name for the row being read. A column of the same name would capture ``ORDER BY (alias::text)``
+# and sort by that column alone, so a table with such a column is refused.
+ROW_ALIAS = "backup_table_cleanup_row"
 
 # Session settings every export runs under, so two exports of the same rows give the same bytes.
 # search_path is pg_catalog only: nothing unqualified can resolve to a user or temporary object, and
@@ -94,6 +99,7 @@ COPY_SETTINGS: tuple[tuple[str, str], ...] = (
     ("IntervalStyle", "postgres"),
     ("extra_float_digits", "1"),
     ("bytea_output", "hex"),
+    ("lc_monetary", "C"),
 )
 EXECUTE_LOCK_TIMEOUT = "5s"
 _SHA = re.compile(r"[0-9a-f]{64}")
@@ -193,6 +199,8 @@ def _relation(cur: Any, table: str) -> dict[str, Any] | None:
     columns = [[name, type_text, bool(notnull)] for name, type_text, notnull in cur.fetchall()]
     if not columns:
         raise Refusal(f"{SCHEMA}.{table} has no columns")
+    if any(name == ROW_ALIAS for name, _, _ in columns):
+        raise Refusal(f"{SCHEMA}.{table} has a column named {ROW_ALIAS}, which the export's row order needs free")
     return {"oid": int(oid), "columns": columns}
 
 
@@ -243,9 +251,9 @@ class _HashSink:
 def _copy_out(cur: Any, relation: pg_sql.Composable, sink: _HashSink) -> None:
     """Every row of ``relation`` as CSV with a header, in a fixed order, into ``sink``."""
     statement = pg_sql.SQL(
-        'COPY (SELECT t.* FROM ONLY {} AS t ORDER BY (t::text) COLLATE "C") '
+        'COPY (SELECT {a}.* FROM ONLY {r} AS {a} ORDER BY ({a}::text) COLLATE "C") '
         "TO STDOUT WITH (FORMAT csv, HEADER true)"
-    ).format(relation)
+    ).format(r=relation, a=pg_sql.Identifier(ROW_ALIAS))
     cur.copy_expert(statement.as_string(cur), sink)
 
 
@@ -276,8 +284,8 @@ def _create_table_sql(columns: list[list], target: pg_sql.Composable, *, tempora
 
     The type text is PostgreSQL's own ``format_type`` output read under ``search_path = pg_catalog``
     (so a type outside pg_catalog is schema-qualified); it is the one piece of SQL here that is not
-    an identifier or a literal, and it comes only from the catalog or from a manifest whose hash-checked
-    export it must reproduce.
+    an identifier or a literal. ``backup`` is the only caller, and passes columns it has just read
+    from the live catalog; no text from a manifest file reaches SQL.
     """
     parts = [
         pg_sql.SQL("{} {}{}").format(pg_sql.Identifier(name), pg_sql.SQL(type_text),
@@ -338,7 +346,7 @@ def _export_all(raw: Any, work_dir: Path) -> dict[str, Any]:
     return {"schema": MANIFEST_SCHEMA, "database": database,
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "copy_settings": [list(pair) for pair in COPY_SETTINGS],
-            "row_order": 'ORDER BY (t::text) COLLATE "C"', "tables": entries}
+            "row_order": 'ORDER BY (<whole row>::text) COLLATE "C"', "tables": entries}
 
 
 def _restore_check(raw: Any, work_dir: Path, entry: dict[str, Any]) -> dict[str, Any]:
@@ -480,8 +488,9 @@ def cmd_backup(engine: Engine, out_dir: Path) -> int:
         return 1
     work_dir = out_dir.with_name(f".{out_dir.name}.partial-{os.getpid()}")
     os.mkdir(work_dir, 0o700)
-    raw = engine.raw_connection()
+    raw = None
     try:
+        raw = engine.raw_connection()
         manifest = _export_all(raw, work_dir)
         for entry in manifest["tables"]:
             if entry["status"] != EXPORTED:
@@ -494,6 +503,8 @@ def cmd_backup(engine: Engine, out_dir: Path) -> int:
             print(f"BACKED UP {entry['table']}: {entry['row_count']} rows, content sha256={entry['content_sha256']}")
         _write_new(work_dir / MANIFEST_NAME, json.dumps(manifest, indent=2, sort_keys=True).encode() + b"\n")
         _fsync_dir(work_dir)
+        if out_dir.exists() or out_dir.is_symlink():
+            raise Refusal(f"{out_dir} appeared while the backup ran; nothing was published")
         os.rename(work_dir, out_dir)
         _fsync_dir(out_dir.parent)
     except Refusal as exc:
@@ -504,21 +515,23 @@ def cmd_backup(engine: Engine, out_dir: Path) -> int:
         shutil.rmtree(work_dir, ignore_errors=True)
         raise
     finally:
-        raw.close()
+        if raw is not None:
+            raw.close()
     print(f"Backup published: {out_dir} ({MANIFEST_NAME} lists all four tables)")
     return 0
 
 
 def cmd_dry_run(engine: Engine, out_dir: Path) -> int:
     raw = engine.raw_connection()
+    live: dict[str, Any] = {}
     try:
         _begin(raw, "snapshot")
         with raw.cursor() as cur:
-            live: dict[str, Any] = {}
+            database = _database_identity(cur)
             for table in ALLOWED_TABLES:
                 try:
                     info = _relation(cur, table)
-                    live[table] = None if info is None else _count(cur, _qualified(table))
+                    live[table] = None if info is None else {**info, "rows": _count(cur, _qualified(table))}
                 except Refusal as exc:
                     live[table] = exc
     finally:
@@ -533,31 +546,43 @@ def cmd_dry_run(engine: Engine, out_dir: Path) -> int:
         elif state is None:
             print(f"ABSENT {table}: nothing to drop")
         else:
-            print(f"PRESENT {table}: {state} rows")
+            print(f"PRESENT {table}: {state['rows']} rows")
     try:
-        _, entries = _load_backup(out_dir)
+        doc, entries = _load_backup(out_dir)
     except Refusal as exc:
         print(f"BLOCKER backup: {exc}")
         blockers += 1
     else:
+        if database != doc["database"]:
+            print(f"BLOCKER backup: the manifest was taken from database {doc['database']}, this connection "
+                  f"is {database}")
+            blockers += 1
         for table in ALLOWED_TABLES:
-            status, state = entries[table]["status"], live[table]
+            entry, state = entries[table], live[table]
             if isinstance(state, Refusal):
                 continue
-            if status == EXPORTED and state is None and not (out_dir / RECEIPT_NAME).is_file():
-                print(f"BLOCKER {table}: exported in the backup, missing now, and no {RECEIPT_NAME}")
+            problem = None
+            if entry["status"] == ABSENT:
+                if state is not None:
+                    problem = "absent at backup, present now; take a new backup"
+            elif state is None:
+                if not (out_dir / RECEIPT_NAME).is_file():
+                    problem = f"exported in the backup, missing now, and no {RECEIPT_NAME}"
+            elif state["oid"] != entry["oid"]:
+                problem = "not the table that was backed up (its OID changed)"
+            elif state["columns"] != entry["columns"]:
+                problem = "its columns changed since the backup"
+            elif state["rows"] != entry["row_count"]:
+                problem = f"{entry['row_count']} rows at backup, {state['rows']} now"
+            if problem:
+                print(f"BLOCKER {table}: {problem}")
                 blockers += 1
-            elif status == ABSENT and state is not None:
-                print(f"BLOCKER {table}: absent at backup, present now; take a new backup")
-                blockers += 1
-            elif status == EXPORTED and state is not None and state != entries[table]["row_count"]:
-                print(f"BLOCKER {table}: {entries[table]['row_count']} rows at backup, {state} now")
-                blockers += 1
-        print("Backup manifest and files check out." if not blockers else "Backup found, with blockers above.")
+        print("Backup manifest and files are complete and match their hashes.")
     print("Not checked by this script: the nightly database backup and its read-back. That is a separate "
           "precondition for 'execute'.")
-    print("'execute' compares each table's full content under a lock; this run compared row counts only.")
-    print(f"Dry run only. Nothing was changed. Blockers: {blockers}.")
+    print("Not checked by this run: each table's content (row counts only), and whether a table is in use. "
+          "'execute' compares full content under a lock and can still refuse.")
+    print(f"Dry run only. Nothing was changed. Blockers found: {blockers}.")
     return 0
 
 
@@ -583,6 +608,7 @@ def cmd_execute(engine: Engine, out_dir: Path) -> int:
             cur.execute("SELECT pg_catalog.set_config('lock_timeout', %s, true)", (EXECUTE_LOCK_TIMEOUT,))
             _same_database(cur, doc)
             # Lock first, in allowlist order, so nothing can change under the checks that follow.
+            locked: dict[str, int] = {}
             for table in ALLOWED_TABLES:
                 if _relation(cur, table) is None:
                     continue
@@ -593,16 +619,25 @@ def cmd_execute(engine: Engine, out_dir: Path) -> int:
                     raise Refusal(f"{table} is in use by another session; nothing was dropped") from exc
                 except pg_errors.UndefinedTable as exc:
                     raise Refusal(f"{table} disappeared while being locked; nothing was dropped") from exc
+                held = _relation(cur, table)          # read again under the lock: this is the object now held
+                if held is None:
+                    raise Refusal(f"{table} disappeared while being locked; nothing was dropped")
+                locked[table] = held["oid"]
             present: list[str] = []
             for table in ALLOWED_TABLES:
                 entry, info = entries[table], _relation(cur, table)
+                # Only an object this transaction holds locked may be checked and dropped. A table that was
+                # created, or renamed into place, after the locks were taken is not held.
+                if info is not None and locked.get(table) != info["oid"]:
+                    raise Refusal(f"{table} appeared or was replaced while the tables were being locked; "
+                                  "nothing was dropped")
                 if entry["status"] == ABSENT:
                     if info is not None:
                         raise Refusal(f"{table} was absent at backup and exists now; take a new backup")
                     continue
                 if info is None:
-                    raise Refusal(f"{table} is in the backup but missing from the database, and there is no "
-                                  f"{RECEIPT_NAME}; this script did not drop it")
+                    raise Refusal(f"{table} is in the backup but missing from the database, and no {RECEIPT_NAME} "
+                                  "records a drop by this script; run 'verify' to see the state")
                 if info["oid"] != entry["oid"]:
                     raise Refusal(f"{table} is not the table that was backed up (OID {entry['oid']} then, "
                                   f"{info['oid']} now)")

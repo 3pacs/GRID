@@ -124,7 +124,7 @@ def test_backup_then_execute_then_verify_drops_exactly_the_named_tables(pg_engin
     assert _all_present(pg_engine)                                   # backup dropped nothing
 
     assert cleanup.cmd_dry_run(pg_engine, out_dir) == 0
-    assert "Blockers: 0." in capsys.readouterr().out and _all_present(pg_engine)
+    assert "Blockers found: 0." in capsys.readouterr().out and _all_present(pg_engine)
     assert cleanup.cmd_verify(pg_engine, out_dir) == 1               # nothing dropped yet
     before = _tree(out_dir)
 
@@ -361,7 +361,7 @@ def test_a_backed_up_table_that_vanished_without_a_receipt_refuses(pg_engine, ou
     with pg_engine.begin() as conn:
         conn.execute(text(f'DROP TABLE public."{VECTORS}"'))
     assert cleanup.cmd_execute(pg_engine, out_dir) == 1
-    assert "this script did not drop it" in capsys.readouterr().out
+    assert "records a drop by this script" in capsys.readouterr().out
     assert _exists(pg_engine, VECTORS_BACKUP) and _exists(pg_engine, METRICS)
 
 
@@ -384,7 +384,80 @@ def test_a_manifest_from_another_database_refuses(pg_engine, out_dir, capsys):
     assert cleanup.cmd_execute(pg_engine, out_dir) == 1
     assert "REFUSING: the manifest was taken from database" in capsys.readouterr().out
     assert _all_present(pg_engine)
+    assert cleanup.cmd_dry_run(pg_engine, out_dir) == 0
+    out = capsys.readouterr().out
+    assert "BLOCKER backup: the manifest was taken from database" in out and "Blockers found: 1." in out
+    # verify refuses on the database alone, even with every table gone and every file intact.
+    with pg_engine.begin() as conn:
+        for t in PRESENT:
+            conn.execute(text(f'DROP TABLE public."{t}"'))
     assert cleanup.cmd_verify(pg_engine, out_dir) == 1
+    assert "FAIL database" in capsys.readouterr().out
+
+
+def test_a_table_renamed_away_while_locking_and_back_before_the_checks_is_not_dropped(pg_engine, out_dir, capsys,
+                                                                                      monkeypatch):
+    """A table that was not there when the locks were taken is not held, so it is never checked or dropped."""
+    _backup(pg_engine, out_dir)
+    with pg_engine.begin() as conn:
+        conn.execute(text(f'ALTER TABLE public."{METRICS}" RENAME TO cleanup_parked'))
+    real_relation, calls = cleanup._relation, {"n": 0}
+
+    def relation(cur, table):
+        calls["n"] += 1
+        # The first pass makes one catalog read per absent table and two per locked one: 2 + 2 + 1 + 1 = 6.
+        if calls["n"] == 7:                                           # first read of the second pass
+            with pg_engine.begin() as conn:                           # same OID, back under its name, unlocked
+                conn.execute(text(f'ALTER TABLE public.cleanup_parked RENAME TO "{METRICS}"'))
+        return real_relation(cur, table)
+
+    monkeypatch.setattr(cleanup, "_relation", relation)
+    try:
+        assert cleanup.cmd_execute(pg_engine, out_dir) == 1
+        assert f"REFUSING: {METRICS} appeared or was replaced while the tables were being locked" in capsys.readouterr().out
+        assert calls["n"] >= 7 and _all_present(pg_engine)
+    finally:
+        with pg_engine.begin() as conn:
+            conn.execute(text("DROP TABLE IF EXISTS public.cleanup_parked"))
+
+
+def test_dry_run_reports_identity_and_column_blockers(pg_engine, out_dir, capsys):
+    _backup(pg_engine, out_dir)
+    with pg_engine.begin() as conn:
+        conn.execute(text(f'ALTER TABLE public."{VECTORS_BACKUP}" ALTER COLUMN id TYPE bigint'))
+        conn.execute(text(f'DROP TABLE public."{METRICS}"'))
+        conn.execute(text(f'CREATE TABLE public."{METRICS}" (ticker text, adr real)'))
+        conn.execute(text(f"INSERT INTO public.\"{METRICS}\" VALUES ('AAA', 1.1), ('BBB', 0.1)"))
+    capsys.readouterr()
+    assert cleanup.cmd_dry_run(pg_engine, out_dir) == 0
+    out = capsys.readouterr().out
+    assert f"BLOCKER {VECTORS_BACKUP}: its columns changed since the backup" in out
+    assert f"BLOCKER {METRICS}: not the table that was backed up" in out and "Blockers found: 2." in out
+    assert "'execute' compares full content under a lock and can still refuse" in out
+
+
+def test_a_column_named_like_the_row_alias_is_refused_and_a_column_named_t_is_fine(pg_engine, out_dir, capsys):
+    with pg_engine.begin() as conn:
+        conn.execute(text(f'CREATE TABLE public."{NEVER_EXISTED}" (t int, u text)'))
+        conn.execute(text(f"INSERT INTO public.\"{NEVER_EXISTED}\" VALUES (2, 'b'), (2, 'a'), (1, 'z')"))
+    manifest = _backup(pg_engine, out_dir)
+    content = gzip.decompress((out_dir / f"{NEVER_EXISTED}.csv.gz").read_bytes())
+    assert content == b"t,u\n1,z\n2,a\n2,b\n" and manifest["tables"][2]["row_count"] == 3   # whole-row order
+    assert cleanup.cmd_execute(pg_engine, out_dir) == 0
+    with pg_engine.begin() as conn:
+        conn.execute(text(f'CREATE TABLE public."{NEVER_EXISTED}" ("{cleanup.ROW_ALIAS}" int)'))
+    capsys.readouterr()
+    assert cleanup.cmd_backup(pg_engine, out_dir.parent / "second") == 1
+    assert "which the export's row order needs free" in capsys.readouterr().out
+
+
+def test_a_failed_connection_leaves_no_partial_directory(out_dir, capsys):
+    from sqlalchemy import create_engine
+
+    dead = create_engine("postgresql://nobody:nothing@127.0.0.1:1/none")
+    with pytest.raises(Exception):  # noqa: B017, PT011
+        cleanup.cmd_backup(dead, out_dir)
+    assert list(out_dir.parent.iterdir()) == []
 
 
 @pytest.mark.parametrize("kind", ["view", "unlogged", "row_security", "inheritance_parent"])
