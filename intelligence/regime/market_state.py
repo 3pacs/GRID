@@ -386,6 +386,8 @@ class _Reads:
                     splits[member] = [e.effective_date for e in read_splits(
                         conn, sp500_tiingo_symbol(member), start=start, end=self.as_of, as_of_ts=split_cut)]
             masked: list[list[str]] = []
+            jumps: list[list[Any]] = []
+            without_jumps: dict[str, pd.Series] = {}
             for member in members:
                 sid = series[member]
                 kept: dict[date, float] = {}
@@ -404,16 +406,32 @@ class _Reads:
                          o.known_at.isoformat() if o.known_at else None, o.known_at_basis],
                         separators=(",", ":")).encode() + b"\n")
                 rows += len(kept)
-                for day, kind in sorted(basis_breaks(kept, splits[member]).items()):
-                    del kept[day]
-                    masked.append([member, day.isoformat(), kind])
-                if kept:
-                    columns[member] = pd.Series(kept, dtype=float)
+                breaks = basis_breaks(kept, splits[member])
+                days_kept = sorted(kept)
+                for day, kind in sorted(breaks.items()):
+                    if kind == "price_jump":
+                        prev = days_kept[days_kept.index(day) - 1]
+                        jumps.append([member, day.isoformat(), round(kept[day] / kept[prev], 4)])
+                    else:
+                        masked.append([member, day.isoformat(), kind])
+                primary = {d: v for d, v in kept.items() if breaks.get(d) != "recorded_split"}
+                if primary:
+                    columns[member] = pd.Series(primary, dtype=float)
+                    without_jumps[member] = pd.Series({d: v for d, v in primary.items() if d not in breaks},
+                                                      dtype=float)
             tickers_with_rows = sum(1 for sid in series.values() if any(o.value is not None and o.obs_date in on_session
                                                                         for o in read[sid]))
             frame = pd.DataFrame(columns, index=sessions, dtype=float)
-            panel = TB.compute_true_breadth_panel(frame, members_on=TB.sp500_members_on(path), as_of=self.as_of,
-                                                  sessions=sessions)
+            # One snapshot of the member file: the bytes hashed above are the members used below.
+            members_on = TB.members_on_snapshot(membership)
+            panel = TB.compute_true_breadth_panel(frame, members_on=members_on, as_of=self.as_of, sessions=sessions)
+            known = panel.index[panel["pct_above_50ma"].notna()]
+            reported = known[-1] if len(known) else None
+            jump_estimate = None
+            if jumps and reported is not None:
+                alt = TB.compute_true_breadth_panel(pd.DataFrame(without_jumps, index=sessions, dtype=float),
+                                                    members_on=members_on, as_of=reported, sessions=sessions)
+                jump_estimate = _breadth_row(alt, reported)
             receipt.update({
                 "status": "read", "calendar": calendar_id, "sessions": len(sessions),
                 "first_session": sessions[0].isoformat() if sessions else None,
@@ -427,17 +445,18 @@ class _Reads:
                 "off_session_rows_dropped": {"rows": off_rows,
                                              "newest_dates": [d.isoformat() for d in sorted(off_dates)][-5:]},
                 "basis_breaks": {
-                    "rule": BASIS_BREAK_RULE, "jump_bounds": list(BASIS_JUMP),
-                    "recorded_split": sum(1 for m in masked if m[2] == "recorded_split"),
-                    "price_jump": sum(1 for m in masked if m[2] == "price_jump"),
-                    "sessions_removed": masked,
-                    "limitation": "a split that is neither recorded by the cutoff nor outside the jump bounds is "
-                                  "not seen, and that ticker is misread for up to 49 sessions; a real one-day move "
-                                  "outside the bounds removes the ticker for 50 sessions; dividends are not re-based",
+                    "rule": BASIS_BREAK_RULE, "recorded_split": len(masked), "sessions_removed": masked,
+                    "jump_bounds": list(BASIS_JUMP), "price_jump": len(jumps),
+                    "unverified_jumps": jumps,
+                    "reported_session_with_jumps_also_removed": jump_estimate,
+                    "limitation": "only recorded splits are removed. A jump with no recorded split is kept: if it "
+                                  "is an unrecorded split, that ticker is misread for up to 49 sessions; "
+                                  "reported_session_with_jumps_also_removed shows breadth with those tickers left "
+                                  "unobserved instead. A recorded split inside rows that already share one basis "
+                                  "is removed all the same. Dividends are not re-based.",
                 },
                 "latest_session": _breadth_row(panel),
-                "reported_session": _breadth_row(panel, known[-1]) if len(known := panel.index[
-                    panel["pct_above_50ma"].notna()]) else None,
+                "reported_session": _breadth_row(panel, reported) if reported is not None else None,
             })
             self._memo["__breadth__"] = panel
         return self._memo["__breadth__"]
@@ -563,11 +582,13 @@ MEMBER_PANEL_SCHEMA = "market-state-member-panel/1"
 # A stored member close is on the share basis of the day it was first pulled (docs/reference/PRICE_PANEL_BASIS.md,
 # "First-pull semantics"): a later split is not in the earlier rows, and rows backfilled in one pull share that
 # pull's basis. So one ticker's closes can change basis inside a 50-session window, and its close would then be
-# compared with an average of prices on another basis. basis-break/1: the first session after a break is removed
-# from the panel, which leaves the ticker without a 50-session average, and so not observed, until 50 sessions on
-# one basis follow. A break is a recorded split (YF:<T>:split_factor, any source, known by the record's cutoff) or
-# a close outside BASIS_JUMP of the ticker's previous stored close. Dividends are not re-based: the closes behave
-# as unadjusted closes around an ex-dividend date.
+# compared with an average of prices on another basis. basis-break/1: the first session after a RECORDED split
+# (YF:<T>:split_factor, any source, known by the record's cutoff) is removed from the panel, which leaves the ticker
+# without a 50-session average, and so not observed, until 50 sessions on one basis follow. A close outside
+# BASIS_JUMP of the ticker's previous stored close with no recorded split beside it is NOT removed: it may be an
+# unrecorded split or a real one-day move, and a real fall is information. Such jumps are listed in the receipt,
+# with the breadth that removing them too would give, so a reader sees how much rides on them. Dividends are not
+# re-based: the closes behave as unadjusted closes around an ex-dividend date.
 BASIS_BREAK_RULE = "basis-break/1"
 BASIS_JUMP = (0.7, 1.4)        # next close / previous close outside this is taken as a basis break (a 3-for-2 is 0.67)
 MEMBERSHIP_LIMITATION = ("the member file keeps only its newest state: it does not say what it listed on an earlier "
@@ -583,22 +604,22 @@ def member_series_id(member: str) -> str:
 
 
 def basis_breaks(closes: dict[date, float], split_days: list[date]) -> dict[date, str]:
-    """Sessions of one ticker's stored closes that start a new share basis (basis-break/1): ``{session: kind}``.
+    """Sessions of one ticker's stored closes that may start a new share basis: ``{session: kind}``.
 
-    ``closes``: the ticker's closes by session. ``split_days``: effective dates of its recorded splits. A recorded
-    split breaks at the first close dated on or after it, when an earlier close exists. A close outside
-    :data:`BASIS_JUMP` of the previous stored close breaks at that close. A recorded split outranks a jump.
+    ``closes``: the ticker's closes by session. ``split_days``: effective dates of its recorded splits.
+    ``recorded_split``: the first close dated on or after a recorded split, when an earlier close exists.
+    ``price_jump``: a close outside :data:`BASIS_JUMP` of the previous stored close, unless it is that same close
+    or the one before or after a recorded split's (the split, stored a session off). Only ``recorded_split``
+    sessions are removed from the record's panel; jumps are reported.
     """
     days = sorted(closes)
-    out: dict[date, str] = {}
-    for prev, cur in zip(days, days[1:]):
-        a, b = closes[prev], closes[cur]
+    split_at = sorted({i for i in (bisect_left(days, e) for e in split_days) if 0 < i < len(days)})
+    out: dict[date, str] = {days[i]: "recorded_split" for i in split_at}
+    for j in range(1, len(days)):
+        a, b = closes[days[j - 1]], closes[days[j]]
         if a > 0 and np.isfinite(a) and np.isfinite(b) and not BASIS_JUMP[0] <= b / a <= BASIS_JUMP[1]:
-            out[cur] = "price_jump"
-    for effective in split_days:
-        i = bisect_left(days, effective)
-        if 0 < i < len(days):
-            out[days[i]] = "recorded_split"
+            if not any(abs(j - i) <= 1 for i in split_at):
+                out[days[j]] = "price_jump"
     return out
 
 

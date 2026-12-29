@@ -410,21 +410,26 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
 - **Share basis (basis-break/1).** A stored member close is on the basis of the day it was first pulled
   (`docs/reference/PRICE_PANEL_BASIS.md`, "First-pull semantics"). A later split is not in the earlier rows, and
   rows backfilled in one pull share that pull's basis, so one ticker's closes can change basis inside a
-  50-session window. The first session after a break is removed from the panel, which leaves that ticker without
-  a 50-session average, and so not observed, until 50 sessions on one basis follow. A break is a recorded split
-  (`YF:<T>:split_factor`, any source, pulled by the record's cutoff) or a close below 0.7 or above 1.4 times the
-  ticker's previous stored close. The receipt lists every session removed, with its kind. Limits, also in the
-  receipt: a split that is neither recorded in time nor outside those bounds is not seen, and that one ticker is
-  misread for up to 49 sessions (about 0.2 points of breadth); a real one-day move outside the bounds removes the
-  ticker for 50 sessions, and more than about 25 such tickers inside 50 sessions would take coverage below the
-  floor and leave breadth unknown; a recorded split inside rows that already share one basis (one backfill pull)
-  is removed all the same, because the rule cannot tell the two cases apart; dividends are not re-based, so the closes behave as unadjusted closes around an
-  ex-dividend date.
+  50-session window.
+  - **Removed:** the first session after a recorded split (`YF:<T>:split_factor`, any source, pulled by the
+    record's cutoff). That leaves the ticker without a 50-session average, and so not observed, until 50 sessions
+    on one basis follow. The receipt lists each one (`sessions_removed`).
+  - **Kept and reported:** a close below 0.7 or above 1.4 times the ticker's previous stored close, with no
+    recorded split at that close or the one before or after it. It may be an unrecorded split or a real one-day
+    move, and a real fall is information, so the ticker stays in the series. The receipt lists each one with its
+    ratio (`unverified_jumps`) and gives the reported session's breadth with those tickers left unobserved as
+    well (`reported_session_with_jumps_also_removed`), so a reader sees how much rides on them.
+  - **Limits, also in the receipt:** if a kept jump is an unrecorded split, that one ticker is misread for up to
+    49 sessions (about 0.2 points of breadth); a split too small to be a jump and not recorded in time is not
+    seen at all; a recorded split inside rows that already share one basis (one backfill pull) is removed all the
+    same, because the rule cannot tell the two cases apart; dividends are not re-based, so the closes behave as
+    unadjusted closes around an ex-dividend date.
 - **Sessions.** The closes are put on the pinned XNYS sessions before anything rolls. A stored row dated a closed
   day is dropped and counted (`off_session_rows_dropped`, which keeps the count and the newest five dates): a vendor can serve a carried bar on a holiday, and one
   extra row would shift every later 50-row window by a day. A session a ticker has no close for stays empty, so
   that ticker has no 50-session average until 50 full sessions follow and counts as not observed.
-- **Members.** Each day counts the members of that day, from `config/sp500_membership.json`. A day past the
+- **Members.** Each day counts the members of that day, from `config/sp500_membership.json`. The file is read
+  once per record: the bytes hashed in the receipt are the members used, even if the file is replaced mid-read. A day past the
   file's last known day (the later of `covers_to` and `checked_through`) has no members and no value. Nothing runs
   the file's builder on a schedule yet, so that day moves only when someone runs it.
 - **Unknown, never guessed.** Below 95 % of members observed, the day has no value (478 of 503 passes, 477 does
@@ -443,14 +448,15 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
   current`). A live read may use it. A read that grades a past decision cannot prove these were the members GRID
   knew then, and must say so or withhold breadth.
 - **Cost, measured read-only on production on 2026-12-29:** 542 tickers and 175,500 rows used. Dates stored before
-  May 2026 hold about 63 identical copies each from repeated backfill pulls; later dates hold one row. About 35
+  May 2026 hold about 63 identical copies each from repeated backfill pulls; later dates hold one row. About 35 to 50
   seconds with the pages in memory and about 5 minutes cold. The read runs for every record computed: the nightly
   one, the provisional one at the close, and each day of a `--from`/`--to` range.
 - **History.** The lookback fixes how much history a record sees: the first session that can have a value is the
   50th session of the 480-day window, so each record holds about 280 values, which is above the 252-session
-  baseline. On production the record dated 2026-12-28 had 281, from 2025-11-12; 25 sessions were removed as basis
-  breaks (15 recorded splits, 10 price jumps) and the lowest observed count on a session with a value was 493 of
-  503. Rows written before market-state/8 have no `breadth`, and none is rewritten to add it.
+  baseline. On production the record dated 2026-12-28 had 281, from 2025-11-12; 15 sessions were removed as
+  recorded splits and 10 jumps were kept and listed, all more than 50 sessions old, so the reported value was the
+  same with and without them. Rows written before market-state/8 have no `breadth`, and none is rewritten to
+  add it.
 
 ## Treasury dates (treasury-calendar/1, market-state/7, #1310)
 

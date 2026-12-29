@@ -177,7 +177,16 @@ def sp500_members_on(path: Path | None = None) -> Callable[[date], frozenset[str
     """
     from ingestion.altdata.finra_dix import MEMBERSHIP_PATH, Membership
 
-    membership = Membership.load(path or MEMBERSHIP_PATH)
+    return members_on_snapshot(Membership.load(path or MEMBERSHIP_PATH))
+
+
+def members_on_snapshot(membership: object) -> Callable[[date], frozenset[str] | UnknownMembership]:
+    """``members_on`` over one already-loaded ``ingestion.altdata.finra_dix.Membership``.
+
+    The same rule as :func:`sp500_members_on`, without opening the file: a caller that has hashed and parsed the
+    file once (the market-state record) keeps every later answer on that one snapshot, whatever happens to the file
+    meanwhile.
+    """
     base = _membership_date(membership.base_date, "base_date")
     covers_to = _membership_date(membership.covers_to, "covers_to")
     last_name, last = "covers_to", covers_to
