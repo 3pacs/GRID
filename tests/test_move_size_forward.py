@@ -6,11 +6,13 @@ import json
 import math
 import shutil
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
 import pytest
+from sqlalchemy.exc import DBAPIError
 
 from analysis import move_size as ms
 from analysis.research_forward_log import lf_sha256
@@ -46,7 +48,7 @@ class World:
         open_ = close * np.exp(-step * 0.7)
         wide = np.exp(np.abs(rng.normal(0, 0.004, (n, k))) * fear[:, None])
         self.px = {"open": open_, "high": np.maximum(open_, close) * wide, "low": np.minimum(open_, close) / wide, "close": close}
-        self.vix, self.rows, self.gone, self.late, self.vix_at, self.reads = 16 * fear, [], set(), {}, {}, 0
+        self.vix, self.rows, self.gone, self.late, self.vix_at, self.reads = 16 * fear, [], set(), {}, {}, []
 
     def write_registration(self):
         (self.repo / fwd.REGISTRATION).write_text(json.dumps(self.reg))
@@ -54,8 +56,8 @@ class World:
     def clock(self) -> datetime:
         return self.now
 
-    def read(self, names, first, last):
-        self.reads += 1
+    def read(self, names, first, last, now):
+        self.reads.append(list(names))
         out = []
         for i, d in enumerate(self.days):
             if not first <= d <= last:
@@ -66,7 +68,7 @@ class World:
                     out += [(f"YF:{n}:{f}", d, float(x[i, j]), pulled) for f, x in self.px.items()]
                     out.append((f"YF:{n}:adj_close", d, float(self.px["close"][i, j]), pulled))
             seen = self.vix_at.get(d, at(d, 18, 5))
-            if ("VIX", d) not in self.gone and seen <= self.now:
+            if fwd.VIX in names and ("VIX", d) not in self.gone and seen <= self.now:
                 out.append(("CBOE:VIX", d, float(self.vix[i]), seen))
         return out + [r for r in self.rows if first <= r[1] <= last and r[3] <= self.now]
 
@@ -135,14 +137,14 @@ def test_the_registered_days_are_kept_from_every_other_exam(tmp_path, monkeypatc
 def test_a_start_time_that_github_does_not_vouch_for_is_refused(world, changes, why):
     with pytest.raises(fwd.Refused, match=why):
         world.open(**changes)
-    assert not world.dir.exists() and world.reads == 0
+    assert not world.dir.exists() and not world.reads
 
 
 def test_opening_after_the_first_open_is_refused(world, monkeypatch):
     world.now = at("2027-02-01", 9, 30)
     with pytest.raises(fwd.Refused, match="has begun"):
         world.open()
-    assert world.reads == 0
+    assert not world.reads
     world.now, real = at("2027-02-01", 9, 29), fwd.self_check
 
     def slow(spec):
@@ -804,27 +806,122 @@ def test_the_deadline_is_the_next_open_in_new_york():
     assert fwd.last_session(at("2027-02-16", 17, 59)) == "2027-02-12" and fwd.last_session(at("2027-02-16", 18)) == "2027-02-16"
 
 
-def test_the_queries_only_read_and_ask_for_one_source():
-    class Conn:
-        def __init__(self):
-            self.asked = []
+class Db:
+    """A database that answers by the first name asked for, and stops where the test says."""
 
-        def execute(self, q, params):
-            self.asked.append((str(q), params))
-            return self
+    def __init__(self, stop=None, code="57014"):
+        self.asked, self.stop, self.code = [], stop, code
 
-        def scalar(self):
-            return 5
+    @contextmanager
+    def connect(self):
+        yield self
 
-        def fetchall(self):
-            return [("CBOE:VIX", date(2027, 2, 1), 16, at("2027-02-01", 18))] if self.asked[-1][1]["ids"] == ["CBOE:VIX"] else []
+    def execute(self, q, params=None):
+        q, params = str(q), params or {}
+        self.asked.append((q, params))
+        ids = params.get("ids") or [params.get("id")]
+        if self.stop and str(ids[0]).startswith(self.stop) and not q.startswith("EXPLAIN SELECT"):
+            raise DBAPIError(q, params, type("Orig", (Exception,), {"pgcode": self.code})("stopped"))
+        self.rows = [("the plan",)] if q.startswith("EXPLAIN") else [(ids[0], date(2027, 2, 1), 16, at("2027-02-01", 18))]
+        return self
 
-    conn = Conn()
-    assert fwd.read_rows(conn, [f"N{i}" for i in range(60)], "2027-02-01", "2027-02-02") == [("CBOE:VIX", "2027-02-01", 16.0, at("2027-02-01", 18))]
-    prices = [(q, p) for q, p in conn.asked if "raw_series" in q]
-    assert len(prices) == 4 and len(prices[0][1]["ids"]) == 6 * fwd.BATCH
+    def scalar(self):
+        return 5
+
+    def fetchall(self):
+        return self.rows
+
+
+def _stored(db, **k):
+    return fwd.Stored(db.connect, **{"names": 60, "limit_s": 120, **k})
+
+
+SPAN = ("2027-02-01", "2027-02-02", at("2027-02-02", 21))
+
+
+def test_each_name_is_one_read_of_one_source_and_nothing_is_written():
+    db = Db()
+    got = _stored(db)([fwd.VIX, *(f"N{i}" for i in range(60))], *SPAN)
+    assert got[0] == (fwd.VIX, "2027-02-01", 16.0, at("2027-02-01", 18)) and len(got) == 61
+    prices = [(q, p) for q, p in db.asked if "raw_series" in q]
+    assert len(prices) == 61 and prices[1][1]["ids"] == [f"YF:N0:{f}" for f in ("open", "high", "low", "close", "adj_close", "split_factor")]
     for q, p in prices:
-        assert q.startswith("SELECT") and "pull_status = 'SUCCESS'" in q and "source_id = :src" in q and p["src"] == 5
+        assert q.startswith("SELECT") and q.count("source_id = :src") == q.count("FROM raw_series") == q.count("pull_status = 'SUCCESS'") and p["src"] == 5
+    assert prices[0][1]["now"] == SPAN[2] and prices[0][0].count("LIMIT 1") == 2
+    assert {q.split()[0] for q, _ in db.asked} == {"SET", "SELECT"}
+
+
+def test_vix_is_read_once_however_many_names_there_are(world, monkeypatch):
+    monkeypatch.setattr(fwd, "BATCH", 2)
+    assert fwd.check(world.read, world.clock, world.repo)["ready"]
+    assert world.reads == [[fwd.VIX], ["SPY", "QQQ"], ["AAA", "BBB"], ["CCC", "DDD"]]
+
+
+def test_a_stopped_read_says_where_it_stopped_and_is_neither_ready_nor_not():
+    db = Db(stop="YF:N3:")
+    stored = _stored(db, explain=2)
+    with pytest.raises(fwd.Unfinished) as e:
+        stored([fwd.VIX, *(f"N{i}" for i in range(60))], *SPAN)
+    out = json.loads(json.dumps(e.value.args[0]))
+    assert out["ready"] is None and out["stopped_at"] == "N3" and "N3" in out["could_not_finish"] and "limit 120 s" in out["could_not_finish"]
+    assert out["read"]["names_read"] == 3 and out["read"]["names_asked"] == 60 and out["read"]["rows"] == 4
+    assert out["read"]["plans"] == {fwd.VIX: ["the plan"], "N0": ["the plan"], "N3": ["the plan"]}
+
+
+def test_a_database_fault_is_not_called_a_slow_read():
+    with pytest.raises(DBAPIError):
+        _stored(Db(stop="YF:N0:", code="XX002"))(["N0"], *SPAN)
+
+
+def test_a_time_budget_ends_the_reading_between_two_names(monkeypatch):
+    ticks = iter(range(0, 10000, 10))
+    monkeypatch.setattr(fwd.time, "monotonic", lambda: next(ticks))
+    db = Db()
+    with pytest.raises(fwd.Unfinished) as e:
+        _stored(db, budget_s=60)([f"N{i}" for i in range(60)], *SPAN)
+    out = e.value.args[0]
+    assert "1 minutes" in out["could_not_finish"] and 0 < out["read"]["names_read"] < 6
+    assert out["stopped_at"] == f"N{out['read']['names_read']}"
+
+
+@pytest.mark.parametrize("command", ["check", "open", "run"])
+def test_a_stopped_read_ends_the_command_with_its_own_code_and_writes_nothing(world, monkeypatch, capsys, tmp_path, command):
+    if command == "run":
+        world.open()
+        world.now = at("2027-02-01", 21)
+    before = sorted((p.name, p.stat().st_size) for p in world.dir.glob("*")) if world.dir.exists() else []
+    monkeypatch.setattr(fwd, "_reader", lambda *a, **k: _stored(Db(stop="YF:SPY:")))
+    monkeypatch.setattr(fwd, "resolve_code_sha", lambda repo: SHA)
+    real = {n: getattr(fwd, n) for n in ("check", "start", "run")}
+    monkeypatch.setattr(fwd, "check", lambda read, clock: real["check"](read, world.clock, world.repo))
+    monkeypatch.setattr(fwd, "start", lambda d, read, receipt, sha, clock: real["start"](d, read, receipt, sha, world.clock, world.repo))
+    monkeypatch.setattr(fwd, "run", lambda d, read, clock: real["run"](d, read, world.clock, world.repo))
+    receipt = tmp_path / "pull.json"
+    receipt.write_text(json.dumps(world.receipt()))
+    more = {"check": [], "open": ["--log-dir", str(world.dir), "--merge-receipt", str(receipt)], "run": ["--log-dir", str(world.dir)]}[command]
+    assert fwd.main([command, *more]) == 3
+    out = json.loads(capsys.readouterr().out)
+    assert out["ready"] is None and out["stopped_at"] == "SPY" and out["seconds"] >= 0
+    after = sorted((p.name, p.stat().st_size) for p in world.dir.glob("*")) if world.dir.exists() else []
+    assert [x for x in after if x[1]] == [x for x in before if x[1]] and "base.npz" not in dict(set(after) - set(before))
+
+
+def test_a_check_that_finishes_shows_how_the_reading_went(monkeypatch, capsys):
+    seen = {}
+
+    def reader(names, limit_s, budget_s, explain):
+        seen.update(names=names, limit_s=limit_s, budget_s=budget_s, explain=explain)
+        return _stored(Db(), names=names, explain=explain)
+
+    monkeypatch.setattr(fwd, "_reader", reader)
+    monkeypatch.setattr(fwd, "check", lambda read, clock: read([fwd.VIX, "SPY"], *SPAN) and {"ready": True})
+    assert fwd.main(["check", "--minutes", "40"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert seen == {"names": 505, "limit_s": 120, "budget_s": 2400, "explain": fwd.EXPLAINED}
+    assert out["read"]["names_read"] == 1 and set(out["read"]["plans"]) == set(out["read"]["slowest"]) == {fwd.VIX, "SPY"}
+    for bad in (["check", "--minutes", "0"], ["status", "--log-dir", "x", "--minutes", "5"]):
+        with pytest.raises(SystemExit):
+            fwd.main(bad)
 
 
 def test_the_pinned_hashes_ignore_line_endings():

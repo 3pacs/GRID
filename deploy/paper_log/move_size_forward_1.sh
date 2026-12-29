@@ -11,7 +11,8 @@
 #
 #   1. From any checkout, see whether GRID's stored prices would carry the test (read only, writes nothing). It names the stocks with
 #      too little history, to be backfilled first, and the sessions on which VIX came too late:
-#        python -m scripts.move_size_forward check
+#        python -m scripts.move_size_forward check --minutes 60
+#      Exit 0 is ready, 1 is not ready, 3 is "could not finish reading": the output says at which name, and how the database read it.
 #   2. Extract the merge commit, write VERSION, and save GitHub's record of the merge:
 #        gh api repos/3pacs/grid/pulls/<N> > /data/grid/paper_log/move_size_forward_1.merge.json
 #   3. Open the test, once. It runs the same check and refuses if it fails:

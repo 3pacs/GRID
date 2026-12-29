@@ -1,6 +1,6 @@
 """The move-size forecast on days that have not happened yet: saved each evening, scored once.
 
-    python -m scripts.move_size_forward check                                               # any time: could it open today?
+    python -m scripts.move_size_forward check   [--minutes 60]                              # any time: could it open today?
     python -m scripts.move_size_forward open    --log-dir DIR --merge-receipt pull.json     # once, before the first day
     python -m scripts.move_size_forward run     --log-dir DIR                               # evening and morning, every day
     python -m scripts.move_size_forward status  --log-dir DIR [--anchor OFFHOST_COPY]       # counts, never a score; exit 1 when behind
@@ -8,7 +8,10 @@
         --notice saved-page.html --checked-by NAME                                          # a note for the reader; it changes no count
     python -m scripts.move_size_forward audit   --log-dir DIR --session 2027-02-01          # recompute one saved forecast
 
-Rules and pass bars: docs/research/move-size-forward-1-protocol.md. Days, names and hashes: docs/research/move-size/forward-1.json.
+Exit codes: 0 done or ready, 1 not ready or behind, 2 refused, 3 the prices could not all be read.
+
+Rules and pass bars: docs/research/move-size-forward-1-protocol.md. Changes since: docs/research/move-size-forward-1-changes.md.
+Days, names and hashes: docs/research/move-size/forward-1.json.
 
 ``open`` reads GRID's stored history once, writes it to ``base.npz`` and starts the hash-chained log
 (``analysis.research_forward_log.ForwardLog``). ``run`` adds the prices GRID has stored since, then the forecast for the session that
@@ -49,7 +52,9 @@ LAST_CHANCE = timedelta(hours=2)          # this close to the next open, save wh
 ENOUGH_NAMES = 0.95                       # before that, wait for a later run while fewer names than this have their prices
 LOOK_BACK = 40                            # sessions re-read for prices that came late
 BASE_LAG = 10                             # the base ends this many sessions back, so that a price that is late today is not lost with it
-BATCH = 25                                # names a query
+BATCH = 25                                # names held in memory at a time; a query asks for one
+VIX = "CBOE:VIX"
+EXPLAINED = 4                             # reads whose measured plan a check reports: VIX and the first three names
 FIELDS = ("open", "high", "low", "close")
 SAVED = ("model", "model_half", "rule", "rule_half", "grid", "grid_scaled")
 JUMP = 0.6                                # a log move this large with no recorded split is most likely an unrecorded split
@@ -57,6 +62,10 @@ JUMP = 0.6                                # a log move this large with no record
 
 class Refused(RuntimeError):
     """A step the registration does not allow."""
+
+
+class Unfinished(RuntimeError):
+    """The prices could not all be read, which says nothing about whether they would do. ``args[0]`` is what to print."""
 
 
 # --- the registration ------------------------------------------------------------------------------------------------------------
@@ -153,24 +162,71 @@ def deadline(day: str) -> datetime:
 PRICES_SQL = ("SELECT r.series_id, r.obs_date, r.value, r.pull_timestamp FROM raw_series r "
               "WHERE r.series_id = ANY(:ids) AND r.source_id = :src AND r.pull_status = 'SUCCESS' "
               "AND r.obs_date >= :first AND r.obs_date <= :last")
+_VIX_ROW = ("(SELECT r.series_id, r.obs_date, r.value, r.pull_timestamp FROM raw_series r "
+            "WHERE r.series_id = :id AND r.source_id = :src AND r.obs_date = d.day AND r.pull_status = 'SUCCESS' "
+            "AND r.value > '-Infinity' AND r.value < 'Infinity' ")               # PostgreSQL sorts NaN above Infinity
+VIX_SQL = ("SELECT x.* FROM (SELECT CAST(g AS date) AS day FROM generate_series(CAST(:first AS timestamp), CAST(:last AS timestamp), "
+           "INTERVAL '1 day') AS g) AS d CROSS JOIN LATERAL ("
+           + _VIX_ROW + "AND r.pull_timestamp <= :now ORDER BY r.pull_timestamp DESC LIMIT 1) UNION "
+           + _VIX_ROW + "AND r.pull_timestamp >= (d.day + TIME '16:00') AT TIME ZONE 'America/New_York' ORDER BY r.pull_timestamp LIMIT 1)) AS x")
+NO_FULL_SCAN = "SET enable_seqscan = off"     # ``raw_series`` is over 500 GB on a hard disk: reading all of it is never the plan
 
 
-def read_rows(conn, names: list[str], first: str, last: str) -> list[tuple]:
-    """Every stored Tiingo price, adjusted close and split of ``names`` and every Cboe VIX close, ``(id, day, value, pulled)``.
+class Stored:
+    """GRID's stored prices, read only. Call it for the rows; ``report`` says how the reading went.
 
-    One source a series, so the (series, source, day) index answers it. Tiingo days are written once and not revised."""
-    from sqlalchemy import text
+    One statement a name, so a slow disk costs one name's time and not a batch's, and a stop names what it stopped at. ``budget_s``
+    ends the reading between two statements."""
 
-    span = {"first": date.fromisoformat(first), "last": date.fromisoformat(last)}
-    ids = {n: conn.execute(text("SELECT id FROM source_catalog WHERE name = :n"), {"n": n}).scalar() for n in ("TIINGO", "CBOE")}
-    if None in ids.values():
-        raise Refused("GRID has no TIINGO or no CBOE source")
-    out = []
-    for i in range(0, len(names), BATCH):
-        want = [f"YF:{n}:{f}" for n in names[i:i + BATCH] for f in (*FIELDS, "adj_close", "split_factor")]
-        out += conn.execute(text(PRICES_SQL), {"ids": want, "src": ids["TIINGO"], **span}).fetchall()
-    out += conn.execute(text(PRICES_SQL), {"ids": ["CBOE:VIX"], "src": ids["CBOE"], **span}).fetchall()
-    return [(s, d.isoformat(), float(v), p) for s, d, v, p in out]
+    def __init__(self, connect: Callable, *, names: int, limit_s: int, budget_s: float | None = None, explain: int = 0):
+        self.connect, self.names, self.limit_s, self.budget_s, self.explain = connect, names, limit_s, budget_s, explain
+        self.took: dict[str, float] = {}
+        self.rows, self.plans, self.t0 = 0, {}, time.monotonic()
+
+    def report(self) -> dict:
+        slow = sorted(self.took.items(), key=lambda x: -x[1])[:5]
+        return {"names_read": sum(n != VIX for n in self.took), "names_asked": self.names, "rows": self.rows,
+                "seconds": round(sum(self.took.values()), 1), "slowest": {n: round(t, 1) for n, t in slow}, "plans": self.plans}
+
+    def _stop(self, name: str, why: str) -> Unfinished:
+        return Unfinished({"ready": None, "could_not_finish": why, "stopped_at": name, "read": self.report()})
+
+    def __call__(self, names: list[str], first: str, last: str, now: datetime) -> list[tuple]:
+        """Every stored Tiingo price, adjusted close and split of ``names``, ``(id, day, value, pulled)``. Tiingo days are written once.
+
+        For ``VIX`` in ``names``, two rows a day at most: the newest that was stored by ``now`` and the first one stored after the close.
+        Cboe's whole history was stored again on every pull for a time, so all the rows would be many copies of the same days."""
+        from sqlalchemy import text
+        from sqlalchemy.exc import DBAPIError
+
+        span, out = {"first": date.fromisoformat(first), "last": date.fromisoformat(last)}, []
+        with self.connect() as conn:
+            conn.execute(text(NO_FULL_SCAN))
+            src = {n: conn.execute(text("SELECT id FROM source_catalog WHERE name = :n"), {"n": n}).scalar() for n in ("TIINGO", "CBOE")}
+            if None in src.values():
+                raise Refused("GRID has no TIINGO or no CBOE source")
+            for n in names:
+                if self.budget_s is not None and time.monotonic() - self.t0 >= self.budget_s:
+                    raise self._stop(n, f"the {self.budget_s / 60:g} minutes allowed for reading ran out")
+                if n == VIX:
+                    sql, ask = VIX_SQL, {"id": VIX, "src": src["CBOE"], "now": now, **span}
+                else:
+                    sql, ask = PRICES_SQL, {"ids": [f"YF:{n}:{f}" for f in (*FIELDS, "adj_close", "split_factor")], "src": src["TIINGO"], **span}
+                t = time.monotonic()
+                try:
+                    if len(self.plans) < self.explain:           # measured first, while nothing of it is in memory yet
+                        self.plans[n] = [x[0] for x in conn.execute(text("EXPLAIN (ANALYZE, BUFFERS) " + sql), ask).fetchall()]
+                    got = conn.execute(text(sql), ask).fetchall()
+                except DBAPIError as e:
+                    if getattr(e.orig, "pgcode", None) != "57014":                 # query_canceled
+                        raise
+                    if n not in self.plans:
+                        self.plans[n] = [x[0] for x in conn.execute(text("EXPLAIN " + sql), ask).fetchall()]
+                    raise self._stop(n, f"the database stopped the read of {n} after {time.monotonic() - t:.0f} s (limit {self.limit_s} s)") from None
+                self.took[n] = time.monotonic() - t
+                self.rows += len(got)
+                out += [(s, d.isoformat(), float(v), p) for s, d, v, p in got]
+        return out
 
 
 def by_day(rows: list[tuple], now: datetime) -> dict:
@@ -188,7 +244,7 @@ def by_day(rows: list[tuple], now: datetime) -> dict:
 
 def bars(got: dict, names: list[str]) -> dict:
     """``{"rows": {name: {day: [open, high, low, close]}}, "splits": {name: {day: factor}}, "vix": {day: close}}``."""
-    out: dict = {"rows": {}, "splits": {}, "vix": {d: x[0] for d, x in sorted(got.get("CBOE:VIX", {}).items())}}
+    out: dict = {"rows": {}, "splits": {}, "vix": {d: x[0] for d, x in sorted(got.get(VIX, {}).items())}}
     for n in names:
         cols = [got.get(f"YF:{n}:{f}", {}) for f in FIELDS]
         days = sorted(set.intersection(*(set(c) for c in cols)))
@@ -402,10 +458,10 @@ def _prepare(read: Callable, now: datetime, reg: dict, spec: ms.Spec) -> tuple[d
     """``(base arrays, what they leave out, could the test run on GRID's data as it stands)``."""
     names, today = [*reg["etfs"], *reg["stocks"]], last_session(now)
     last, parts, recent = _back(today, BASE_LAG), [], []
+    vix = read([VIX], reg["history_from"], today, now)
     for i in range(0, len(names), BATCH):                    # eight years of 505 names is six million rows: a batch at a time in memory
         some = names[i:i + BATCH]
-        rows = read(some, reg["history_from"], today)
-        got = by_day(rows, now)
+        got = by_day(vix + read(some, reg["history_from"], today, now), now)
         parts.append(base_arrays({k: {d: x for d, x in v.items() if d <= last} for k, v in got.items()}, some, reg["history_from"], last))
         recent.append({"kind": "bars", **new_bars(bars(got, some), [], last)})
     arrays = {k: x if k in ("days", "vix") else np.concatenate([a[k] for a, _ in parts], axis=x.ndim - 1) for k, x in parts[0][0].items()}
@@ -414,8 +470,8 @@ def _prepare(read: Callable, now: datetime, reg: dict, spec: ms.Spec) -> tuple[d
     saved = forecast_last(p, reg, spec)
     without = [n for n in names if any(x is None for h in ms.HORIZONS for x in saved[n][str(h)])]
     seen: dict = {}
-    for sid, day, value, pulled in rows:
-        if sid == "CBOE:VIX" and math.isfinite(value) and pulled >= _at(day, CLOSE_HOUR):
+    for _, day, value, pulled in vix:
+        if math.isfinite(value) and pulled >= _at(day, CLOSE_HOUR):
             seen[day] = min(pulled, seen.get(day, pulled))
     past = [d for d in sessions(date.fromisoformat(_back(today, 60)), date.fromisoformat(today)) if deadline(d) <= now]
     late = [d for d in past if d not in seen or seen[d] >= deadline(d)]
@@ -516,7 +572,7 @@ def run(log_dir: Path, read: Callable, clock: Callable[[], datetime], repo: Path
     base = load_base(log_dir, head["base_sha256"])
     names = [str(n) for n in base["names"]]
     since = min(_back(t, LOOK_BACK), max(r["through"] if r["kind"] == "bars" else head["base_last"] for r in records if r["kind"] in ("header", "bars")))
-    b = bars(by_day(read(names, since, t), now), names)
+    b = bars(by_day(read([VIX, *names], since, t, now), now), names)
     have = sum(t in b["rows"].get(n, {}) for n in names) / len(names)
     early = deadline(t) - now > LAST_CHANCE
     if t == ready and (have == 0 or (early and (have < ENOUGH_NAMES or t not in b["vix"]))):
@@ -763,18 +819,21 @@ def verdict(p: dict, records: list[dict], reg: dict) -> dict:
 # --- command line -----------------------------------------------------------------------------------------------------------------
 
 
-def _reader(timeout_s: int) -> Callable:
+def _reader(names: int, limit_s: int, budget_s: float | None = None, explain: int = 0) -> Stored:
+    from contextlib import contextmanager
+
     from scripts.run_real_panel_scan import read_only_engine
 
-    def read(names: list[str], first: str, last: str) -> list[tuple]:
-        engine = read_only_engine(timeout_s, "move_size_forward", max_statement_timeout_s=300)
+    @contextmanager
+    def connect():
+        engine = read_only_engine(limit_s, "move_size_forward", max_statement_timeout_s=300)
         try:
             with engine.connect() as conn:
-                return read_rows(conn, names, first, last)
+                yield conn
         finally:
             engine.dispose()
 
-    return read
+    return Stored(connect, names=names, limit_s=limit_s, budget_s=budget_s, explain=explain)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -788,6 +847,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--checked-by", help="closure: who read the notice")
     ap.add_argument("--anchor", type=Path, help="status: a copy of the anchor file kept on another machine")
     ap.add_argument("--statement-timeout-s", type=int, default=120)
+    ap.add_argument("--minutes", type=float, help="check, open, run: stop reading prices after this long, with an answer that says how far it got")
     a = ap.parse_args(argv)
     if (a.command == "open") != (a.merge_receipt is not None) or (a.command in ("audit", "closure")) != (a.session is not None) or \
             any((a.command == "closure") != (x is not None) for x in (a.source, a.notice, a.checked_by)):
@@ -796,18 +856,24 @@ def main(argv: list[str] | None = None) -> int:
 
     if (a.command == "check") != (a.log_dir is None):
         ap.error("every command but check needs --log-dir")
+    reads = a.command in ("check", "open", "run")
+    if a.minutes is not None and not (reads and 0 < a.minutes < math.inf):
+        ap.error("--minutes is a time above 0, for check, open or run")
 
     def clock() -> datetime:
         return datetime.now(timezone.utc)
 
     t0 = time.monotonic()
     try:
+        if reads:
+            reg, _ = load_registration()
+            stored = _reader(len(reg["etfs"]) + len(reg["stocks"]), a.statement_timeout_s, a.minutes and a.minutes * 60, EXPLAINED if a.command == "check" else 0)
         if a.command == "check":
-            out = check(_reader(a.statement_timeout_s), clock)
+            out = {**check(stored, clock), "read": stored.report()}
         elif a.command == "open":
-            out = start(a.log_dir, _reader(a.statement_timeout_s), json.loads(a.merge_receipt.read_text()), resolve_code_sha(REPO), clock)
+            out = start(a.log_dir, stored, json.loads(a.merge_receipt.read_text()), resolve_code_sha(REPO), clock)
         elif a.command == "run":
-            out = run(a.log_dir, _reader(a.statement_timeout_s), clock)
+            out = run(a.log_dir, stored, clock)
         elif a.command == "closure":
             out = closure(a.log_dir, a.session, a.source, a.notice.read_bytes(), a.checked_by, clock)
         elif a.command == "audit":
@@ -817,6 +883,9 @@ def main(argv: list[str] | None = None) -> int:
     except Refused as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return 2
+    except Unfinished as e:                                      # neither ready nor not ready, and nothing was written
+        print(json.dumps({**e.args[0], "seconds": round(time.monotonic() - t0, 1)}, indent=1))
+        return 3
     print(json.dumps({**out, "seconds": round(time.monotonic() - t0, 1)}, indent=1))
     return 1 if out.get("behind") or out.get("ready") is False else 0
 
