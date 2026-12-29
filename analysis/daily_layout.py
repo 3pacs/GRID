@@ -24,8 +24,10 @@ Rules, each tested (``tests/test_daily_layout.py``):
 * **Schwab-private.** The vault is the owner's private repository, so the owner's view is used: Oracle predictions
   tagged ``flow_context.private_use = "schwab"`` and a GEX chain read from a Schwab capture are shown, each
   labelled ``schwab-private`` (owner decision 2026-11-23). The track record is the public cohort's, as the
-  scoreboard states it for every viewer. Nothing here is served: ``tests/test_daily_layout_guard.py`` fails if an
-  API route, the MCP server or a contributor-facing module imports this module.
+  scoreboard states it for every viewer; the private cohort's newest scoring date is one labelled line beside it
+  and enters no figure, status or gap of the public record. Nothing here is served:
+  ``tests/test_daily_layout_guard.py`` fails if an API route, the MCP server or a contributor-facing module imports
+  this module.
 * **Read only.** Every query is a SELECT on a connection the caller opened read-only; nothing writes a table, and
   never ``decision_journal``. The paper-trade and journal figures are counts and clocks.
 * **No credential, from any writer.** Text others wrote is relayed through ``_safe`` (one quoted line), and
@@ -53,6 +55,7 @@ from sqlalchemy import text
 
 from analysis import desk_brief as B
 from analysis import desk_brief_sources as S
+from evaluation.realized_outcomes import graded_side
 from store.options_provenance import (
     ORACLE_PRIVATE_USE_KEY,
     ORACLE_PRIVATE_USE_SCHWAB,
@@ -68,7 +71,8 @@ PT = ZoneInfo("America/Los_Angeles")
 SCHWAB_LABEL = "schwab-private"
 #: Predictions "published in the last 36 h" count toward today only while their expiry is today or later.
 PREDICTION_WINDOW = timedelta(hours=36)
-FORECAST_ROW_CAP = 500
+#: Far above a real window: a cut would drop the oldest rows of a ticker's net call.
+FORECAST_ROW_CAP = 5000
 FORECAST_LINES_SHOWN = 30
 #: How far back "the newest forecast ever" is looked for (the created_at index walks back from now).
 NEWEST_LOOKBACK = timedelta(days=180)
@@ -120,9 +124,11 @@ LAYOUT_KEYS = frozenset({
     "section", "newest_data", "age", "detail",
     # oracle_forecasts (and the forward-pass health fields it copies)
     "window_start", "rows", "forecasts", "forecasts_apply_today", "abstentions", "schwab_private",
+    "net_up", "net_down", "no_net_call",
     "newest_forecast_at", "newest_row_at", "forward_health", "level", "session_date", "attempts", "last_outcome",
     # oracle_track_record, yesterday_scoreboard, regime_row
     "scored_all_time", "accuracy_all_time", "scored_30d", "newest_scored_at", "cohort",
+    "always_up", "always_up_30d", "compared", "left_out", "accuracy", "oracle_accuracy", "private_newest_scored_at",
     "calls", "verdicts", "regime", "obs_date", "confidence",
     # market_state (analysis.desk_brief_sources.market_state, its provisional record and the record's events)
     "record_date", "computed_at", "computed_at_basis", "notable", "events", "pending", "superseded_at",
@@ -292,13 +298,95 @@ _NEWEST_SQL = text(
     " WHERE dedup_keep = TRUE AND created_at > :floor AND created_at <= :as_of")
 
 
-def _forecast_line(r: Any, as_of: datetime) -> str:
-    made = _clock(r.created_at)
-    label = f" **[{SCHWAB_LABEL}]**" if r.private_use == ORACLE_PRIVATE_USE_SCHWAB else ""
-    horizon = f"{int(r.horizon_days)} d" if r.horizon_days not in (None, "") else "not stated"
-    return (f"- {r.ticker} {r.direction}: target {_num(r.target_price)}, entry reference {_num(r.entry_price)}, "
-            f"horizon {horizon} (expires {_day(r.expiry)}), stated confidence {_conf(r.confidence)}, model "
-            f"{r.model_name}, made {_stamp(as_of, made)}, oracle_predictions {str(r.id)[:12]}{label}")
+@dataclass(frozen=True)
+class NetCall:
+    """One ticker, one expiry, one forecast day: how the models' calls net out (``net_calls``)."""
+
+    ticker: str
+    expiry: date
+    made_on: date                # the New York day the forecasts were made
+    up: tuple[Any, ...]          # the calls that count, one row per distinct call
+    down: tuple[Any, ...]
+    rows: tuple[Any, ...]        # every stored forecast behind the line, newest first
+    abstained: int = 0           # models whose newest row is an abstention, after a call earlier that day
+    complete: bool = True        # False when the row limit cut into this forecast day
+
+    @property
+    def net(self) -> str | None:
+        n_up, n_down = len(self.up), len(self.down)
+        if 3 * max(n_up, n_down) <= 2 * (n_up + n_down):
+            return None
+        return "UP" if n_up > n_down else "DOWN"
+
+
+def net_calls(rows: list[Any], *, cut_day: date | None = None) -> list[NetCall]:
+    """The stored rows as one call per ticker, expiry and forecast day. Display only.
+
+    ``rows`` holds the abstentions too: a model's newest row in the group replaces its earlier ones (passes repeat
+    through the day), so a model that changed its mind counts once, on its last side, and one whose newest row is an
+    abstention has no vote. An abstention speaks for its own model, ticker, expiry and day only, and a group of
+    nothing else makes no line. ``cut_day`` is the oldest day of a window the row limit cut: its lines are marked.
+
+    One vote per idea: a model that stored both sides at one instant has no vote, and calls equal in side, entry, target and confidence are one call whichever model names they carry.
+    The net side needs more than two thirds of the votes, so 1-1, 2-1, 3-2 and 51-48 all read as no net call.
+    Confidences are never averaged or netted: each is one model's own claim about its own target, not a probability
+    that the price rises, so only their range is shown. Models share inputs, so votes are not independent evidence."""
+    groups: dict[tuple[str, date, date], list[Any]] = {}
+    for r in rows:
+        made_on = _clock(r.created_at).astimezone(NY).date()
+        groups.setdefault((str(r.ticker), _day(r.expiry), made_on), []).append(r)
+    out = []
+    for (ticker, expiry, made_on), members in groups.items():
+        forecasts = [r for r in members if r.direction != "NONE"]
+        if not forecasts:
+            continue
+        called = {str(r.model_name) for r in forecasts}
+        members.sort(key=lambda r: (_clock(r.created_at), str(r.id)), reverse=True)
+        by_model: dict[str, list[Any]] = {}
+        for r in members:
+            said = by_model.setdefault(str(r.model_name), [])
+            if not said or _clock(r.created_at) == _clock(said[0].created_at):
+                said.append(r)
+        sides: dict[str, dict[tuple, Any]] = {"CALL": {}, "PUT": {}}
+        abstained = 0
+        for model, said in by_model.items():
+            abstained += model in called and any(r.direction == "NONE" for r in said)
+            side = graded_side(said[0].direction)
+            if side and all(graded_side(r.direction) == side for r in said):
+                r = said[0]
+                sides[side].setdefault((r.entry_price, r.target_price, r.confidence), r)
+        out.append(NetCall(ticker, expiry, made_on, tuple(sides["CALL"].values()), tuple(sides["PUT"].values()),
+                           tuple(r for r in members if r.direction != "NONE"), abstained, made_on != cut_day))
+    # Newest forecast day first, then net calls, then the most votes on the net side: the order the record
+    # supports, not a ranking by quality.
+    out.sort(key=lambda c: (-c.made_on.toordinal(), c.net is None, -max(len(c.up), len(c.down)), c.ticker, c.expiry))
+    return out
+
+
+def _span(values: list[Any], show: Callable[[Any], str]) -> str:
+    known = sorted(float(v) for v in values if v is not None)
+    if not known:
+        return "none stated"
+    low, high = show(known[0]), show(known[-1])
+    return low if low == high else f"{low} to {high}"
+
+
+def _net_line(c: NetCall, as_of: datetime) -> str:
+    newest = c.rows[0]
+    private = sum(1 for r in c.rows if r.private_use == ORACLE_PRIVATE_USE_SCHWAB)
+    label = f", {private} of the rows private **[{SCHWAB_LABEL}]**" if private else ""
+    horizon = f"{int(newest.horizon_days)} d" if newest.horizon_days not in (None, "") else "not stated"
+    votes = "; ".join(
+        f"{len(side)} {word} (stated confidence {_span([r.confidence for r in side], _conf)}, target "
+        f"{_span([r.target_price for r in side], _num)})" if side else f"0 {word}"
+        for word, side in (("up", c.up), ("down", c.down)))
+    if c.abstained:
+        votes += f"; {c.abstained} model(s) abstained after an earlier call, no vote"
+    cut = "" if c.complete else " (incomplete: the row limit cut this day)"
+    return (f"- {c.ticker}, expires {c.expiry} (horizon {horizon}), forecast {c.made_on}: "
+            f"**{'net ' + c.net if c.net else 'no net call'}**{cut}; {votes}; {len(c.up) + len(c.down)} distinct call(s) "
+            f"from {len(c.rows)} stored row(s); newest made {_stamp(as_of, _clock(newest.created_at))}, entry "
+            f"reference {_num(newest.entry_price)}, oracle_predictions {str(newest.id)[:12]}{label}")
 
 
 def oracle_forecasts(engine: Any, session: B.SessionTimes, as_of: datetime, *,
@@ -328,22 +416,32 @@ def oracle_forecasts(engine: Any, session: B.SessionTimes, as_of: datetime, *,
     today = [r for r in forecasts if (e := _day(r.expiry)) is not None and e >= session.day]
     lapsed = len(forecasts) - len(today)
     private_n = sum(1 for r in rows if r.private_use == ORACLE_PRIVATE_USE_SCHWAB)
-    today.sort(key=lambda r: (-(float(r.confidence) if r.confidence is not None else -1.0), str(r.ticker)))
+    capped = len(rows) >= FORECAST_ROW_CAP
+    # Newest first, so the limit cuts into the oldest forecast day it returned.
+    cut_day = _clock(rows[-1].created_at).astimezone(NY).date() if capped else None
+    calls = net_calls([r for r in rows if (e := _day(r.expiry)) is not None and e >= session.day], cut_day=cut_day)
+    incomplete = sum(1 for c in calls if not c.complete)
+    tally = {side: sum(1 for c in calls if c.net == side) for side in ("UP", "DOWN", None)}
 
     lines: list[str] = []
     problems: list[str] = []
-    capped = len(rows) >= FORECAST_ROW_CAP
     if capped:
-        problems.append(f"the window holds at least {FORECAST_ROW_CAP} rows; counts below are for the newest "
-                        f"{FORECAST_ROW_CAP}")
+        problems.append(f"the window holds at least {FORECAST_ROW_CAP} rows; counts and net calls below are for "
+                        f"the newest {FORECAST_ROW_CAP}, and {incomplete} net line(s) made on {cut_day} rest on part "
+                        "of that day")
     if today:
         lines.append(f"**{len(today)} forecast(s) published in the last 36 h apply to session {session.day}** "
                      f"({sum(1 for r in today if r.private_use == ORACLE_PRIVATE_USE_SCHWAB)} "
                      f"{SCHWAB_LABEL}); newest made {_stamp(as_of, max(_clock(r.created_at) for r in today))}.")
-        lines += [_forecast_line(r, as_of) for r in today[:FORECAST_LINES_SHOWN]]
-        if len(today) > FORECAST_LINES_SHOWN:
-            lines.append(f"- {len(today) - FORECAST_LINES_SHOWN} more forecasts not listed here (highest stated "
-                         "confidence first above).")
+        lines.append(f"One line per ticker, expiry and forecast day (New York): {tally['UP']} net up, {tally['DOWN']} "
+                     f"net down, {tally[None]} with no net call. Each model's newest row counts once (an abstention is no vote), "
+                     "identical calls count once, and a net side needs more than two thirds of them. Confidence is each model's own "
+                     "claim, shown as a range and never averaged.")
+        lines += [_net_line(c, as_of) for c in calls[:FORECAST_LINES_SHOWN]]
+        if len(calls) > FORECAST_LINES_SHOWN:
+            hidden = calls[FORECAST_LINES_SHOWN:]
+            lines.append(f"- {len(hidden)} more line(s) not listed here ({sum(1 for c in hidden if c.net is None)} "
+                         "with no net call).")
     else:
         lines.append(f"**NO ORACLE FORECAST applies to session {session.day}.** None was published in the last 36 h "
                      f"(since {B.iso(since)}) with an expiry on or after the session. Newest forecast of any age "
@@ -386,7 +484,8 @@ def oracle_forecasts(engine: Any, session: B.SessionTimes, as_of: datetime, *,
         problems.append(health_problem)
 
     facts = {"window_start": B.iso(since), "rows": len(rows), "forecasts": len(forecasts),
-             "forecasts_apply_today": len(today), "abstentions": len(abstentions), "schwab_private": private_n,
+             "forecasts_apply_today": len(today), "net_up": tally["UP"], "net_down": tally["DOWN"],
+             "no_net_call": tally[None], "abstentions": len(abstentions), "schwab_private": private_n,
              "newest_forecast_at": B.iso(newest_forecast), "newest_row_at": B.iso(newest_any),
              "forward_health": {k: health.get(k) for k in ("status", "level", "session_date", "attempts",
                                                            "last_outcome")} if health else None}
@@ -410,6 +509,11 @@ _RECENT_SQL = text(
 _NEWEST_SCORED_SQL = text(
     "SELECT MAX(scored_at) FROM " + VISIBLE_ORACLE_PREDICTIONS + " oracle_predictions"
     " WHERE dedup_keep = TRUE AND verdict IN ('hit','miss','partial') AND scored_at <= :as_of")
+# The owner's view only, and one clock only: the private cohort's outcomes stay out of every public figure.
+_NEWEST_PRIVATE_SCORED_SQL = text(
+    "SELECT MAX(scored_at) FROM " + _SRC_ADMIN + " oracle_predictions"
+    " WHERE dedup_keep = TRUE AND verdict IN ('hit','miss','partial') AND scored_at <= :as_of"
+    " AND flow_context ->> :pk = :pv")
 _ALPHA_SQL = text(
     "SELECT as_of, source, horizon_days, n_trades, mean_alpha, hit_rate, computed_at FROM realized_alpha_daily"
     " WHERE computed_at <= :as_of ORDER BY as_of DESC, computed_at DESC LIMIT 40")
@@ -429,6 +533,31 @@ def _scoreboard(engine: Any) -> dict:
     from oracle.scoreboard import build_oracle_scoreboard
 
     return build_oracle_scoreboard(engine, ticker_limit=1)
+
+
+def _always_up(conn: Any, **window: datetime) -> dict:
+    from oracle.scoreboard import always_up_baseline
+
+    return always_up_baseline(conn, **window)
+
+
+def _always_up_line(b: dict, span: str) -> str:
+    up, oracle, n = b["always_up"], b["oracle"], b["compared"]
+    left = (f" {b['left_out']} of the {b['scored']} scored are left out of both sides (no gradeable direction or no "
+            "recorded return)." if b["left_out"] else "")
+    if not n:
+        return f"- Always-up baseline, {span}: not stated, no scored row has both a direction and a return.{left}"
+    return (f"- Always-up baseline, {span}, on the same {n} scored rows: calling up every time gives a hit rate of "
+            f"{up['accuracy'] * 100:.1f}% ({up['hits']} hit, {up['misses']} miss, {up['partials']} partial, graded as "
+            f"the Oracle's up calls are) against the Oracle's {oracle['accuracy'] * 100:.1f}%; mean return "
+            f"{_num(up['mean_signed_return_pct'])}% against {_num(oracle['mean_signed_return_pct'])}%. The two differ "
+            f"only on the {b['down_calls']} down call(s).{left} It says how the market moved over these rows, many of "
+            "them overlapping; it is not a test of skill.")
+
+
+def _baseline_facts(b: dict | None) -> dict | None:
+    return {"compared": b["compared"], "left_out": b["left_out"], "accuracy": b["always_up"]["accuracy"],
+            "oracle_accuracy": b["oracle"]["accuracy"]} if b and b["compared"] else None
 
 
 def oracle_track_record(engine: Any, as_of: datetime, *,
@@ -457,6 +586,18 @@ def oracle_track_record(engine: Any, as_of: datetime, *,
 
     problems: list[str] = []
     lines: list[str] = []
+    base = base30 = newest_private = private_err = None
+    try:
+        with _read(engine) as conn:       # its own connection: a private read must not cost the public record
+            newest_private = _clock(conn.execute(_NEWEST_PRIVATE_SCORED_SQL, {
+                "as_of": as_of, "pk": ORACLE_PRIVATE_USE_KEY, "pv": ORACLE_PRIVATE_USE_SCHWAB}).scalar())
+    except Exception as exc:  # noqa: BLE001
+        private_err = type(exc).__name__
+    try:
+        with _read(engine) as conn:       # its own connection: a failure here must not cost the record above
+            base, base30 = _always_up(conn), _always_up(conn, since=as_of - TRACK_WINDOW, as_of=as_of)
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"always-up baseline not read ({type(exc).__name__})")
     scored = int(overall.get("scored") or 0)
     if scored:
         lines.append(f"- All time (public cohort, dedup_keep rows, lifecycle as of {overall.get('lifecycle_as_of')}): "
@@ -465,6 +606,8 @@ def oracle_track_record(engine: Any, as_of: datetime, *,
                      f"{overall.get('partials')} partial); mean signed return {overall.get('mean_signed_return_pct')}% "
                      f"per scored prediction; {overall.get('pending')} pending, {overall.get('unscorable')} unscorable."
                      + _rescore_clause(overall.get("verdict_basis")))
+        if base:
+            lines.append(_always_up_line(base, "all time"))
     else:
         lines.append("- No scored predictions in the public cohort: no hit rate is stated.")
     n30 = sum(int(r[1]) for r in recent)
@@ -473,8 +616,16 @@ def oracle_track_record(engine: Any, as_of: datetime, *,
         h, m, p = (by.get(v, (0, None))[0] for v in ("hit", "miss", "partial"))
         lines.append(f"- Last 30 d (scored_at after {B.iso(as_of - TRACK_WINDOW)}): hit rate "
                      f"{(h + 0.5 * p) / n30 * 100:.1f}% on {n30} scored ({h} hit, {m} miss, {p} partial).")
+        if base30:
+            lines.append(_always_up_line(base30, "last 30 d"))
     else:
         lines.append(f"- Last 30 d: nothing was scored (newest scored outcome {_stamp(as_of, newest_scored)}).")
+    if newest_private:
+        lines.append(f"- Newest scored outcome of the {SCHWAB_LABEL} cohort: {_stamp(as_of, newest_private)}. These "
+                     f"rows are in no figure of this section. **[{SCHWAB_LABEL}]**")
+    elif private_err:
+        lines.append(f"- Newest scored outcome of the {SCHWAB_LABEL} cohort: not read ({private_err}). "
+                     f"**[{SCHWAB_LABEL}]**")
     if calib and calib.get("total_predictions"):
         lines.append(f"- Calibration ({calib.get('total_predictions')} predictions with a stated confidence): "
                      f"{calib.get('label')}; Brier {_num(calib.get('brier_score'), 3)}, mean calibration error "
@@ -506,10 +657,12 @@ def oracle_track_record(engine: Any, as_of: datetime, *,
         problems.append("realized alpha not available")
     stale = newest_scored is None or as_of - newest_scored > TRACK_STALE_AFTER
     if stale:
-        problems.append(f"the newest scored outcome is {_stamp(as_of, newest_scored)}: the track record is history, "
-                        "not a recent read")
+        problems.append(f"the public cohort's newest scored outcome is {_stamp(as_of, newest_scored)}: the track "
+                        "record is history, not a recent read")
     facts = {"scored_all_time": scored, "accuracy_all_time": overall.get("accuracy"), "scored_30d": n30,
-             "newest_scored_at": B.iso(newest_scored), "cohort": "public"}
+             "newest_scored_at": B.iso(newest_scored), "cohort": "public",
+             "always_up": _baseline_facts(base), "always_up_30d": _baseline_facts(base30),
+             "private_newest_scored_at": B.iso(newest_private)}
     status = "empty" if not scored else "stale" if stale else "ok"
     return B.Section(key, title, status, src, newest_scored, tuple(lines), facts, tuple(problems))
 
@@ -1004,7 +1157,8 @@ def _headline(layout: dict) -> list[str]:
     out = []
     if f.get("forecasts_apply_today"):
         out.append(f"- Oracle: {f['forecasts_apply_today']} forecast(s) apply today ({f['schwab_private']} "
-                   f"{SCHWAB_LABEL}); {f['abstentions']} abstention row(s) in the last 36 h.")
+                   f"{SCHWAB_LABEL}): {f['net_up']} net up, {f['net_down']} net down, {f['no_net_call']} with no net "
+                   f"call; {f['abstentions']} abstention row(s) in the last 36 h.")
     elif secs["oracle_forecasts"]["status"] == "unknown":
         out.append("- Oracle: **not read.**")
     else:
