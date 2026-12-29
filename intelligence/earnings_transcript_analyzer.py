@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -568,14 +569,21 @@ class EarningsTranscriptAnalyzer:
                         or created.utcoffset() is None):
                     raise ValueError("unknown availability")
                 known_at = max(observed, created)
-                if known_at > as_of:
-                    raise ValueError("not yet received")
+                if (known_at > as_of
+                        or payload.get("filing_date_basis") != "matched_sec_filing_not_call_date"
+                        or payload.get("fiscal_period_source") != "SEC_EDGAR_Fundamentals"
+                        or not isinstance(payload.get("fiscal_period_accession"), str)
+                        or not payload["fiscal_period_accession"].strip()
+                        or payload.get("symbol") != ticker or payload.get("quarter") != quarter):
+                    raise ValueError("not yet received, or no verified filing")
             except (KeyError, TypeError, ValueError, AttributeError):
                 rejected += 1
                 continue
             # One stored call is one vote: the newest copy held at as_of, whatever its period end.
+            # Versions count in the order they were stored, not by a clock. A verified row that has no
+            # version of its own was written after every version there is.
             held = newest.get(event_id)
-            if held is None or (known_at, version_no or 0) > (held[7], held[8] or 0):
+            if held is None or (version_no or math.inf) > (held[8] or math.inf):
                 newest[event_id] = (event_id, ticker, filed, end, quarter, body, payload, known_at, version_no)
 
         candidates = {}
@@ -583,12 +591,7 @@ class EarningsTranscriptAnalyzer:
             event_id, ticker, filed, end, quarter, body, payload, known_at, version_no = candidate
             try:
                 observed = datetime.fromisoformat(payload["observed_at"])
-                if (payload.get("filing_date_basis") != "matched_sec_filing_not_call_date"
-                        or payload.get("fiscal_period_source") != "SEC_EDGAR_Fundamentals"
-                        or not isinstance(payload.get("fiscal_period_accession"), str)
-                        or not payload["fiscal_period_accession"].strip()
-                        or payload.get("symbol") != ticker or payload.get("quarter") != quarter
-                        or not isinstance(end, date) or not isinstance(filed, date)
+                if (not isinstance(end, date) or not isinstance(filed, date)
                         or not isinstance(quarter, str) or not re.fullmatch(r"[0-9]{4}Q[1-4]", quarter)
                         or not end <= filed <= observed.astimezone(timezone.utc).date()
                         or known_at < cutoff

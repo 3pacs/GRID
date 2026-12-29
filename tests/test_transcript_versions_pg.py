@@ -266,6 +266,19 @@ def test_a_version_the_reader_cannot_use_yet_leaves_the_held_one(engine, pull, m
     assert [a["transcript_version"] for a in analyses(engine)] == [1]
 
 
+def test_a_fast_clock_on_the_first_version_does_not_bring_it_back_later(engine, pull, monkeypatch):
+    real, ahead = EarningsEventsPuller._upsert_event, datetime.now(timezone.utc) + timedelta(seconds=1.5)
+    with monkeypatch.context() as patch:
+        patch.setattr(EarningsEventsPuller, "_upsert_event", lambda self, **kw: real(
+            self, **{**kw, "raw_payload": {**kw["raw_payload"], "observed_at": ahead.isoformat()}}))
+        pull(GOOD)
+    pull(CORRECTED)
+    assert [a["transcript_version"] for a in analyses(engine)] == [2]
+    while datetime.now(timezone.utc) <= ahead:
+        threading.Event().wait(0.1)
+    assert [a["transcript_version"] for a in analyses(engine)] == [2]
+
+
 def test_a_newer_unusable_text_does_not_bring_the_old_one_back(engine, pull):
     pull(GOOD)
     pull("Withdrawn.")

@@ -4,5 +4,6 @@
   - `intelligence/earnings_transcript_analyzer.py`: `run_av_analysis` reads the newest version received by `as_of`.
   - Overlap: #1951 and #1978 also add a migration on `holdings_replace_20261228` and a line to the PostgreSQL manifest. Whichever merges later points its `down_revision` at the earlier one and adds up the counts.
   - First review held 89d94b84: beside an unverified row the answer was stored nowhere and asked for again each day. Fixed, with its three smaller code notes (answers JSONB refuses, a puller clock ahead of the database, a row overwritten by older code).
+  - Second review accepted f5eeafe4 with one note, fixed since: versions now rank by the order they were stored, not by a clock.
   - Verified: see the pull request. Nothing run on any server except read-only counts.
   - Left: independent review, CI, Anik's yes. Other readers of `earnings_events` still see the newest copy only.
