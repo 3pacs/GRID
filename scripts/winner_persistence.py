@@ -38,7 +38,7 @@ BANDS = ((0.0, 0.5, "below 0.50"), (0.5, 0.55, "0.50-0.55"), (0.55, 0.8500001, "
 
 SIGNALS_SQL = """
     SELECT DISTINCT ON (o.signal_source_id)
-           o.source_type, {feed_id} AS feed_id, o.ticker, o.direction,
+           o.source_type, s.source_id, o.ticker, o.direction,
            o.entry_price_date, o.exit_price_date, o.raw_return, o.evaluation_version
       FROM signal_source_outcomes o
       JOIN signal_sources s ON s.id = o.signal_source_id
@@ -49,14 +49,30 @@ SIGNALS_SQL = """
      ORDER BY o.signal_source_id, o.evaluation_version DESC
 """
 
-ORACLE_SQL = """
-    SELECT p.ticker, p.direction, p.expiry,
-           CAST((p.created_at AT TIME ZONE 'UTC') AS DATE) AS cdate, p.confidence, {verdict} AS verdict, {move} AS move_pct
-      FROM {source}
-     WHERE {verdict} IN ('hit', 'partial', 'miss') AND p.dedup_keep AND p.confidence IS NOT NULL
-       AND p.direction IN {directions} AND p.id NOT LIKE 'astrogrid:%'
-       AND p.created_at < ((p.expiry + TIME '16:00') AT TIME ZONE 'America/New_York') {extra}
-"""
+
+def oracle_queries() -> tuple[str, str]:
+    """The official and the rescored rows. Built from repository constants; values are bound."""
+    from evaluation.edge_report import GRADEABLE_DIRECTION_SQL
+    from store.options_provenance import VISIBLE_ORACLE_PREDICTIONS
+
+    kept = """
+       AND p.dedup_keep AND p.confidence IS NOT NULL AND p.id NOT LIKE 'astrogrid:%'
+       AND p.created_at < ((p.expiry + TIME '16:00') AT TIME ZONE 'America/New_York')
+       AND p.direction IN """ + GRADEABLE_DIRECTION_SQL
+    official = """
+    SELECT p.ticker, p.direction, p.expiry, CAST((p.created_at AT TIME ZONE 'UTC') AS DATE) AS cdate,
+           p.confidence, p.verdict, p.actual_move_pct
+      FROM """ + VISIBLE_ORACLE_PREDICTIONS + """ p
+     WHERE p.verdict IN ('hit', 'partial', 'miss')
+       AND p.scored_at >= ((p.expiry + TIME '16:00') AT TIME ZONE 'America/New_York')
+    """ + kept
+    rescored = """
+    SELECT p.ticker, p.direction, p.expiry, CAST((p.created_at AT TIME ZONE 'UTC') AS DATE) AS cdate,
+           p.confidence, r.verdict, r.actual_move_pct
+      FROM oracle_prediction_rescores r JOIN """ + VISIBLE_ORACLE_PREDICTIONS + """ p ON p.id = r.prediction_id
+     WHERE r.verdict IN ('hit', 'partial', 'miss') AND r.scoring_version = :v AND r.official = FALSE
+    """ + kept
+    return official, rescored
 
 
 def mean_of(values: Iterable[float]) -> float:
@@ -209,14 +225,14 @@ def signals_part(rows: Sequence[Sequence[Any]]) -> dict[str, Any]:
         return {"unit": u, "pick_mean_pct": stats[u][0], "pick_t": stats[u][1], "pick_days": stats[u][2],
                 "bh_p": adjusted[u], "check_days": len(vals), "check_mean_pct": mean_of(vals) if vals else None}
 
+    corr = rank_corr([stats[u][1] for u in both], [mean_of(v for v, _ in check[u].values()) for u in both])
     return {"rows": len(rows), "versions": _count(r[7] for r in rows),
             "check_rows": len(check_rows),
             "return_pairs": {"pick": pair_returns(pick_rows)[1], "check": pair_returns(check_rows)[1]},
             "last_entry": max((r[4] for r in rows), default=None),
             "eligible_units": len(names), "picked": group_check(picked, check), "best_tenth": group_check(tenth, check),
             "all_eligible": group_check(names, check),
-            "rank_correlation": rank_corr([stats[u][1] for u in both],
-                                          [mean_of(v for v, _ in check[u].values()) for u in both]),
+            "rank_correlation": corr if math.isfinite(corr) else None,
             "rank_correlation_units": len(both), "top": [line(u) for u in best[:15]]}
 
 
@@ -316,25 +332,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from sqlalchemy import text
 
-    from evaluation.edge_report import GRADEABLE_DIRECTION_SQL, LONG_DIRECTION_SQL
-    from ingestion.altdata.quiverquant_identity import feed_source_id_sql
+    from evaluation.edge_report import LONG_DIRECTION_SQL
+    from ingestion.altdata.quiverquant_identity import feed_source_id
     from oracle.calibration import RESCORE_SCORING_VERSION
     from scripts.edge_report import read_only_engine
-    from store.options_provenance import VISIBLE_ORACLE_PREDICTIONS
 
     engine = read_only_engine(args.db_url, args.timeout_s)
     longs = [s.strip().strip("'") for s in LONG_DIRECTION_SQL.strip("() ").split(",")]
-    visible = VISIBLE_ORACLE_PREDICTIONS
+    official_sql, rescored_sql = oracle_queries()
     with engine.connect() as conn:
-        signals = [tuple(r) for r in conn.execute(text(SIGNALS_SQL.replace("{feed_id}", feed_source_id_sql("s.source_id"))))]
-        fill = lambda source, verdict, extra: (ORACLE_SQL.replace("{source}", source).replace("{verdict}", verdict)
-                                               .replace("{move}", verdict.split(".")[0] + ".actual_move_pct")
-                                               .replace("{directions}", GRADEABLE_DIRECTION_SQL).replace("{extra}", extra))
-        close = "AND p.scored_at >= ((p.expiry + TIME '16:00') AT TIME ZONE 'America/New_York')"
-        official = [tuple(r) for r in conn.execute(text(fill(f"{visible} p", "p.verdict", close)))]
-        rescored = [tuple(r) for r in conn.execute(
-            text(fill(f"oracle_prediction_rescores r JOIN {visible} p ON p.id = r.prediction_id", "r.verdict",
-                      "AND r.scoring_version = :v AND r.official = FALSE")), {"v": RESCORE_SCORING_VERSION})]
+        signals = [(r[0], feed_source_id(r[1]), *r[2:]) for r in conn.execute(text(SIGNALS_SQL))]
+        official = [tuple(r) for r in conn.execute(text(official_sql))]
+        rescored = [tuple(r) for r in conn.execute(text(rescored_sql), {"v": RESCORE_SCORING_VERSION})]
         curve = conn.execute(text(
             "SELECT COUNT(*), COUNT(DISTINCT model_name), MIN(last_updated), MAX(last_updated),"
             " SUM(CASE WHEN n_predictions < 30 THEN 1 ELSE 0 END), SUM(n_predictions)"
@@ -344,7 +353,7 @@ def main(argv: Sequence[str] | None = None) -> int:
               "oracle_rescored_hindsight": oracle_part(rescored, longs),
               "oracle_official_other_tickers_only": oracle_part(official, longs, leave_one_out=True),
               "calibration_table": dict(zip(("rows", "models", "oldest_update", "newest_update", "cells_under_30", "calls"), curve))}
-    body = json.dumps(result, indent=1, default=str)
+    body = json.dumps(result, indent=1, default=str, allow_nan=False)
     if args.json_out:
         args.json_out.write_text(body, encoding="utf-8")
     print(body)

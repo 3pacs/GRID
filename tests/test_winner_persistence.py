@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, timedelta
 
 import numpy as np
@@ -129,3 +130,9 @@ def test_leave_one_out_drops_the_calls_own_ticker():
     band = wp.oracle_part(rows, ["CALL"], leave_one_out=True)["bands"]["0.55-0.85"]
     assert band["same_side_base_rate"] == 0.0 and band["skill"] == 1.0
     assert wp.oracle_part(rows[:10], ["CALL"], leave_one_out=True)["bands"] == {}
+
+
+def test_no_comparable_unit_gives_null_and_strict_json():
+    out = wp.signals_part([r for r in _rows(1, skilled=0) if r[4] < wp.CHECK_FIRST_ENTRY])
+    assert out["eligible_units"] and out["rank_correlation_units"] == 0 and out["rank_correlation"] is None
+    json.dumps(out, default=str, allow_nan=False)
