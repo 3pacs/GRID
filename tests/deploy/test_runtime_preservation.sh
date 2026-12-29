@@ -46,7 +46,7 @@ case "$*" in
        [ "$(readlink -f "${TEST_RELEASE_ROOT%.releases}")" = "$TEST_RELEASE_ROOT/$TEST_POST_SWAP_SHOW_FAIL_LABEL" ]; then
       exit 42
     fi
-    printf 'LoadState=loaded\nMainPID=%s\nWorkingDirectory=%s\nActiveState=%s\nControlGroup=%s\nSubState=running\nType=simple\nRemainAfterExit=no\nExecMainPID=%s\n' "$TEST_REALTIME_PID" "$TEST_REALTIME_WORKDIR" "$TEST_REALTIME_STATE" "$TEST_REALTIME_CGROUP" "${TEST_REALTIME_EXEC_PID:-$TEST_REALTIME_PID}" ;;
+    printf 'LoadState=loaded\nMainPID=%s\nWorkingDirectory=%s\nActiveState=%s\nControlGroup=%s\nSubState=%s\nType=simple\nRemainAfterExit=no\nExecMainPID=%s\n' "$TEST_REALTIME_PID" "$TEST_REALTIME_WORKDIR" "$TEST_REALTIME_STATE" "$TEST_REALTIME_CGROUP" "${TEST_REALTIME_SUBSTATE-running}" "${TEST_REALTIME_EXEC_PID:-$TEST_REALTIME_PID}" ;;
   'show --property=LoadState,MainPID,WorkingDirectory,ActiveState,ControlGroup,SubState,Type,RemainAfterExit,ExecMainPID -- grid-db.service')
     printf 'LoadState=loaded\nMainPID=0\nWorkingDirectory=\nActiveState=active\nControlGroup=\nSubState=%s\nType=%s\nRemainAfterExit=%s\nExecMainPID=0\n' "${TEST_DB_SUBSTATE-exited}" "${TEST_DB_TYPE-oneshot}" "${TEST_DB_REMAIN-yes}" ;;
   'show --property=LoadState,MainPID,WorkingDirectory,ActiveState,ControlGroup,SubState,Type,RemainAfterExit,ExecMainPID -- grid-retired.service')
@@ -190,6 +190,13 @@ TEST_REALTIME_CGROUP=/linked fail_without_swap "$root/current" linked-cgroup
 mkdir "$box/cgroup/empty"
 touch "$box/cgroup/empty/cgroup.procs"
 TEST_REALTIME_PID=0 TEST_REALTIME_CGROUP=/empty fail_without_swap "$root/current" empty-active-cgroup
+# Only the planned gap between two runs is understood. A start still in
+# progress, a stopping unit and an active one without a process stay ambiguous.
+for shape in activating:start-pre activating:start activating:auto-restart-other \
+             deactivating:stop-sigterm deactivating:auto-restart active:auto-restart; do
+  TEST_REALTIME_PID=0 TEST_REALTIME_CGROUP=/empty TEST_REALTIME_STATE="${shape%%:*}" \
+    TEST_REALTIME_SUBSTATE="${shape#*:}" fail_without_swap "$root/current" "empty-${shape/:/-}"
+done
 
 # A not-found unit is skipped only with no runtime at all; every other shape stays ambiguous.
 TEST_RETIRED_STATE=active TEST_RETIRED_SUBSTATE=running fail_without_swap "$root/current" retired-still-active
@@ -308,6 +315,36 @@ test "$(cat "$live/marker.txt")" = next-4
 activated_pid=$!
 TEST_SCHEDULER_PID="$activated_pid" TEST_SCHEDULER_WORKDIR="$root/next-4" \
   fail_without_swap "$root/next-4" stale-after-activation
+kill "$activated_pid"
+wait "$activated_pid" 2>/dev/null || true
+activated_pid=
+
+# A watcher that exits on purpose after a swap is between two runs while the
+# prune runs. Every unprotected release goes, not only the newest ones, and its
+# configured restart tree survives. The unit's group is gone or left empty.
+for gap in auto-restart: auto-restart:/empty auto-restart-queued:; do
+  label="gap-${gap/:/-}"; label="${label//\//}"
+  mkdir "$root/stale-a" "$root/stale-b"
+  touch -d '2018-01-01 UTC' "$root/stale-a" "$root/stale-b"
+  TEST_REALTIME_STATE=activating TEST_REALTIME_SUBSTATE="${gap%%:*}" TEST_REALTIME_CGROUP="${gap#*:}" \
+    TEST_REALTIME_EXEC_PID=4242 bash "$swap" "$live" "$label" "$box/build" "$label" > "$box/$label.log" 2>&1
+  test "$(readlink -f "$live")" = "$root/$label"
+  test ! -d "$root/stale-a" && test ! -d "$root/stale-b"
+  test -d "$root/realtime-restart" && test -d "$root/scheduler-old" && test -d "$root/recovery-old"
+  if grep -q 'pruning stopped' "$box/$label.log"; then cat "$box/$label.log" >&2; exit 1; fi
+done
+
+# A process still left in the unit's group keeps its release through the gap.
+mkdir "$root/gap-worker"
+echo retained > "$root/gap-worker/module.txt"
+touch -d '2018-01-01 UTC' "$root/gap-worker"
+( cd "$root/gap-worker" && exec sleep 300 ) &
+activated_pid=$!
+printf '%s\n' "$activated_pid" > "$box/cgroup/empty/cgroup.procs"
+TEST_REALTIME_STATE=activating TEST_REALTIME_SUBSTATE=auto-restart TEST_REALTIME_CGROUP=/empty \
+  bash "$swap" "$live" gap-with-worker "$box/build" worker > "$box/gap-worker.log" 2>&1
+test "$(cat "/proc/$activated_pid/cwd/module.txt")" = retained
+: > "$box/cgroup/empty/cgroup.procs"
 kill "$activated_pid"
 wait "$activated_pid" 2>/dev/null || true
 activated_pid=

@@ -506,6 +506,16 @@ refresh_runtime_release_dirs() {
     if [ -n "$cgroup" ] && [ "$cgroup" != "$actual_cgroup" ]; then
       protect_runtime_cgroup "$cgroup" "$unit declared" "$pid"
     fi
+    # Between two runs of a Restart= unit systemd reports activating with the
+    # auto-restart substate (auto-restart-queued on 254 and later): no main PID,
+    # no process, and the next run starts in the WorkingDirectory protected
+    # above. The gamma time and SPY band watchers exit on purpose once a swap
+    # repoints the live path, so they are in this gap exactly while the prune
+    # below runs; it stopped 93 of the 96 prunes of 2026-12-19..29.
+    if [ "$runtime_member_count" = 0 ] && [ "$pid" = 0 ] && [ "$state" = activating ] &&
+       [[ "$substate" =~ ^auto-restart(-queued)?$ ]]; then
+      continue
+    fi
     if [ "$runtime_member_count" = 0 ] && [ "$state" != inactive ] && [ "$state" != failed ]; then
       echo "ambiguous empty/inconsistent cgroup for $unit" >&2
       exit 5
