@@ -166,6 +166,7 @@ def test_a_failing_alert_does_not_undo_the_stop(monkeypatch):
 def test_command_turns_it_on_and_off_and_reports_a_failed_save(alerts, monkeypatch, capsys):
     store = FakeStore()
     monkeypatch.setattr(risk, "_default_store", lambda: store)
+    monkeypatch.setattr(risk, "_GLOBAL_BREAKER", None)
     assert kill_switch.main(["status"]) == 0
     assert kill_switch.main(["on", "--by", "anik", "--reason", "test"]) == 0
     assert store.row.halted and store.row.changed_by == "anik"
@@ -191,6 +192,7 @@ def test_a_failed_stop_outlives_its_process_while_the_old_row_still_says_off(ale
     store = FakeStore()
     store.write_down = True
     monkeypatch.setattr(risk, "_default_store", lambda: store)
+    monkeypatch.setattr(risk, "_GLOBAL_BREAKER", None)
     assert kill_switch.main(["on", "--by", "anik", "--reason", "stop now"]) == 3
     assert store.row.halted is False
 
