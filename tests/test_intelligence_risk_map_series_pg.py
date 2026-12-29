@@ -204,3 +204,58 @@ def test_liquidity_reads_walcl_wtregen_rrpontsyd_not_the_decoys(risk_map):
 def test_only_series_subsystems_are_measured(risk_map):
     assert risk_map["available_subsystems"] == 3
     assert sorted(risk_map["unavailable_subsystems"]) == ["Concentration", "Correlation", "Dealer positioning"]
+
+
+# ── The globe's and the cross-reference's trade series (store/trade_series.py) ──
+
+_TRADE_DDL = (
+    "CREATE TABLE source_catalog (id SERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE)",
+    """
+    CREATE TABLE raw_series (
+        id              BIGSERIAL PRIMARY KEY,
+        series_id       TEXT NOT NULL,
+        source_id       INTEGER NOT NULL REFERENCES source_catalog(id),
+        obs_date        DATE NOT NULL,
+        pull_timestamp  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        value           DOUBLE PRECISION NOT NULL,
+        raw_payload     JSONB,
+        pull_status     TEXT NOT NULL
+    )
+    """,
+)
+
+
+def test_trade_history_reads_one_source_one_direction_and_the_newest_pull(scratch):
+    from store.trade_series import load_trade_history
+
+    early, late = datetime(2026, 12, 1, tzinfo=timezone.utc), datetime(2026, 12, 28, tzinfo=timezone.utc)
+    out, back = '{"flow_code": "X", "flow": "exports"}', '{"flow_code": "M", "flow": "imports"}'
+    rows = [
+        # series, source, year, pulled, value, payload, status
+        ("us_exports_total", "Comtrade", 2023, early, 2019.0, out, "SUCCESS"),
+        ("us_exports_total", "Comtrade", 2024, early, 2060.0, out, "SUCCESS"),
+        ("us_exports_total", "Comtrade", 2024, late, 2065.0, out, "SUCCESS"),  # the revision wins
+        ("us_exports_total", "Comtrade", 2022, late, 3370.0, None, "SUCCESS"),  # stored before rows said which
+        ("us_exports_total", "Comtrade", 2024, late, 3359.0, back, "SUCCESS"),  # imports
+        ("us_exports_total", "Comtrade", 2024, late, 1.0, out, "FAILED"),
+        ("us_exports_total", "WebScraper", 2024, late, 9.0, out, "SUCCESS"),  # another writer
+        ("us_exports_total", "Comtrade", 2019, late, 1643.0, out, "SUCCESS"),  # before the window
+        ("us_china_imports", "Comtrade", 2024, late, 0.0, back, "SUCCESS"),  # a measured zero is kept
+        ("korea_exports_total", "KOSIS", 2024, late, 683.0, None, "SUCCESS"),  # one direction: no payload needed
+    ]
+    with scratch.begin() as conn:
+        for ddl in _TRADE_DDL:
+            conn.execute(text(ddl))
+        for name in ("Comtrade", "KOSIS", "WebScraper"):
+            conn.execute(text("INSERT INTO source_catalog (name) VALUES (:n)"), {"n": name})
+        for sid, source, year, pulled, value, payload, status in rows:
+            conn.execute(
+                text("INSERT INTO raw_series (series_id, source_id, obs_date, pull_timestamp, value, raw_payload, pull_status) "
+                     "SELECT :sid, id, :od, :at, :v, CAST(:p AS JSONB), :st FROM source_catalog WHERE name = :src"),
+                {"sid": sid, "src": source, "od": D(year, 1, 1), "at": pulled, "v": value, "p": payload, "st": status},
+            )
+    since = D(2020, 1, 1)
+    assert load_trade_history(scratch, "us_exports_total", since) == [(D(2023, 1, 1), 2019.0), (D(2024, 1, 1), 2065.0)]
+    assert load_trade_history(scratch, "us_china_imports", since) == [(D(2024, 1, 1), 0.0)]
+    assert load_trade_history(scratch, "korea_exports_total", since) == [(D(2024, 1, 1), 683.0)]
+    assert load_trade_history(scratch, "us_china_exports", since) == []

@@ -28,6 +28,9 @@ AS_OF = date(2026, 9, 10)
         (100e6, 0.0, None),           # cash-flow positive -> no runway concept
         (100e6, None, None),
         (None, 30e6, None),
+        (0.0, 30e6, 0.0),             # zero cash is known: nothing left, whatever the burn
+        (0, None, 0.0),
+        (0.0, 0.0, 0.0),
         (100e6, -5.0, None),
         (10.0, 1.0, 10.0),            # max(burn/3, 1) floor
         ("120000000", "30000000", 12.0),
@@ -179,6 +182,23 @@ def test_sec_fields_degrade_on_network_failure_or_unknown_cik(monkeypatch: pytes
 
     resp.status_code = 403
     assert p.sec_fields("SMLX") == {}
+
+
+@pytest.mark.parametrize(("balance", "cash"), [
+    ({"cashAndShortTermInvestments": 0}, 0.0),
+    ({"cashAndShortTermInvestments": 0, "cashAndCashEquivalents": 0}, 0.0),
+    ({"cashAndShortTermInvestments": 0, "cashAndCashEquivalents": 4e6}, 4e6),  # the total cannot be below its part
+    ({"cashAndShortTermInvestments": 9e6, "cashAndCashEquivalents": 4e6}, 9e6),
+    ({"cashAndCashEquivalents": 4e6}, 4e6),
+    ({}, None),
+])
+def test_a_reported_zero_cash_is_a_figure_not_a_gap(balance: dict[str, Any], cash: float | None) -> None:
+    p, _ = _puller(api_key="k")
+    p._fmp = MagicMock(**{
+        "pull_profile.return_value": None, "pull_quote.return_value": None, "pull_income_statement.return_value": [],
+        "pull_balance_sheet.return_value": [balance], "pull_cash_flow.return_value": [{"operatingCashFlow": -30e6}],
+    })
+    assert p.fmp_fields("SMLX")["cash"] == cash
 
 
 def test_enrich_ticker_uses_fmp_then_sec_for_gaps(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -607,6 +627,12 @@ def test_new_cash_alone_drops_the_runway_worked_out_from_the_old_cash(monkeypatc
     written = _written(monkeypatch, {"cash": 1e6, "quarterly_burn": None, "cash_runway_months": None})
     assert written["cash"] == 1e6 and "quarterly_burn" not in written
     assert "cash_runway_months" in written and written["cash_runway_months"] is None
+
+
+def test_zero_cash_is_written_with_a_runway_of_zero_months(monkeypatch: pytest.MonkeyPatch) -> None:
+    written = _written(monkeypatch, sce.merge_sources({}, None, {"cash": 0.0, "quarterly_burn": 2e7}))
+    assert (written["cash"], written["cash_runway_months"], written["cash_source"]) == (0.0, 0.0, "sec_xbrl")
+    assert written["cash_at"] == written["enriched_at"]
 
 
 def test_the_universe_keeps_the_listed_ticker_na_and_drops_a_sentinel() -> None:

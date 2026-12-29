@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
+from oracle.vote_probability import NO_EDGE
+from oracle.vote_size import signed_vote_size
 
 
 class WeightMode(str, Enum):
@@ -124,17 +126,22 @@ class SignalAggregator:
         for entry in weighted:
             direction = entry.get("direction", "neutral")
             w = entry["_eff_weight"]
-            strength = float(entry.get("strength", entry.get("value", 0.5)))
-            confidence = float(entry.get("confidence", 0.5))
-            confidence_wsum += confidence * w
-            if direction == "bullish":
-                weighted_bull += w * abs(strength)
-                bullish_count += 1
-            elif direction == "bearish":
-                weighted_bear += w * abs(strength)
-                bearish_count += 1
-            else:
+            size = abs(signed_vote_size(entry))
+            if direction not in ("bullish", "bearish") or size == 0.0:
+                # No side, or a side with no size behind it. The row still
+                # counts as coverage (``signal_count``, both denominators), but
+                # its confidence says nothing about the head's direction, so it
+                # counts as "no edge" and can only pull the head towards 0.5.
                 neutral_count += 1
+                confidence_wsum += NO_EDGE * w
+                continue
+            confidence_wsum += float(entry.get("confidence", NO_EDGE)) * w
+            if direction == "bullish":
+                weighted_bull += w * size
+                bullish_count += 1
+            else:
+                weighted_bear += w * size
+                bearish_count += 1
 
         if weighted_bull > weighted_bear:
             net_direction = "bullish"

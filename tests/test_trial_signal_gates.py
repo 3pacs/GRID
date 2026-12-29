@@ -365,7 +365,6 @@ def test_write_to_db_refreshes_the_same_day_row_instead_of_skipping(monkeypatch:
     ({"market_cap": 5e8}, "cash_runway_unknown_not_enriched"),
     ({"market_cap": 5e8, "enriched_at": "2026-12-22", "quarterly_burn": 3e7}, "cash_runway_unknown_no_cash_figure"),
     ({"market_cap": 5e8, "enriched_at": "2026-12-22", "cash": 1e8}, "cash_runway_unknown_no_burn_figure"),
-    ({"market_cap": 5e8, "enriched_at": "2026-12-22", "cash": 0.0, "quarterly_burn": 3e7}, "cash_runway_unknown_no_cash_figure"),
 ])
 def test_an_unknown_runway_is_null_with_a_reason_not_a_neutral_half(
     monkeypatch: pytest.MonkeyPatch, profile: dict[str, Any] | None, why: str,
@@ -395,3 +394,65 @@ def test_a_company_that_burns_no_cash_has_the_full_runway_score(monkeypatch: pyt
     [result] = sig.generate()
     assert (result.cash_runway_score, result.cash_runway_months) == (1.0, None)
     assert not [f for f in result.red_flags if "runway" in f] and sig.stats["runway_unknown"] == 0
+
+
+NO_CASH, NO_BURN = "cash_runway_unknown_no_cash_figure", "cash_runway_unknown_no_burn_figure"
+
+
+@pytest.mark.parametrize("figures,months,no_burn,missing", [
+    # The stored pair decides; a month count that disagrees with it is older.
+    ({"cash": 3e7, "quarterly_burn": 3e7, "cash_runway_months": 18.0}, 3.0, False, None),
+    ({"cash": 1e8, "quarterly_burn": 0.0, "cash_runway_months": 18.0}, None, True, None),
+    # Without both figures the stored month count is all there is.
+    ({"cash": 3e7, "cash_runway_months": 18.0}, 18.0, False, None),
+    ({"cash_runway_months": 18.0}, 18.0, False, None),
+    # No burn, but no cash figure either: unknown, not 18 months and not "burns no cash".
+    ({"quarterly_burn": 0.0, "cash_runway_months": 18.0}, None, False, NO_CASH),
+    # A bool is not a figure, so it is missing: neither 0 nor 1.
+    ({"cash": False, "quarterly_burn": 3e7}, None, False, NO_CASH),
+    ({"cash": True, "quarterly_burn": False}, None, False, NO_CASH),
+    ({"cash": 3e7, "quarterly_burn": False}, None, False, NO_BURN),
+    ({"cash": 3e7, "quarterly_burn": True, "cash_runway_months": True}, None, False, NO_BURN),
+    ({"cash_runway_months": False}, None, False, NO_CASH),
+    ({}, None, False, NO_CASH),
+])
+def test_figures_that_disagree_or_are_missing(
+    monkeypatch: pytest.MonkeyPatch, figures: dict, months: float | None, no_burn: bool, missing: str | None,
+) -> None:
+    sig, _ = _company(monkeypatch, {"company_profiles": ({"market_cap": 5e8, "enriched_at": "2026-12-22", **figures},)})
+    data = sig._fetch_company_data("ACME")
+    assert (data["cash_runway_months"], data["no_cash_burn"], data["cash_runway_missing"]) == (months, no_burn, missing)
+
+
+@pytest.mark.parametrize("figures", [
+    {"cash": 0.0, "quarterly_burn": 3e7},
+    {"cash": 0.0, "quarterly_burn": 3e7, "cash_runway_months": 0.0},
+    {"cash": 0.0},                                                       # burn unknown: still nothing to spend
+    {"cash": 0.0, "quarterly_burn": 0.0},                                # not "burns no cash", there is none
+    {"cash": 1e3, "quarterly_burn": 3e7, "cash_runway_months": 0.0},     # a few hours of cash, rounded to 0
+    {"cash": 1e3, "cash_runway_months": 0.0},                            # only the stored month count says so
+    {"cash": 0.0, "quarterly_burn": 3e7, "cash_runway_months": 18.0},    # the months are from before the cash ran out
+    {"cash": 0.0, "cash_runway_months": 18.0},
+    {"cash": 0.0, "quarterly_burn": 0.0, "cash_runway_months": 18.0},
+])
+def test_zero_cash_is_zero_months_and_blocks_the_trial_route(monkeypatch: pytest.MonkeyPatch, figures: dict[str, float]) -> None:
+    from intelligence.long_plays import trial_route_block
+
+    profile = {"market_cap": 5e8, "enriched_at": "2026-12-22", **figures}
+    sig, conn, _ = _signal(monkeypatch, [_trial()], None, rows={"FROM company_profiles": (profile,)})
+    monkeypatch.setattr(ts, "_fmp_api_key", lambda: "")
+    data = sig._fetch_company_data("ACME")
+    assert (data["cash"], data["quarterly_burn"]) == (figures["cash"], figures.get("quarterly_burn"))
+    [result] = sig.generate()
+    assert (result.cash_runway_score, result.cash_runway_months) == (0.0, 0.0)
+    assert not [f for f in result.red_flags if "runway" in f] and sig.stats["runway_unknown"] == 0
+    sig.write_to_db([result], run_id="t")
+    params = conn.executed[-2][1]
+    assert (params["cash_runway_score"], params["cash_runway_months"]) == (0.0, 0.0)
+    assert trial_route_block(
+        signal_type="BUY", signal_age_days=1.0, cash_runway_score=params["cash_runway_score"], catalyst_days_out=90.0,
+    ) == "cash_runway_score 0.00 below 0.4"
+
+    # The total counts the 0, not the neutral 0.5 of an unknown runway.
+    unknown, _conn, _ = _signal(monkeypatch, [_trial()], {"market_cap_mm": 500.0})
+    assert result.trial_strength_score < unknown.generate()[0].trial_strength_score

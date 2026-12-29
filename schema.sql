@@ -1197,7 +1197,9 @@ CREATE TABLE IF NOT EXISTS options_recommendations (
     -- (alembic opt_rec_basis_legacy_20261212, scripts/backfill_settle_basis_1583.py).
     settle_basis    TEXT CHECK (settle_basis IS NULL OR settle_basis IN
                         ('settled_close', 'options_capture', 'raw_close_window', 'yfinance_download',
-                         'legacy_options_capture', 'legacy_raw_close', 'unknown'))
+                         'legacy_options_capture', 'legacy_raw_close', 'unknown')),
+    -- The stock price and the quote receipt read before the decision (alembic opt_rec_entry_ref_20261229).
+    entry_reference JSONB
 );
 
 CREATE INDEX IF NOT EXISTS idx_options_rec_ticker

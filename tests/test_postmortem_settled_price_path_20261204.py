@@ -276,7 +276,7 @@ def test_a_bullish_record_written_end_to_end_sees_its_right_way_move():
 
 def _trade_row(*, strike, closed_at):
     return (7, "SPY", "CALL", strike, FRI, 1.0, 2.0, 0.5, 0.6, "thesis",
-            json.dumps({}), CREATED, "LOSS", -0.6, closed_at, "", "[]", "[]")
+            json.dumps({}), CREATED, "LOSS", -0.6, closed_at, "", "[]", "[]", None)
 
 
 def _write_trade(monkeypatch, market, *, strike=101.0, closed_at=None):

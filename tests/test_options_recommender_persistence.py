@@ -67,5 +67,6 @@ def test_persist_recommendations_converts_numpy_scalars_to_python_scalars() -> N
 
     params = db.conn.insert_params[0]
     assert inserted == 1
+    assert params["entry_reference"] is None  # nothing was read: NULL, not a JSON null
     for key in ("strike", "entry_price", "target_price", "stop_loss", "expected_return", "kelly_fraction", "confidence"):
         assert type(params[key]) is float
