@@ -74,7 +74,7 @@ from intelligence.regime import flow_calendar as FC
 from intelligence.regime import policy_path as PP
 from intelligence.regime import treasury_calendar as TC
 from intelligence.regime.baseline import BASELINE_RULE, standardize_last, window_for
-from store.observations import MixedSourceError, PublicationLag, read_window_known_at
+from store.observations import MixedSourceError, PublicationLag, read_splits, read_window_known_at
 
 # market-state/2 = market-state/1 plus freshness (#1303): an input older than its maximum age reads ``stale``, not ok.
 # market-state/3 = market-state/2 plus the policy-path variables (2-year yield change, the Kalshi KXFED path at the
@@ -371,12 +371,21 @@ class _Reads:
             digest, bases = hashlib.sha256(), Counter()
             rows = off_rows = 0
             off_dates: set[date] = set()
+            from ingestion.tiingo_pull import sp500_tiingo_symbol
+
+            receipt["status"] = "member_closes_unreadable"      # the member file was read; the closes are next
             series = {member: member_series_id(member) for member in members}
+            # Splits recorded by the record's own cutoff: the provisional cutoff, or the end of as_of.
+            split_cut = self.known_by or datetime.combine(self.as_of + timedelta(days=1), time(0), tzinfo=timezone.utc)
             read: dict[str, list] = {}
+            splits: dict[str, list[date]] = {}
             with self.engine.connect() as conn:
-                for sid in series.values():
+                for member, sid in series.items():
                     read[sid] = read_window_known_at(conn, sid, as_of=self.as_of, lag=_NEXT_BD,
                                                      source=MEMBER_CLOSE_SOURCE, start=start, **self._cut_kw())
+                    splits[member] = [e.effective_date for e in read_splits(
+                        conn, sp500_tiingo_symbol(member), start=start, end=self.as_of, as_of_ts=split_cut)]
+            masked: list[list[str]] = []
             for member in members:
                 sid = series[member]
                 kept: dict[date, float] = {}
@@ -394,9 +403,14 @@ class _Reads:
                          o.pull_timestamp.isoformat() if o.pull_timestamp else None,
                          o.known_at.isoformat() if o.known_at else None, o.known_at_basis],
                         separators=(",", ":")).encode() + b"\n")
+                rows += len(kept)
+                for day, kind in sorted(basis_breaks(kept, splits[member]).items()):
+                    del kept[day]
+                    masked.append([member, day.isoformat(), kind])
                 if kept:
                     columns[member] = pd.Series(kept, dtype=float)
-                    rows += len(kept)
+            tickers_with_rows = sum(1 for sid in series.values() if any(o.value is not None and o.obs_date in on_session
+                                                                        for o in read[sid]))
             frame = pd.DataFrame(columns, index=sessions, dtype=float)
             panel = TB.compute_true_breadth_panel(frame, members_on=TB.sp500_members_on(path), as_of=self.as_of,
                                                   sessions=sessions)
@@ -404,14 +418,26 @@ class _Reads:
                 "status": "read", "calendar": calendar_id, "sessions": len(sessions),
                 "first_session": sessions[0].isoformat() if sessions else None,
                 "last_session": sessions[-1].isoformat() if sessions else None,
-                "members_read": len(members), "members_with_rows": len(columns), "rows": rows,
+                "members_read": len(members), "members_with_rows": tickers_with_rows, "rows": rows,
                 "selected_rows_sha256": digest.hexdigest(),
                 "row_hash_fields": ["series_id", "obs_date", "value", "source", "pull_timestamp", "known_at",
                                     "known_at_basis"],
                 "row_hash_order": "member ticker, then obs_date; one JSON array per line",
                 "known_at_basis_counts": dict(sorted(bases.items())),
-                "off_session_rows_dropped": {"rows": off_rows, "dates": [d.isoformat() for d in sorted(off_dates)][-5:]},
+                "off_session_rows_dropped": {"rows": off_rows,
+                                             "newest_dates": [d.isoformat() for d in sorted(off_dates)][-5:]},
+                "basis_breaks": {
+                    "rule": BASIS_BREAK_RULE, "jump_bounds": list(BASIS_JUMP),
+                    "recorded_split": sum(1 for m in masked if m[2] == "recorded_split"),
+                    "price_jump": sum(1 for m in masked if m[2] == "price_jump"),
+                    "sessions_removed": masked,
+                    "limitation": "a split that is neither recorded by the cutoff nor outside the jump bounds is "
+                                  "not seen, and that ticker is misread for up to 49 sessions; a real one-day move "
+                                  "outside the bounds removes the ticker for 50 sessions; dividends are not re-based",
+                },
                 "latest_session": _breadth_row(panel),
+                "reported_session": _breadth_row(panel, known[-1]) if len(known := panel.index[
+                    panel["pct_above_50ma"].notna()]) else None,
             })
             self._memo["__breadth__"] = panel
         return self._memo["__breadth__"]
@@ -534,6 +560,16 @@ BREADTH_MA_SESSIONS = 50       # features/true_breadth.py's pct_above_50ma
 BREADTH_LOOKBACK_DAYS = 480    # 252 sessions of baseline + the 50-session average + holidays, in calendar days
 MEMBER_CLOSE_SOURCE = "TIINGO"
 MEMBER_PANEL_SCHEMA = "market-state-member-panel/1"
+# A stored member close is on the share basis of the day it was first pulled (docs/reference/PRICE_PANEL_BASIS.md,
+# "First-pull semantics"): a later split is not in the earlier rows, and rows backfilled in one pull share that
+# pull's basis. So one ticker's closes can change basis inside a 50-session window, and its close would then be
+# compared with an average of prices on another basis. basis-break/1: the first session after a break is removed
+# from the panel, which leaves the ticker without a 50-session average, and so not observed, until 50 sessions on
+# one basis follow. A break is a recorded split (YF:<T>:split_factor, any source, known by the record's cutoff) or
+# a close outside BASIS_JUMP of the ticker's previous stored close. Dividends are not re-based: the closes behave
+# as unadjusted closes around an ex-dividend date.
+BASIS_BREAK_RULE = "basis-break/1"
+BASIS_JUMP = (0.7, 1.4)        # next close / previous close outside this is taken as a basis break (a 3-for-2 is 0.67)
 MEMBERSHIP_LIMITATION = ("the member file keeps only its newest state: it does not say what it listed on an earlier "
                          "day, and a change its source lists late rewrites days already read. A read that grades a "
                          "past decision cannot prove these were the members GRID knew then.")
@@ -546,17 +582,37 @@ def member_series_id(member: str) -> str:
     return f"YF:{sp500_tiingo_symbol(member)}:adj_close"
 
 
-def _breadth_row(panel: pd.DataFrame) -> dict[str, Any] | None:
-    """The newest session's member counts, coverage and reason: why breadth is or is not known there."""
-    if panel.empty:
+def basis_breaks(closes: dict[date, float], split_days: list[date]) -> dict[date, str]:
+    """Sessions of one ticker's stored closes that start a new share basis (basis-break/1): ``{session: kind}``.
+
+    ``closes``: the ticker's closes by session. ``split_days``: effective dates of its recorded splits. A recorded
+    split breaks at the first close dated on or after it, when an earlier close exists. A close outside
+    :data:`BASIS_JUMP` of the previous stored close breaks at that close. A recorded split outranks a jump.
+    """
+    days = sorted(closes)
+    out: dict[date, str] = {}
+    for prev, cur in zip(days, days[1:]):
+        a, b = closes[prev], closes[cur]
+        if a > 0 and np.isfinite(a) and np.isfinite(b) and not BASIS_JUMP[0] <= b / a <= BASIS_JUMP[1]:
+            out[cur] = "price_jump"
+    for effective in split_days:
+        i = bisect_left(days, effective)
+        if 0 < i < len(days):
+            out[days[i]] = "recorded_split"
+    return out
+
+
+def _breadth_row(panel: pd.DataFrame, at: date | None = None) -> dict[str, Any] | None:
+    """One session's member counts, coverage and reason (the newest when ``at`` is None)."""
+    if panel.empty or (at is not None and at not in panel.index):
         return None
-    row = panel.iloc[-1]
+    row = panel.iloc[-1] if at is None else panel.loc[at]
 
     def num(key: str) -> float | None:
         v = row[key]
         return None if pd.isna(v) else round(float(v), 6)
 
-    return {"session": panel.index[-1].isoformat(), "members": int(row["members"]),
+    return {"session": (panel.index[-1] if at is None else at).isoformat(), "members": int(row["members"]),
             "observed_50ma": None if pd.isna(row["observed_50ma"]) else int(row["observed_50ma"]),
             "coverage_50ma": num("coverage_50ma"), "pct_above_50ma": num("pct_above_50ma"),
             "status": row["status"], "reason": row["reason"] if isinstance(row["reason"], str) else None}

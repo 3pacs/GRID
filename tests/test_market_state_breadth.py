@@ -163,13 +163,16 @@ def test_the_record_reports_breadth_with_one_receipt_for_the_panel(engine, tmp_p
     assert r["rows"] == 22 * 199 and r["known_at_basis_counts"] == {"modeled_lag": 22 * 199}
     assert r["sessions"] == len([d for d in M.xnys_sessions()[2] if AS_OF - timedelta(days=480) <= d <= AS_OF])
     assert r["last_session"] == AS_OF.isoformat() and r["calendar"] == st["freshness_calendar"]
-    assert r["off_session_rows_dropped"] == {"rows": 0, "dates": []}
+    assert r["off_session_rows_dropped"] == {"rows": 0, "newest_dates": []}
     assert r["membership"]["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert r["membership"]["view"] == "current" and "newest state" in r["membership"]["limitation"]
     assert r["membership"]["checked_through"] == "2025-06-10"
     # The session of the record itself: its closes are not known yet, so breadth there is unknown and says why.
     assert r["latest_session"]["session"] == AS_OF.isoformat() and r["latest_session"]["members"] == 21
     assert r["latest_session"]["status"] == "unknown" and "coverage 0.000" in r["latest_session"]["reason"]
+    assert r["reported_session"]["session"] == newest.isoformat() and r["reported_session"]["observed_50ma"] == 21
+    assert r["reported_session"]["pct_above_50ma"] == b["value"]
+    assert r["basis_breaks"]["sessions_removed"] == [] and r["basis_breaks"]["rule"] == "basis-break/1"
     assert any("member list" in p for p in st["source_lineage"]["unqualified_read_paths"])
     json.dumps(st, allow_nan=False)
 
@@ -206,7 +209,7 @@ def test_a_stored_row_on_a_closed_day_is_dropped_and_counted(engine, tmp_path) -
     reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=path)
     got = M._breadth(reads)
     assert got.equals(want) and MEMORIAL_DAY not in reads.breadth_panel().index
-    assert reads.member_lineage["off_session_rows_dropped"] == {"rows": 21, "dates": ["2025-05-26"]}
+    assert reads.member_lineage["off_session_rows_dropped"] == {"rows": 21, "newest_dates": ["2025-05-26"]}
     assert reads.member_lineage["selected_rows_sha256"] == clean.member_lineage["selected_rows_sha256"]
 
 
@@ -227,6 +230,143 @@ def test_one_member_missing_a_session_stays_above_the_floor(engine, tmp_path) ->
     reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=_member_file(tmp_path))
     share, seen = _expected_share(SESSIONS[-2], skip)
     assert seen == 20 and M._breadth(reads).iloc[-1] == pytest.approx(share)
+
+
+# ── share basis (basis-break/1) ──────────────────────────────────────────────
+
+def test_basis_breaks_finds_recorded_splits_and_jumps() -> None:
+    d = SESSIONS[:6]
+    flat = dict(zip(d, [100.0, 101.0, 102.0, 51.0, 52.0, 53.0]))
+    assert M.basis_breaks(flat, []) == {d[3]: "price_jump"}                       # 51/102 = 0.5
+    assert M.basis_breaks(flat, [d[3]]) == {d[3]: "recorded_split"}               # the record outranks the jump
+    small = dict(zip(d, [100.0, 101.0, 96.0, 97.0, 98.0, 99.0]))
+    assert M.basis_breaks(small, []) == {}                                        # a 5 % step is not a jump
+    assert M.basis_breaks(small, [d[2]]) == {d[2]: "recorded_split"}              # but a recorded split is a break
+    # A split dated a day with no close breaks at the next close; one before the first close breaks nothing.
+    gap = {d[0]: 100.0, d[1]: 101.0, d[4]: 50.0}
+    assert M.basis_breaks(gap, [d[2]]) == {d[4]: "recorded_split"}
+    assert M.basis_breaks(flat, [d[0]]) == {d[3]: "price_jump"}
+    assert M.basis_breaks(flat, [d[5] + timedelta(days=30)]) == {d[3]: "price_jump"}
+    assert M.basis_breaks(dict(zip(d, [100.0, 69.9, 69.9, 97.9, 98.0, 98.0])), []) == {d[1]: "price_jump",
+                                                                                      d[3]: "price_jump"}
+    assert M.basis_breaks(dict(zip(d, [100.0, 70.0, 98.0, 98.0, 98.0, 98.0])), []) == {}   # the bounds themselves pass
+    assert M.basis_breaks({}, [d[0]]) == {} and M.basis_breaks({d[0]: 1.0}, [d[0]]) == {}
+
+
+def _seed_rising(engine, split_member: str | None, *, split_at: int, factor: float = 0.5,  # noqa: F811
+                 record_split: bool = False) -> None:
+    """Twenty members all rising 0.1 % a session; one's stored closes halve from ``split_at`` on (a 2-for-1 split
+    whose earlier rows were stored before it, as the Tiingo writer stores them)."""
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO source_catalog (id, name) VALUES (:i, 'TIINGO')"), {"i": TIINGO})
+    rows = []
+    for m in MEMBERS[:20]:
+        for k, d in enumerate(SESSIONS):
+            v = 100.0 * 1.001 ** k
+            rows.append({"s": M.member_series_id(m), "src": TIINGO, "d": d, "ts": BACKFILL,
+                         "v": v * factor if m == split_member and k >= split_at else v})
+    if record_split:
+        rows.append({"s": f"YF:{split_member}:split_factor", "src": TIINGO, "d": SESSIONS[split_at],
+                     "ts": datetime(2025, 6, 1, 12, 0), "v": 1.0 / factor})
+    _ins(engine, rows)
+
+
+def _rising_file(tmp_path: Path) -> Path:
+    return _member_file(tmp_path, base_members=MEMBERS[:20], changes=[], covers_to="2024-01-02")
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_a_split_inside_the_window_leaves_that_member_unobserved_not_below_its_average(engine, tmp_path, recorded):  # noqa: F811
+    split_at = len(SESSIONS) - 11                                     # ten sessions before the newest known close
+    _seed_rising(engine, "M07", split_at=split_at, record_split=recorded)
+    reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=_rising_file(tmp_path))
+    panel = reads.breadth_panel()
+    newest = SESSIONS[-2]
+    # Every member is rising, so every observed member is above its average. Without the rule the split member's
+    # halved close sits below an average of mostly pre-split prices and the share reads 0.95.
+    assert panel.loc[newest, "pct_above_50ma"] == 1.0 and panel.loc[newest, "observed_50ma"] == 19
+    assert panel.loc[SESSIONS[split_at - 1], "observed_50ma"] == 20
+    assert panel.loc[SESSIONS[split_at], "observed_50ma"] == 19
+    b = reads.member_lineage["basis_breaks"]
+    kind = "recorded_split" if recorded else "price_jump"
+    assert b["rule"] == "basis-break/1" and b["sessions_removed"] == [["M07", SESSIONS[split_at].isoformat(), kind]]
+    assert b[kind] == 1 and b["jump_bounds"] == [0.7, 1.4] and "dividends are not re-based" in b["limitation"]
+    assert reads.member_lineage["rows"] == 20 * 199                   # the removed close was read, and is in the hash
+    assert reads.member_lineage["reported_session"]["session"] == newest.isoformat()
+    assert reads.member_lineage["reported_session"]["observed_50ma"] == 19
+
+
+def test_the_member_is_observed_again_after_fifty_sessions_on_one_basis(engine, tmp_path) -> None:  # noqa: F811
+    split_at = len(SESSIONS) - 70
+    _seed_rising(engine, "M07", split_at=split_at)
+    panel = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=_rising_file(tmp_path)).breadth_panel()
+    assert panel.loc[SESSIONS[split_at + 49], "observed_50ma"] == 19
+    assert panel.loc[SESSIONS[split_at + 50], "observed_50ma"] == 20
+    assert panel.loc[SESSIONS[split_at + 50], "pct_above_50ma"] == 1.0
+
+
+def test_a_small_recorded_split_is_a_break_and_an_unrecorded_one_is_the_stated_limit(engine, tmp_path) -> None:  # noqa: F811
+    split_at = len(SESSIONS) - 11
+    _seed_rising(engine, "M07", split_at=split_at, factor=0.95, record_split=True)
+    reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=_rising_file(tmp_path))
+    assert reads.breadth_panel().loc[SESSIONS[-2], "observed_50ma"] == 19
+    assert reads.member_lineage["basis_breaks"]["recorded_split"] == 1
+
+
+def test_a_split_recorded_after_the_cutoff_is_not_used(engine, tmp_path) -> None:  # noqa: F811
+    split_at = len(SESSIONS) - 11
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO source_catalog (id, name) VALUES (:i, 'TIINGO')"), {"i": TIINGO})
+    held = datetime(2025, 6, 10, 1, 0)
+    rows = [{"s": M.member_series_id(m), "src": TIINGO, "d": d, "ts": held,
+             "v": 100.0 * 1.001 ** k * (0.95 if m == "M07" and k >= split_at else 1.0)}
+            for m in MEMBERS[:20] for k, d in enumerate(SESSIONS)]
+    rows.append({"s": "YF:M07:split_factor", "src": TIINGO, "d": SESSIONS[split_at],
+                 "ts": datetime(2025, 6, 10, 21, 0), "v": 1.0 / 0.95})      # recorded an hour after the cutoff
+    _ins(engine, rows)
+    cutoff = datetime(2025, 6, 10, 20, 0, tzinfo=timezone.utc)
+    path = _rising_file(tmp_path)
+    cut = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, known_by=cutoff, membership_path=path)
+    cut.breadth_panel()
+    assert cut.member_lineage["basis_breaks"]["sessions_removed"] == []
+    later = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=path)       # the end-of-day read has it
+    later.breadth_panel()
+    assert later.member_lineage["basis_breaks"]["recorded_split"] == 1
+
+
+def test_a_database_error_while_reading_closes_is_not_reported_as_a_member_file_problem(engine, tmp_path, monkeypatch):  # noqa: F811
+    _seed(engine)
+    _seed_members(engine)
+
+    def boom(*a, **k):
+        raise RuntimeError("connection lost")
+
+    monkeypatch.setattr(M, "read_splits", boom)
+    st = M.compute_market_state(engine, AS_OF, calendar=CAL, membership_path=_member_file(tmp_path)).to_dict()
+    assert st["variables"]["breadth"]["status"] == "unavailable"
+    assert st["variables"]["breadth"]["reason"] == "error: RuntimeError"
+    r = st["source_lineage"]["member_panel"]
+    assert r["status"] == "member_closes_unreadable" and r["membership"]["view"] == "current"
+
+
+def test_only_tiingo_rows_are_read_and_the_receipt_hash_is_over_exactly_the_rows_used(engine, tmp_path) -> None:  # noqa: F811
+    from tests.test_market_state import YF
+
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO source_catalog (id, name) VALUES (:i, 'TIINGO')"), {"i": TIINGO})
+    days = SESSIONS[-4:-1]
+    pulled = datetime(2025, 6, 1, 12, 0)
+    _ins(engine, [{"s": M.member_series_id("M00"), "src": TIINGO, "d": d, "ts": pulled, "v": 10.0 + k}
+                  for k, d in enumerate(days)])
+    _ins(engine, [{"s": M.member_series_id("M00"), "src": YF, "d": d, "ts": pulled, "v": 999.0} for d in days])
+    reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=_member_file(tmp_path))
+    reads.breadth_panel()
+    r = reads.member_lineage
+    assert r["rows"] == 3 and r["members_with_rows"] == 1 and r["known_at_basis_counts"] == {"pulled": 3}
+    lines = b"".join(json.dumps(["YF:M00:adj_close", d.isoformat(), 10.0 + k, "TIINGO", pulled.isoformat(),
+                                 max(d, pulled.date()).isoformat(), "pulled"], separators=(",", ":")).encode() + b"\n"
+                     for k, d in enumerate(days))
+    assert r["selected_rows_sha256"] == hashlib.sha256(lines).hexdigest()
 
 
 def test_a_close_pulled_after_as_of_never_changes_the_record(engine, tmp_path) -> None:  # noqa: F811

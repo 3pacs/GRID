@@ -47,12 +47,17 @@ pass a known-at-aligned panel: row ``d`` holds only values known by the end of
 at ``as_of = d``, or a PIT store read). Every statistic is trailing (rolling
 means, one-day returns and EMAs use rows at or before ``d``), so rows after
 ``d`` cannot change row ``d``; ``as_of`` drops them explicitly. A breadth value
-for ``d`` is available after ``d``'s close. Split/dividend-adjusted closes
-(``adj_close``, the ``{ticker}_full`` basis) are fine here even though the
-adjustment is a later vintage: a later corporate action rescales every price in
-a trailing window by the same factor, which cannot change an above/below-MA
-comparison or a return's sign. Raw closes would turn a split inside the window
-into a false cross.
+for ``d`` is available after ``d``'s close.
+
+One share basis per window is the caller's job. An above/below-average
+comparison or a return's sign is right only when every price in the trailing
+window is on one share basis. Closes that were all adjusted at one time are
+(a later corporate action rescales them by one factor). Stored
+``YF:<T>:adj_close`` rows are not: each keeps the basis of the day it was first
+pulled (``docs/reference/PRICE_PANEL_BASIS.md``), so a split after that pull is
+missing from the earlier rows. A caller reading those rows must re-base them or
+leave the ticker unobserved across the break; the market-state record does the
+latter (``intelligence/regime/market_state.py``, basis-break/1).
 
 Sessions. The rolling windows count rows, so "50-session average" is only true
 when every row is a session and no session is missing. A stored panel can break
