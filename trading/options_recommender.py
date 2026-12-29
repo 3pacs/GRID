@@ -32,6 +32,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from ingestion.market_calendar import last_trading_day
+from oracle.entry_price_policy import freeze_entry_reference
 from store.feature_ids import feature_ids
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, VISIBLE_SNAPSHOTS, visible_sql
 from trading.trade_ticket_generator import MAX_KELLY_PER_TICKET
@@ -678,6 +679,9 @@ class OptionsRecommendation:
     sanity_status: dict = field(default_factory=dict)
     generated_at: str = ""
     model_version: str = "grid-options-v2"
+    # The stock quote receipt held at the decision (oracle.entry_price_policy.freeze_entry_reference).
+    # Stored to grade the signals later; it decides nothing here. None when it could not be read.
+    entry_reference: dict | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1032,11 +1036,12 @@ class OptionsRecommender:
                         "INSERT INTO options_recommendations "
                         "(ticker, direction, strike, expiry, entry_price, target_price, "
                         "stop_loss, expected_return, kelly_fraction, confidence, thesis, "
-                        "dealer_context, sanity_status, signals, opposing_signals, generated_at) "
+                        "dealer_context, sanity_status, signals, opposing_signals, generated_at, "
+                        "entry_reference) "
                         "VALUES (:ticker, :direction, :strike, :expiry, :entry_price, "
                         ":target_price, :stop_loss, :expected_return, :kelly_fraction, "
                         ":confidence, :thesis, :dealer_context, :sanity_status, "
-                        ":signals, :opposing_signals, :generated_at)"
+                        ":signals, :opposing_signals, :generated_at, :entry_reference)"
                     ),
                     {
                         "ticker": rec.ticker,
@@ -1055,6 +1060,7 @@ class OptionsRecommender:
                         "signals": json.dumps(rec.supporting_signals or [], default=str),
                         "opposing_signals": json.dumps(rec.opposing_signals or [], default=str),
                         "generated_at": rec.generated_at or datetime.utcnow().isoformat() + "Z",
+                        "entry_reference": json.dumps(rec.entry_reference, default=str) if rec.entry_reference else None,
                     },
                 )
                 inserted += 1
@@ -1300,7 +1306,24 @@ class OptionsRecommender:
                 self._record_rejection(ticker, "sanity_failed")
             return None
 
+        rec.entry_reference = self._freeze_entry_reference(db, rec, decided_at)
         return rec
+
+    @staticmethod
+    def _freeze_entry_reference(
+        db: Engine, rec: OptionsRecommendation, decided_at: datetime | None,
+    ) -> dict | None:
+        """The receipt of the stock quote held now, or None. Never raises: it can't stop an idea."""
+        if decided_at is None:  # a date-only replay has no decision instant
+            return None
+        try:
+            with db.connect() as conn:
+                return freeze_entry_reference(
+                    conn, rec.ticker, underlying_price=rec.underlying_price, decided_at=decided_at,
+                )
+        except Exception as exc:
+            log.warning("{t}: entry reference not stored: {e}", t=rec.ticker, e=str(exc))
+            return None
 
     # ── Joint Strike & Expiry Selection ──────────────────────────────
 

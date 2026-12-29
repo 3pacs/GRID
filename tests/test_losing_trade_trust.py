@@ -16,6 +16,7 @@ import intelligence.postmortem as pm_mod
 from contracts.handlers import trust
 from contracts.schemas import SignalGrades
 from evaluation.realized_outcomes import CloseVintage, InMemorySettledMarket, SplitEvent
+from oracle.entry_price_policy import ENTRY_REFERENCE_POLICY, QUOTE_REFERENCE_POLICY
 from intelligence.postmortem import (
     InMemoryEmit,
     InMemoryRecordStore,
@@ -127,6 +128,28 @@ SCORED = datetime(2026, 11, 14, 7, 0, tzinfo=UTC)
 NOW = datetime(2026, 11, 20, 15, 0, tzinfo=UTC)
 QUOTED = ENTERED - timedelta(minutes=5)
 NO_QUOTE = "no timestamped options quote was available at decision time"
+FROZEN = object()  # the receipt frozen at the decision carries the same price as the lookup
+
+
+def _receipt(price: float, decided: datetime, *, read_after: timedelta = timedelta(seconds=2), **over) -> dict:
+    return {
+        "status": "measured", "policy": QUOTE_REFERENCE_POLICY, "ticker": "SPY", "source": "options_capture_batches",
+        "basis": "raw_spot", "provider": "cboe", "capture_batch_id": "b1", "capture_source": "options_puller",
+        "backfilled": False, "price": price, "market_at": (decided - timedelta(minutes=5)).isoformat(),
+        "capture_started_at": (decided - timedelta(minutes=5)).isoformat(),
+        "capture_completed_at": (decided - timedelta(minutes=4)).isoformat(),
+        "available_at": (decided - timedelta(minutes=3)).isoformat(),
+        "registered_at": (decided - timedelta(minutes=3)).isoformat(),
+        "read_observed_at": (decided + read_after).isoformat(), "observed_on": decided.date().isoformat(), **over,
+    }
+
+
+def _reference(price: float, decided: datetime = ENTERED, *, receipt: dict | None = None, **over) -> dict:
+    return {
+        "policy": ENTRY_REFERENCE_POLICY, "underlying_price": price, "decided_at": decided.isoformat(),
+        "frozen_at": (decided + timedelta(seconds=3)).isoformat(), "receipt": receipt or _receipt(price, decided),
+        **over,
+    }
 
 
 def _close(day: date, value: float, *, source: str = "TIINGO", received: datetime | None = None) -> CloseVintage:
@@ -162,20 +185,22 @@ class _TradeRow:
 
 
 def _lose(monkeypatch, closes, *, splits=(), direction="CALL", signals=CALL_TRADE, ret=-1.0, outcome="EXPIRED",
-          entered=ENTERED, closed_at=SCORED, expiry=FRI, quote: float | None = 100.0):
+          entered=ENTERED, closed_at=SCORED, expiry=FRI, quote: float | None = 100.0, reference=FROZEN):
     """``(grades on the record, grades on the event)`` of one losing trade written end to end."""
     def receipt(_conn, ticker, *, as_of):
         assert (ticker, as_of) == ("SPY", entered)
         if quote is None:
             return {"status": "unavailable", "reason": NO_QUOTE}
-        return {"status": "measured", "price": quote, "market_at": (as_of - timedelta(minutes=5)).isoformat()}
+        return _receipt(quote, as_of, read_after=timedelta(days=11))
 
     monkeypatch.setattr(pm_mod, "load_quote_reference", receipt)
+    if reference is FROZEN:
+        reference = None if quote is None or not isinstance(entered, datetime) else _reference(quote, entered)
     monkeypatch.setattr(pm_mod, "_ensure_tables", lambda _e: None)
     monkeypatch.setattr(pm_mod, "_reconstruct_decision_data", lambda *_a, **_k: {})
     monkeypatch.setattr(pm_mod, "_load_underlying_entry_spot", lambda *_a, **_k: (100.0, "fixture"))
     row = (7, "SPY", direction, 105.0, expiry, 1.0, 2.0, 0.5, 0.6, "thesis", "{}", entered, outcome, ret, closed_at,
-           "", json.dumps(signals["decision_signals"]), json.dumps(signals["decision_signals_opposing"]))
+           "", json.dumps(signals["decision_signals"]), json.dumps(signals["decision_signals_opposing"]), reference)
     sent, records = InMemoryEmit(), InMemoryRecordStore()
     pm = generate_postmortem(
         _TradeRow(row), 7, narrate=False, records=records, emit=sent, clock=lambda: NOW,
@@ -208,6 +233,7 @@ def test_a_losing_put_is_graded_the_other_way(monkeypatch):
     assert (sent.wrong, sent.right) == (["max_pain"], ["pcr"])
 
 
+FALL = _week(100, 99, 98, 97, 96, 95)
 # Friday closed at 100 and the stock gapped overnight, before the signal: the prior close and the price at
 # the signal give opposite answers. (quote, the week's closes, wrong and right since the signal)
 GAPS = [
@@ -233,19 +259,67 @@ def test_without_a_price_at_signal_time_the_grade_is_a_diagnostic_and_lowers_no_
     assert (record["entry_basis"], record["entry_price"]) == ("prior_settled_close", 100.0)
     assert record["entry_at"] == "2026-11-06T21:00:00+00:00"
     assert NO_QUOTE in record["entry_note"] and "not used for trust" in record["entry_note"]
+    assert record["entry_receipt"] is None
 
 
-def test_the_event_refuses_a_grade_from_the_prior_close():
+def test_the_frozen_receipt_wins_over_a_different_quote_looked_up_later(monkeypatch):
+    # Decided at 90, then 94 at expiry: up. A batch that became visible later says 110: down.
+    closes, reference = _week(100, 91, 92, 93, 93, 94), _reference(90.0)
+    record, sent = _lose(monkeypatch, closes, quote=110.0, reference=reference)
+    assert (sent.wrong, sent.right, sent.entry_price) == (["max_pain"], ["pcr", "charm"], 90.0)
+    assert record["entry_receipt"]["read_observed_at"] == reference["receipt"]["read_observed_at"]
+
+    record, sent = _lose(monkeypatch, closes, quote=110.0, reference=None)
+    assert sent is None
+    assert (record["wrong"], record["entry_basis"]) == (["pcr", "charm"], "reconstructed_signal_reference")
+    assert "no entry reference was frozen" in record["entry_note"]
+    # The clocks say when it was registered and that it was only read now.
+    assert record["entry_receipt"] == {
+        "provider": "cboe", "capture_batch_id": "b1", "market_at": QUOTED.isoformat(),
+        "registered_at": (ENTERED - timedelta(minutes=3)).isoformat(),
+        "read_observed_at": (ENTERED + timedelta(days=11)).isoformat(),
+    }
+
+
+OTHER = ENTERED - timedelta(minutes=1)
+
+
+@pytest.mark.parametrize("reference,why", [
+    ("not json", "no entry reference"),
+    (_reference(100.0, policy="something_else"), "no entry reference"),
+    (_reference(100.0, OTHER), "not of this decision"),
+    (_reference(100.0, frozen_at=OTHER.isoformat()), "not of this decision"),
+    (_reference(100.0, frozen_at=None), "not of this decision"),
+    # The recommendation was decided on another price than the quote says.
+    (_reference(98.0, receipt=_receipt(100.0, ENTERED)), "not the price"),
+    (_reference(None, receipt=_receipt(100.0, ENTERED)), "not the price"),
+    (_reference(100.0, receipt=_receipt(100.0, ENTERED, ticker="QQQ")), "ticker does not match"),
+    (_reference(100.0, receipt=_receipt(100.0, ENTERED, backfilled=True)), "unqualified"),
+    # Read only after it was frozen: a reconstruction.
+    (_reference(100.0, receipt=_receipt(100.0, ENTERED, read_after=timedelta(days=3))), "not observed"),
+    # Too old by the time the recommendation was made.
+    (_reference(100.0, frozen_at=(ENTERED + timedelta(minutes=16)).isoformat()), "20-minute"),
+    (_reference(100.0, receipt=_receipt(
+        100.0, ENTERED, available_at=(ENTERED + timedelta(seconds=1)).isoformat())), "registered after"),
+    (_reference(100.0, receipt={"status": "unavailable", "policy": QUOTE_REFERENCE_POLICY, "reason": NO_QUOTE}),
+     NO_QUOTE),
+], ids=["garbage", "policy", "other-decision", "frozen-before", "no-clock", "other-price", "no-price", "other-ticker",
+        "backfilled", "read-later", "aged-out", "registered-later", "no-quote"])
+def test_an_unsound_frozen_receipt_lowers_no_trust(monkeypatch, reference, why):
+    record, sent = _lose(monkeypatch, FALL, reference=reference)
+    assert sent is None and why in record["entry_note"]
+    assert (record["entry_basis"], record["wrong"]) == ("reconstructed_signal_reference", ["pcr", "charm"])
+
+
+@pytest.mark.parametrize("basis", ["prior_settled_close", "reconstructed_signal_reference"])
+def test_the_event_refuses_a_diagnostic_grade(basis):
     with pytest.raises(ValidationError):
-        SignalGrades(entry_basis="prior_settled_close", entry_at=QUOTED, entry_price=100.0, exit_session=FRI,
+        SignalGrades(entry_basis=basis, entry_at=QUOTED, entry_price=100.0, exit_session=FRI,
                      exit_price=95.0, right=[], wrong=["pcr"])
 
 
 def _split(day: date, ratio: float = 2.0) -> SplitEvent:
     return SplitEvent("SPY", day, ratio, "TIINGO", datetime(2026, 11, 8, tzinfo=UTC))
-
-
-FALL = _week(100, 99, 98, 97, 96, 95)
 
 
 @pytest.mark.parametrize("why,closes,kw", [
@@ -315,7 +389,7 @@ def test_a_failed_price_read_is_not_recorded_as_ungraded(monkeypatch):
         return pm_mod._grade_losing_trade(None, pm, decision_at=ENTERED, expiry=FRI, closed_at=SCORED, now=NOW,
                                           market=market)
 
-    monkeypatch.setattr(pm_mod, "_load_signal_time_quote", lambda *_a: (QUOTED, 100.0, None))
+    monkeypatch.setattr(pm_mod, "_load_signal_quote", lambda *_a: ("signal_time_quote", _receipt(100.0, ENTERED), None))
     assert grade(InMemorySettledMarket({"SPY": FALL}))["wrong"] == ["pcr", "charm"]
     with pytest.raises(RuntimeError, match="split book"):
         grade(Broken({"SPY": FALL}))
@@ -323,6 +397,6 @@ def test_a_failed_price_read_is_not_recorded_as_ungraded(monkeypatch):
     def unreadable(*_a):
         raise RuntimeError("capture registry unreadable")
 
-    monkeypatch.setattr(pm_mod, "_load_signal_time_quote", unreadable)
+    monkeypatch.setattr(pm_mod, "_load_signal_quote", unreadable)
     with pytest.raises(RuntimeError, match="capture registry"):
         grade(InMemorySettledMarket({"SPY": FALL}))

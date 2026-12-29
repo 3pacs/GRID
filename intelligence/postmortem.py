@@ -50,7 +50,7 @@ from evaluation.realized_outcomes import (
 )
 from intelligence import miss_population
 from intelligence.miss_population import PREDICTIONS, TRADES, MissStore, PostgresMissStore, Window
-from oracle.entry_price_policy import entry_price_score_note, load_quote_reference
+from oracle.entry_price_policy import entry_price_score_note, load_quote_reference, validate_entry_reference
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, VISIBLE_ORACLE_PREDICTIONS, visible_sql
 
 
@@ -544,7 +544,8 @@ def generate_postmortem(
             SELECT id, ticker, direction, strike, expiry, entry_price,
                    target_price, stop_loss, confidence, thesis,
                    sanity_status, generated_at, outcome, actual_return,
-                   closed_at, dealer_context, signals, opposing_signals
+                   closed_at, dealer_context, signals, opposing_signals,
+                   entry_reference
             FROM options_recommendations
             WHERE id = :id
         """), {"id": trade_id}).fetchone()
@@ -556,7 +557,7 @@ def generate_postmortem(
     (rec_id, ticker, direction, strike, expiry, entry_price,
      target_price, stop_loss, confidence, thesis,
      sanity_status, generated_at, outcome, actual_return,
-     closed_at, dealer_context, signals_json, opposing_signals_json) = row
+     closed_at, dealer_context, signals_json, opposing_signals_json, entry_reference) = row
 
     decision_signals = _parse_json(signals_json) or []
     decision_opposing = _parse_json(opposing_signals_json) or []
@@ -698,7 +699,8 @@ def generate_postmortem(
         generated_at=now.isoformat(),
     )
     pm.signal_grades = _grade_losing_trade(
-        engine, pm, decision_at=generated_at, expiry=expiry, closed_at=closed_at, now=now, market=market,
+        engine, pm, decision_at=generated_at, expiry=expiry, closed_at=closed_at, now=now,
+        entry_reference=_parse_json(entry_reference), market=market,
     )
 
     # Persist
@@ -1509,6 +1511,7 @@ def _grade_losing_trade(
     expiry: Any,
     closed_at: Any,
     now: datetime,
+    entry_reference: Any = None,
     market: SettledMarket | None = None,
 ) -> dict[str, Any] | None:
     """The losing trade's signals graded right, wrong or ungraded on the stock's own move.
@@ -1517,9 +1520,9 @@ def _grade_losing_trade(
     ``reason``. None when the trade did not lose or no stored signal has a direction. A winning trade
     has no postmortem, so nothing is recorded for it.
 
-    ``entry_basis`` says what the entry price is. Only a grade from ``SIGNAL_TIME_QUOTE`` may lower
-    trust; one from ``PRIOR_SETTLED_CLOSE`` includes the overnight gap before the signal existed, so
-    it stays on the record as a diagnostic (:func:`_emit_trade_postmortem`).
+    ``entry_basis`` says what the entry price is. Only a grade from ``SIGNAL_TIME_QUOTE``, the receipt
+    frozen with the recommendation (``entry_reference``), may lower trust. The other two bases can have
+    the wrong sign, so their grades stay on the record as diagnostics (:func:`_emit_trade_postmortem`).
     """
     from intelligence.trust_scorer import MOVE_THRESHOLD_PCT, grade_signal_on_stock_move
 
@@ -1530,7 +1533,8 @@ def _grade_losing_trade(
     if not backed and not opposed:
         return None
     prices, reason = _load_stock_prices_for_grading(
-        engine, pm.ticker, decision_at=decision_at, expiry=expiry, closed_at=closed_at, now=now, market=market,
+        engine, pm.ticker, decision_at=decision_at, expiry=expiry, closed_at=closed_at, now=now,
+        entry_reference=entry_reference, market=market,
     )
     out: dict[str, Any] = {
         "price_rule": PRICE_PATH_RULE.version, "dead_band_pct": MOVE_THRESHOLD_PCT,
@@ -1627,8 +1631,8 @@ def _emit_trade_postmortem(
         is_options_trade=True,
     )
 
-    # Only a signal graded from the stock's price at signal time travels, because the event lowers
-    # trust. The record keeps the ungraded ones, and those graded from the prior close.
+    # Only a signal graded from the price frozen at signal time travels, because the event lowers
+    # trust. The record keeps the ungraded ones, and the diagnostics.
     graded = pm.signal_grades if verdict == "MISS" and realized < 0 else None
     grades = None
     if graded and graded.get("entry_basis") == SIGNAL_TIME_QUOTE and (graded["right"] or graded["wrong"]):
@@ -2701,22 +2705,30 @@ def _last_settled_session(ticker: str, clock: datetime) -> date | None:
 
 
 # What the entry price of a graded trade is (``signal_grades["entry_basis"]``).
-SIGNAL_TIME_QUOTE = "signal_time_quote"
-PRIOR_SETTLED_CLOSE = "prior_settled_close"
+SIGNAL_TIME_QUOTE = "signal_time_quote"                        # frozen with the recommendation
+RECONSTRUCTED_REFERENCE = "reconstructed_signal_reference"     # looked up afterwards: diagnostic
+PRIOR_SETTLED_CLOSE = "prior_settled_close"                    # before the overnight gap: diagnostic
+_RECEIPT_KEYS = ("provider", "capture_batch_id", "market_at", "registered_at", "read_observed_at")
 
 
-def _load_signal_time_quote(engine: Engine, ticker: str, clock: datetime) -> tuple[datetime | None, float | None, str | None]:
-    """``(market time, price, None)`` of the stock's quote the options capture held at ``clock``, or why none.
+def _load_signal_quote(
+    engine: Engine, ticker: str, clock: datetime, entry_reference: Any,
+) -> tuple[str, dict[str, Any] | None, str | None]:
+    """``(entry_basis, quote receipt, why it may not lower trust)`` for a trade decided at ``clock``.
 
-    The Oracle's entry receipt and its rules (:func:`oracle.entry_price_policy.load_quote_reference`):
-    a raw quote of the same regular session, at most 20 minutes old, whose batch was registered by
-    ``clock``. Raw means on that day's share basis.
+    The receipt frozen with the recommendation, when it is sound. Otherwise the quote the capture
+    registry holds for that instant today: a raw quote of the same session, at most 20 minutes old,
+    registered by then (:func:`oracle.entry_price_policy.load_quote_reference`). It can differ from the
+    one the decision used, or have become visible only after it. Otherwise no receipt.
     """
+    refused = validate_entry_reference(entry_reference, ticker=ticker, decided_at=clock)
+    if refused is None:
+        return SIGNAL_TIME_QUOTE, entry_reference["receipt"], None
     with engine.connect() as conn:
         receipt = load_quote_reference(conn, ticker, as_of=clock)
-    if receipt.get("status") != "measured":
-        return None, None, str(receipt.get("reason") or "no qualified quote is available")
-    return _decision_clock(receipt["market_at"]), float(receipt["price"]), None
+    if receipt.get("status") == "measured":
+        return RECONSTRUCTED_REFERENCE, receipt, refused
+    return PRIOR_SETTLED_CLOSE, None, f"{refused}; {receipt.get('reason') or 'no qualified quote is available'}"
 
 
 def _looks_split(points: list[tuple[datetime, float]]) -> bool:
@@ -2741,17 +2753,19 @@ def _load_stock_prices_for_grading(
     expiry: Any,
     closed_at: Any,
     now: datetime,
+    entry_reference: Any = None,
     market: SettledMarket | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """``(prices, reason)``: the stock's price when the signal fired and its Settled close at the exit.
 
-    Entry, named by ``entry_basis``: the quote held at the decision (:func:`_load_signal_time_quote`).
-    Without one, the close of the last session settled and received by the decision, with ``entry_note``
-    saying why: a decision made during a session comes after an overnight gap that close doesn't show,
-    so the pair can point the other way from the stock's move since the signal. Exit: the close of the expiry session, known at ``now``; GRID
-    holds every recommendation to expiry, and ``closed_at`` is when it was scored. Each close must be
-    of exactly its session, so an older one never stands in. The exit is put on the entry day's share
-    basis.
+    Entry, named by ``entry_basis``: a quote at the decision (:func:`_load_signal_quote`). Without one,
+    the close of the last session settled and received by the decision: a decision made during a session
+    comes after an overnight gap that close doesn't show, so the pair can point the other way from the
+    stock's move since the signal. ``entry_note`` says why a grade may not lower trust.
+
+    Exit: the close of the expiry session, known at ``now``, on the entry day's share basis. GRID holds
+    every recommendation to expiry, and ``closed_at`` is when it was scored. Each close must be of
+    exactly its session, so an older one never stands in.
 
     ``reason`` says why there is no pair, and ``prices`` is then empty. A split between the two
     prices, recorded or only suspected (:func:`_looks_split`), leaves the trade ungraded: a split GRID
@@ -2761,7 +2775,8 @@ def _load_stock_prices_for_grading(
     entered, closed = _decision_clock(decision_at), _decision_clock(closed_at)
     if entered is None:
         return {}, "the entry has no time of day"
-    quote_at, quote_price, no_quote = _load_signal_time_quote(engine, ticker, entered)
+    basis, quote, diagnostic = _load_signal_quote(engine, ticker, entered, entry_reference)
+    quote_at = _decision_clock(quote["market_at"]) if quote else None
     entry_day = quote_at.astimezone(_ET).date() if quote_at else _last_settled_session(ticker, entered)
     expiry_day = _to_date(expiry)
     exit_day = expiry_session_date(ticker, expiry_day) if expiry_day is not None else None
@@ -2794,13 +2809,14 @@ def _load_stock_prices_for_grading(
         return {}, f"no Settled close of the expiry session {exit_day.isoformat()}"
     points = [(session_close_utc(ticker, p.obs_date), p.price) for p in entry + after]
     if quote_at is not None:
-        points.insert(0, (quote_at, quote_price))
+        points.insert(0, (quote_at, float(quote["price"])))
     if split or _looks_split(points):
         return {}, "a split, or a jump the size of one, between the entry and the exit"
     entry_at, entry_price = points[0]
     return {
-        "entry_basis": SIGNAL_TIME_QUOTE if quote_at is not None else PRIOR_SETTLED_CLOSE,
-        "entry_note": None if quote_at is not None else f"no price at signal time ({no_quote}); not used for trust",
+        "entry_basis": basis,
+        "entry_note": None if diagnostic is None else f"diagnostic, not used for trust: {diagnostic}",
+        "entry_receipt": {k: quote.get(k) for k in _RECEIPT_KEYS} if quote else None,
         "entry_at": entry_at.isoformat(), "entry_price": entry_price,
         "exit_session": exit_day.isoformat(), "exit_price": after[-1].price,
     }, None

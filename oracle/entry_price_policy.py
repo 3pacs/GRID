@@ -112,6 +112,8 @@ def is_divisible_entry_price(entry_price: Any) -> bool:
 # A delayed, observed benchmark is not an executable fill. Legacy prices are
 # never admitted by inferring a quote clock from their date or capture rows.
 QUOTE_REFERENCE_POLICY = "oracle_observed_reference_v1"
+# ``options_recommendations.entry_reference`` (:func:`freeze_entry_reference`).
+ENTRY_REFERENCE_POLICY = "options_entry_reference_v1"
 # Why a prediction abstained, on the row itself (``flow_context``). The Oracle
 # writes this kind when it had no qualified entry quote at the decision: the
 # one case a fresh capture a few minutes later can change. Any other reason to
@@ -243,6 +245,40 @@ def load_quote_reference(
     if reason:
         receipt.update(status="unavailable", reason=reason)
     return receipt
+
+
+def freeze_entry_reference(conn: Any, ticker: str, *, underlying_price: Any, decided_at: datetime) -> dict[str, Any]:
+    """The stock price an options recommendation is decided on, with the quote receipt held right now.
+
+    Call it while the recommendation is being made: ``receipt.read_observed_at`` is then the proof that
+    the quote could be read, which a later lookup of ``registered_at`` can't give. An unusable receipt
+    is frozen too, with its reason. :func:`validate_entry_reference` says whether it may be used.
+    """
+    receipt = load_quote_reference(conn, ticker, as_of=decided_at)
+    return {
+        "policy": ENTRY_REFERENCE_POLICY, "underlying_price": underlying_price,
+        "decided_at": decided_at.isoformat(), "frozen_at": datetime.now(timezone.utc).isoformat(),
+        "receipt": receipt,
+    }
+
+
+def validate_entry_reference(reference: Any, *, ticker: str, decided_at: datetime) -> str | None:
+    """Why a stored entry reference is not the stock's proven price at the decision, or None."""
+    if not isinstance(reference, dict) or reference.get("policy") != ENTRY_REFERENCE_POLICY:
+        return "no entry reference was frozen with the recommendation"
+    decided, frozen = _aware_clock(reference.get("decided_at")), _aware_clock(reference.get("frozen_at"))
+    if decided is None or frozen is None or decided != _aware_clock(decided_at) or frozen < decided:
+        return "the frozen entry reference is not of this decision"
+    receipt = reference.get("receipt")
+    reason = validate_quote_reference(receipt, as_of=frozen, ticker=ticker)
+    if reason:
+        return "frozen entry reference: " + reason
+    if _aware_clock(receipt["available_at"]) > decided:
+        return "the frozen quote was registered after the decision"
+    price = reference.get("underlying_price")
+    if not is_divisible_entry_price(price) or round(float(price), 4) != round(float(receipt["price"]), 4):
+        return "the frozen quote is not the price the recommendation was decided on"
+    return None
 
 
 def tracking_reference_return(

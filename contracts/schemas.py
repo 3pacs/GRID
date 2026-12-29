@@ -65,9 +65,9 @@ OPPOSED_LOSS = "opposed_loss:"
 class SignalGrades(BaseModel):
     """Which signals of a losing options trade were right or wrong about the stock's own move.
 
-    Set only when the stock's own quote at the time of the signal and its settled close at the exit
-    graded at least one signal (``intelligence.postmortem``). ``entry_basis`` allows nothing else: the
-    prior close misses the overnight gap and can reverse the sign, so it never lowers trust. A signal in neither list was not graded. This field, not a label in
+    Set only when the stock's quote frozen with the recommendation and its settled close at the exit
+    graded at least one signal (``intelligence.postmortem``). ``entry_basis`` allows nothing else: a
+    quote looked up later or the prior close can reverse the sign, so neither lowers trust. A signal in neither list was not graded. This field, not a label in
     ``SignalRef.source``, is what lowers trust: #1895 sent ``wrong:`` for every backer of a loss.
     """
 

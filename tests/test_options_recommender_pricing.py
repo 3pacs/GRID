@@ -618,11 +618,38 @@ def test_pipeline_log_counts_shadow_fail_separately(monkeypatch: pytest.MonkeyPa
     assert pipeline and pipeline[-1].strip().endswith("2 PASS, 2 SKIP, 0 FAIL, 1 shadow FAIL")
 
 
+def test_the_entry_reference_holds_the_decided_price_and_never_stops_an_idea(monkeypatch: pytest.MonkeyPatch) -> None:
+    import trading.options_recommender as mod
+    from datetime import datetime, timezone
+
+    decided = datetime(2026, 11, 18, 16, 0, tzinfo=timezone.utc)
+
+    def build(**kw):
+        rec_engine, db, gex = _gated_engine(monkeypatch, CROSS_ASSET={"status": "PASS", "reason": "aligned"})
+        return rec_engine._build_recommendation(_make_opp(spot=100.0), gex, db, run_date=RUN_WED, **kw)
+
+    seen: list = []
+    monkeypatch.setattr(mod, "freeze_entry_reference", lambda _c, t, **kw: seen.append((t, kw)) or {"policy": "x"})
+    rec = build(decision_ts=decided)
+    assert rec.entry_reference == {"policy": "x"}
+    assert seen == [(rec.ticker, {"underlying_price": 100.0, "decided_at": decided})]
+    # A replay of a date has no decision instant, so nothing is frozen for it.
+    assert build().entry_reference is None and len(seen) == 1
+
+    def unreadable(*_a, **_k):
+        raise RuntimeError("capture registry unreadable")
+
+    monkeypatch.setattr(mod, "freeze_entry_reference", unreadable)
+    rec = build(decision_ts=decided)
+    assert rec is not None and rec.entry_reference is None
+
+
 def _without_cross_asset(rec: OptionsRecommendation) -> dict:
     from dataclasses import asdict
 
     out = asdict(rec)
     out["sanity_status"] = {k: v for k, v in out["sanity_status"].items() if k != "CROSS_ASSET"}
+    del out["entry_reference"]  # carries the wall clock of its own read
     return out
 
 
