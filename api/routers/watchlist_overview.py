@@ -11,7 +11,7 @@ from loguru import logger as log
 from sqlalchemy import text
 
 from api.auth import require_auth, viewer_is_admin
-from store.options_age import options_floor
+from store.options_age import options_window
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 from api.dependencies import get_db_engine
 from api.routers.watchlist_helpers import (
@@ -171,9 +171,9 @@ def get_ticker_overview(
                 "SELECT signal_date, put_call_ratio, max_pain, iv_atm, iv_skew, "
                 "spot_price, total_oi "
                 "FROM " + VISIBLE_DAILY_SIGNALS + " ods "
-                "WHERE ticker = :ticker AND signal_date >= :floor "
+                "WHERE ticker = :ticker AND signal_date BETWEEN :floor AND :as_of "
                 "ORDER BY signal_date DESC LIMIT 1"
-            ), {"ticker": ticker_upper, "floor": options_floor()}).fetchone()  # feeds the LLM: never Schwab
+            ), {"ticker": ticker_upper, **options_window()}).fetchone()  # feeds the LLM: never Schwab
             if opt_row:
                 options_info = {
                     "date": str(opt_row[0]),
@@ -568,9 +568,9 @@ def get_ticker_quote(
             opt = conn.execute(visible_sql(
                 "SELECT put_call_ratio, max_pain, iv_atm, signal_date "
                 "FROM " + VISIBLE_DAILY_SIGNALS + " ods WHERE ticker = :ticker "
-                "AND signal_date >= :floor ORDER BY signal_date DESC LIMIT 1",
+                "AND signal_date BETWEEN :floor AND :as_of ORDER BY signal_date DESC LIMIT 1",
                 include_schwab,
-            ), {"ticker": ticker_upper, "floor": options_floor()}).fetchone()
+            ), {"ticker": ticker_upper, **options_window()}).fetchone()
             if opt:
                 put_call_ratio, max_pain, iv_atm = opt[0], opt[1], opt[2]
         except Exception as exc:

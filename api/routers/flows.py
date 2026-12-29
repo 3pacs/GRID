@@ -16,9 +16,10 @@ from loguru import logger as log
 from sqlalchemy import text
 
 from api.auth import require_auth
+from store.availability import measured_or_none
 from store.institutional_holdings import REPORTED_HOLDINGS
-from store.options_age import options_floor
-from store.options_provenance import LATEST_DAILY_SIGNALS, visible_sql
+from store.options_age import RECENT_DAILY_SIGNALS, options_day_status, options_window
+from store.options_provenance import visible_sql
 from api.dependencies import get_db_engine
 from utils.ttl_cache import TTLCache
 
@@ -61,6 +62,52 @@ def _read_etf_flow_5d(engine: Any, etf_ticker: str) -> tuple[float | None, str |
     if held is None:
         return None, None, span.unit
     return held.value, held.obs_date.isoformat(), span.unit
+
+
+def _recent_options_map(engine: Any, as_of: date | None = None) -> dict[str, dict[str, Any]]:
+    """Each ticker's newest options day on or before ``as_of``, if recent, with that day as ``as_of``.
+
+    Cached for every viewer, so never a Schwab day.
+    """
+    with engine.connect() as conn:
+        rows = conn.execute(visible_sql(
+            "SELECT ticker, put_call_ratio, iv_atm, max_pain, spot_price, total_oi, signal_date "
+            "FROM " + RECENT_DAILY_SIGNALS + " ods"
+        ), options_window(as_of)).fetchall()
+    return {
+        r[0]: {"pcr": measured_or_none(r[1]), "iv": measured_or_none(r[2]), "max_pain": measured_or_none(r[3]),
+               "spot": measured_or_none(r[4]), "oi": r[5], "as_of": str(r[6])}
+        for r in rows
+    }
+
+
+def _current_options(options: dict[str, Any] | None) -> dict[str, Any] | None:
+    """``options`` while its day is still current, else None (also for a copy saved without a day)."""
+    return options if options and options_day_status(options.get("as_of")) == "ok" else None
+
+
+def _without_old_options(payload: dict[str, Any]) -> dict[str, Any]:
+    """A cached sector payload with the options readings that aged out since it was built removed.
+
+    Takes the sector list and one sector's detail. The cached object is shared, so it is copied, not changed.
+    """
+    def current(group: dict[str, Any]) -> dict[str, Any]:
+        out = dict(group)
+        if group.get("etf_options"):
+            out["etf_options"] = _current_options(group["etf_options"])
+        if group.get("actors"):
+            out["actors"] = [
+                {**a, "options": None, **({"options_signal": None} if "options_signal" in a else {})}
+                if a.get("options") and _current_options(a["options"]) is None else a
+                for a in group["actors"]
+            ]
+        return out
+
+    fresh = current(payload)
+    for key in ("sectors", "subsectors"):
+        if payload.get(key):
+            fresh[key] = {name: current(group) for name, group in payload[key].items()}
+    return fresh
 
 
 # Tables each provenance-carrying endpoint actually reads (see
@@ -224,16 +271,7 @@ def _compute_sectors_payload() -> dict[str, Any]:
     # Get options data
     opts_map: dict[str, dict] = {}
     try:
-        with engine.connect() as conn:
-            opts = conn.execute(visible_sql(
-                "SELECT ticker, put_call_ratio, iv_atm, max_pain, spot_price, total_oi "
-                "FROM " + LATEST_DAILY_SIGNALS + " ods WHERE signal_date >= :floor"
-            ), {"floor": options_floor()}).fetchall()  # cached for every viewer: each ticker's latest non-Schwab day, if recent
-            for o in opts:
-                opts_map[o[0]] = {
-                    "pcr": o[1], "iv": o[2], "max_pain": o[3],
-                    "spot": o[4], "oi": o[5],
-                }
+        opts_map = _recent_options_map(engine)
     except Exception as exc:
         log.debug("Flows: options data query failed: {e}", e=str(exc))
 
@@ -607,7 +645,7 @@ def get_sectors(_token: str = Depends(require_auth)) -> dict[str, Any]:
 
     stale = _sector_stale_cache.get(_SECTOR_CACHE_KEY)
     if stale is not None:
-        return _with_provenance(stale, _PROV_SECTORS)
+        return _with_provenance(_without_old_options(stale), _PROV_SECTORS)
 
     return _with_provenance({"sectors": {}, "stale": True, "unavailable": True}, _PROV_SECTORS)
 
@@ -802,16 +840,7 @@ def _build_sector_detail(sector_name: str) -> tuple[dict[str, Any], bool]:
     # ── Options data ────────────────────────────────────────────
     opts_map: dict[str, dict] = {}
     try:
-        with engine.connect() as conn:
-            opts = conn.execute(visible_sql(
-                "SELECT ticker, put_call_ratio, iv_atm, max_pain, spot_price, total_oi "
-                "FROM " + LATEST_DAILY_SIGNALS + " ods WHERE signal_date >= :floor"
-            ), {"floor": options_floor()}).fetchall()  # cached for every viewer: each ticker's latest non-Schwab day, if recent
-            for o in opts:
-                opts_map[o[0]] = {
-                    "pcr": o[1], "iv": o[2], "max_pain": o[3],
-                    "spot": o[4], "oi": o[5],
-                }
+        opts_map = _recent_options_map(engine)
     except Exception as exc:
         log.debug("Flows: sector detail options query failed: {e}", e=str(exc))
 
@@ -1330,7 +1359,7 @@ def get_sector_detail(
         return _with_provenance(
             _empty_sector_detail(sector_name, sector.get("etf", ""), state), _PROV_SECTOR_DETAIL)
 
-    payload = entry["payload"]
+    payload = _without_old_options(entry["payload"])
     age = max(0.0, time.time() - entry["at"])
     fresh = age < entry["fresh_for"]
     if not fresh:
@@ -2151,13 +2180,7 @@ def get_sankey_data(
     setups = []
     opts_map: dict[str, dict] = {}
     try:
-        with engine.connect() as conn:
-            opts = conn.execute(visible_sql(
-                "SELECT ticker, put_call_ratio, iv_atm, max_pain, spot_price "
-                "FROM " + LATEST_DAILY_SIGNALS + " ods WHERE signal_date >= :floor"
-            ), {"floor": options_floor()}).fetchall()  # cached for every viewer: each ticker's latest non-Schwab day, if recent
-            for o in opts:
-                opts_map[o[0]] = {"pcr": o[1], "iv": o[2], "max_pain": o[3], "spot": o[4]}
+        opts_map = _recent_options_map(engine, today)
     except Exception as exc:
         log.debug("Flows: options map query failed: {e}", e=str(exc))
 

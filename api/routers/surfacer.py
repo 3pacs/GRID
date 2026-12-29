@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Response
 from loguru import logger as log
 from sqlalchemy import text
-from store.options_age import options_floor
+from store.options_age import options_window
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, VISIBLE_ORACLE_PREDICTIONS, visible_sql
 from sqlalchemy.engine import Engine
 
@@ -553,12 +553,12 @@ def _fetch_options_context(conn: Any, ticker: str) -> dict[str, Any]:
                 SELECT signal_date, put_call_ratio, max_pain, iv_skew,
                        total_oi, total_volume, near_expiry, spot_price, iv_atm
                 FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-                WHERE ticker = :ticker AND signal_date >= :floor
+                WHERE ticker = :ticker AND signal_date BETWEEN :floor AND :as_of
                 ORDER BY signal_date DESC NULLS LAST
                 LIMIT 1
                 """
             ),
-            {"ticker": ticker.upper(), "floor": options_floor()},
+            {"ticker": ticker.upper(), **options_window()},
         ).fetchone()
     except Exception as exc:
         log.debug("surfacer options context failed for {t}: {e}", t=ticker, e=exc)

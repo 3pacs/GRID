@@ -377,7 +377,7 @@ def get_options_signals(
     (``store/options_provenance.py``); other viewers get the latest
     non-Schwab days.
     """
-    from store.options_age import options_floor
+    from store.options_age import options_window
     from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
     engine = get_db_engine()
@@ -402,11 +402,11 @@ def get_options_signals(
                     "iv_skew, total_oi, total_volume, near_expiry, spot_price, "
                     "iv_atm, term_structure_slope, oi_concentration "
                     "FROM " + VISIBLE_DAILY_SIGNALS + " ods "
-                    "WHERE signal_date >= :floor "
+                    "WHERE signal_date BETWEEN :floor AND :as_of "
                     "ORDER BY signal_date DESC, ticker LIMIT :lim",
                     include_schwab,
                 ),
-                {"lim": limit, "floor": options_floor()},
+                {"lim": limit, **options_window()},
             ).fetchall()
 
     signals = [

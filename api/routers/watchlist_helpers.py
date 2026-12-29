@@ -14,7 +14,7 @@ from loguru import logger as log
 from utils.ttl_cache import TTLCache
 from sqlalchemy import text
 from store.options_iv import public_wing_fields
-from store.options_age import options_floor
+from store.options_age import options_window
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 from api.dependencies import get_db_engine
@@ -492,6 +492,37 @@ def _guess_asset_type(ticker: str) -> str:
     return "stock"
 
 
+def _recent_options_rows(conn: Any, ticker: str) -> list[dict[str, Any]]:
+    """The ticker's recent options days, newest first; empty when the newest is old.
+
+    The page shows the first row as current. The analysis is cached per ticker
+    for every viewer: never a Schwab day.
+    """
+    rows = conn.execute(
+        visible_sql(
+            "SELECT signal_date, put_call_ratio, max_pain, iv_skew, "
+            "total_oi, total_volume, spot_price, iv_atm, "
+            "iv_25d_put, iv_25d_call, term_structure_slope, oi_concentration, "
+            "iv_m90_put_v1, iv_m110_call_v1, wing_iv_metadata "
+            "FROM " + VISIBLE_DAILY_SIGNALS + " ods "
+            "WHERE ticker = :ticker AND signal_date BETWEEN :floor AND :as_of "
+            "ORDER BY signal_date DESC LIMIT 5"
+        ),
+        {"ticker": ticker, **options_window()},
+    ).fetchall()
+    return [
+        {
+            "date": str(r[0]),
+            "put_call_ratio": r[1], "max_pain": r[2], "iv_skew": r[3],
+            "total_oi": r[4], "total_volume": r[5], "spot_price": r[6],
+            "iv_atm": r[7],
+            **public_wing_fields(r[12], r[13], r[14], r[8], r[9]),
+            "term_slope": r[10], "oi_concentration": r[11],
+        }
+        for r in rows
+    ]
+
+
 def _get_analysis_cached(ticker: str, period: str) -> dict | None:
     """Return cached analysis if within TTL, else None."""
     cache_key = f"{ticker.upper()}:{period}"
@@ -557,31 +588,7 @@ def _preload_one(tk: str) -> str | None:
 
             # Options signals
             try:
-                opts = conn.execute(
-                    visible_sql(
-                        "SELECT signal_date, put_call_ratio, max_pain, iv_skew, "
-                        "total_oi, total_volume, spot_price, iv_atm, "
-                        "iv_25d_put, iv_25d_call, term_structure_slope, oi_concentration, "
-                        "iv_m90_put_v1, iv_m110_call_v1, wing_iv_metadata "
-                        "FROM " + VISIBLE_DAILY_SIGNALS + " ods "
-                        "WHERE ticker = :ticker AND signal_date >= :floor "
-                        "ORDER BY signal_date DESC LIMIT 5"
-                    ),
-                    # The analysis is cached per ticker for every viewer: never a Schwab day.
-                    # The page shows the first row as current, so an old one is no row.
-                    {"ticker": ticker_upper, "floor": options_floor()},
-                ).fetchall()
-                analysis["options"] = [
-                    {
-                        "date": str(r[0]),
-                        "put_call_ratio": r[1], "max_pain": r[2], "iv_skew": r[3],
-                        "total_oi": r[4], "total_volume": r[5], "spot_price": r[6],
-                        "iv_atm": r[7],
-                        **public_wing_fields(r[12], r[13], r[14], r[8], r[9]),
-                        "term_slope": r[10], "oi_concentration": r[11],
-                    }
-                    for r in opts
-                ]
+                analysis["options"] = _recent_options_rows(conn, ticker_upper)
             except Exception:
                 analysis["options"] = []
 

@@ -41,7 +41,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from store.observations import read_latest
-from store.options_age import options_floor
+from store.options_age import options_window
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 # ── Crowdedness component configuration ──────────────────────────────────
@@ -390,12 +390,12 @@ def _read_options_pcr(engine: Engine, ticker: str) -> float | None:
                     FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
                     WHERE ticker = :t
                       AND put_call_ratio IS NOT NULL
-                      AND signal_date >= :floor
+                      AND signal_date BETWEEN :floor AND :as_of
                     ORDER BY signal_date DESC
                     LIMIT 1
                     """
                 ),
-                {"t": ticker.upper(), "floor": options_floor()},
+                {"t": ticker.upper(), **options_window()},
             ).fetchone()
     except Exception as exc:  # noqa: BLE001
         log.debug("options_pcr read failed for {t}: {e}", t=ticker, e=str(exc))

@@ -27,7 +27,8 @@ import numpy as np
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
-from store.options_age import options_floor
+from store.availability import measured_or_none
+from store.options_age import options_floor, options_window
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -645,9 +646,9 @@ def _get_iv_data(conn, ticker: str) -> dict | None:
             SELECT iv_atm, iv_skew, term_structure_slope, spot_price
             FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
             WHERE ticker = :t AND iv_atm IS NOT NULL AND iv_atm >= 0.03
-              AND signal_date >= :floor
+              AND signal_date BETWEEN :floor AND :as_of
             ORDER BY signal_date DESC LIMIT 1
-        """), {"t": ticker, "floor": options_floor()}).fetchone()
+        """), {"t": ticker, **options_window()}).fetchone()
         if not row:
             return None
 
@@ -765,14 +766,15 @@ def _get_price_near(conn, ticker: str, target_date: date) -> float | None:
         WHERE ticker = :t AND signal_date <= :d AND signal_date >= :floor AND spot_price > 0
         ORDER BY signal_date DESC LIMIT 1
     """), {"t": ticker, "d": target_date, "floor": options_floor(target_date)}).fetchone()
-    if row:
-        return float(row[0])
+    price = measured_or_none(row[0]) if row else None
+    if price is not None:
+        return price
 
     row = conn.execute(text("""
         SELECT value FROM raw_series
-        WHERE series_id = :sid AND obs_date <= :d AND pull_status = 'SUCCESS'
-        ORDER BY obs_date DESC LIMIT 1
-    """), {"sid": f"YF:{ticker}:close", "d": target_date}).fetchone()
+        WHERE series_id = :sid AND obs_date <= :d AND obs_date >= :floor AND pull_status = 'SUCCESS'
+        ORDER BY obs_date DESC, pull_timestamp DESC LIMIT 1
+    """), {"sid": f"YF:{ticker}:close", "d": target_date, "floor": options_floor(target_date)}).fetchone()
     return float(row[0]) if row else None
 
 

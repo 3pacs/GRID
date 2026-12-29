@@ -668,7 +668,7 @@ def _gather_options_context(ticker: str | None) -> tuple[str, str]:
     try:
         engine = _get_db_engine()
 
-        from store.options_age import options_floor
+        from store.options_age import options_window
         from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
         # options_daily_signals holds measured values per ticker and day, not a
         # call with a direction and a confidence: the signal_type / direction /
@@ -680,9 +680,9 @@ def _gather_options_context(ticker: str | None) -> tuple[str, str]:
                 "SELECT ticker, signal_date, put_call_ratio, iv_atm, iv_skew, max_pain, spot_price "
                 "FROM " + VISIBLE_DAILY_SIGNALS + " ods "
                 # CAST: a server-side PREPARE cannot type a bare ":t IS NULL".
-                "WHERE (CAST(:t AS TEXT) IS NULL OR ticker = :t) AND signal_date >= :floor "
+                "WHERE (CAST(:t AS TEXT) IS NULL OR ticker = :t) AND signal_date BETWEEN :floor AND :as_of "
                 "ORDER BY signal_date DESC LIMIT :lim"
-            ), {"t": ticker.upper() if ticker else None, "lim": 8, "floor": options_floor()}).fetchall()
+            ), {"t": ticker.upper() if ticker else None, "lim": 8, **options_window()}).fetchall()
             if rows:
                 lines = ["Options signals (measured, per ticker and day):"]
                 for r in rows:

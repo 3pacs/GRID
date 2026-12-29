@@ -1051,12 +1051,12 @@ class VolSurfaceEngine:
                     CROSS JOIN LATERAL (
                         SELECT rs.value, rs.obs_date FROM resolved_series rs
                         WHERE rs.feature_id = f.id
-                        AND rs.obs_date <= :d
+                        AND rs.obs_date <= :d AND rs.obs_date >= :floor
                         ORDER BY rs.obs_date DESC, rs.vintage_date DESC LIMIT 1
                     ) x
                     ORDER BY x.obs_date DESC, f.ord LIMIT 1
                 """),
-                {"fids": fids, "d": as_of_date},
+                {"fids": fids, "d": as_of_date, "floor": options_floor(as_of_date)},
             ).fetchone()
             price = recorded_price(row)
             if price is not None:

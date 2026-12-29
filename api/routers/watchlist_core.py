@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -11,8 +12,8 @@ from sqlalchemy import text
 
 from api.auth import require_auth, viewer_is_admin
 from store.feature_ids import feature_ids
-from store.options_age import options_floor
-from store.options_provenance import LATEST_DAILY_SIGNALS, visible_sql
+from store.options_age import RECENT_DAILY_SIGNALS, options_window
+from store.options_provenance import visible_sql
 from trading.options_tracker import market_date
 from api.dependencies import get_db_engine
 from api.schemas.watchlist import WatchlistItemCreate
@@ -354,6 +355,17 @@ def get_portfolio(
     }
 
 
+def _recent_options_by_ticker(conn: Any, tickers: list[str], include_schwab: bool) -> dict[str, dict[str, Any]]:
+    """Each ticker's newest options day this viewer may see, if recent, with that day as ``as_of``."""
+    rows = conn.execute(visible_sql(
+        "SELECT ticker, put_call_ratio, iv_atm, max_pain, spot_price, signal_date "
+        "FROM " + RECENT_DAILY_SIGNALS + " ods "
+        "WHERE ticker = ANY(:tickers)",
+        include_schwab,
+    ), {"tickers": tickers, **options_window()}).fetchall()
+    return {r[0]: {"pcr": r[1], "iv": r[2], "max_pain": r[3], "spot": r[4], "as_of": str(r[5])} for r in rows}
+
+
 @router.get("/enriched")
 def list_watchlist_enriched(
     limit: int = Query(default=20, ge=1, le=50),
@@ -411,14 +423,7 @@ def list_watchlist_enriched(
     opts_map: dict[str, dict] = {}
     try:
         with engine.connect() as conn:
-            opts = conn.execute(visible_sql(
-                "SELECT ticker, put_call_ratio, iv_atm, max_pain, spot_price "
-                "FROM " + LATEST_DAILY_SIGNALS + " ods "
-                "WHERE ticker = ANY(:tickers) AND signal_date >= :floor",
-                include_schwab,
-            ), {"tickers": tickers, "floor": options_floor()}).fetchall()
-            for o in opts:
-                opts_map[o[0]] = {"pcr": o[1], "iv": o[2], "max_pain": o[3], "spot": o[4]}
+            opts_map = _recent_options_by_ticker(conn, tickers, include_schwab)
     except Exception as exc:
         log.debug("Watchlist: options data query failed: {e}", e=str(exc))
 

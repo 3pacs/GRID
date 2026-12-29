@@ -10,9 +10,6 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from loguru import logger as log
 from sqlalchemy import text
-from store.options_iv import public_wing_fields
-from store.options_age import options_floor
-from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 from api.auth import require_auth
 from api.dependencies import get_db_engine, get_pit_store
@@ -20,6 +17,7 @@ from store.pit import PITStore, validate_source_snapshot_request
 from api.routers.watchlist_helpers import (
     _fetch_live_price,
     _get_analysis_cached,
+    _recent_options_rows,
     _get_display_name,
     _guess_asset_type,
     _interpret_feature,
@@ -402,31 +400,7 @@ def get_ticker_analysis(
 
         # ── Options signals ──
         try:
-            opts = conn.execute(
-                visible_sql(
-                    "SELECT signal_date, put_call_ratio, max_pain, iv_skew, "
-                    "total_oi, total_volume, spot_price, iv_atm, "
-                    "iv_25d_put, iv_25d_call, term_structure_slope, oi_concentration, "
-                    "iv_m90_put_v1, iv_m110_call_v1, wing_iv_metadata "
-                    "FROM " + VISIBLE_DAILY_SIGNALS + " ods "
-                    "WHERE ticker = :ticker AND signal_date >= :floor "
-                    "ORDER BY signal_date DESC LIMIT 5"
-                ),
-                # The analysis is cached per ticker for every viewer: never a Schwab day.
-                # The page shows the first row as current, so an old one is no row.
-                {"ticker": ticker_upper, "floor": options_floor()},
-            ).fetchall()
-            analysis["options"] = [
-                {
-                    "date": str(r[0]),
-                    "put_call_ratio": r[1], "max_pain": r[2], "iv_skew": r[3],
-                    "total_oi": r[4], "total_volume": r[5], "spot_price": r[6],
-                    "iv_atm": r[7],
-                    **public_wing_fields(r[12], r[13], r[14], r[8], r[9]),
-                    "term_slope": r[10], "oi_concentration": r[11],
-                }
-                for r in opts
-            ]
+            analysis["options"] = _recent_options_rows(conn, ticker_upper)
             analysis["availability"]["options"] = "available"
         except Exception as exc:
             conn.rollback()

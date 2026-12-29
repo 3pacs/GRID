@@ -79,8 +79,8 @@ def test_valid_secondary_preserved_with_bound_identity_and_date():
     engine, _, queries = make_engine(None, (749.25,))
     assert engine._get_spot_price('SPY', DAY) == 749.25
     assert queries[1][1] == {'names': ['spy_close', 'spy']}
-    assert queries[2][1] == {'fids': [7], 'd': DAY}
-    assert 'rs.obs_date <= :d' in queries[2][0]
+    assert queries[2][1] == {'fids': [7], 'd': DAY, 'floor': options_floor(DAY)}
+    assert 'rs.obs_date <= :d AND rs.obs_date >= :floor' in queries[2][0]
 
 
 @pytest.mark.parametrize('method, expected', [

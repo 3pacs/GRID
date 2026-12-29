@@ -12,7 +12,7 @@ from typing import Any, Dict, Optional
 
 from loguru import logger as log
 from pydantic import BaseModel, Field
-from store.options_age import options_floor
+from store.options_age import options_window
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, VISIBLE_ORACLE_PREDICTIONS, visible_sql
 
 
@@ -795,8 +795,8 @@ def _gen_deep_forensics(
                 rows = conn.execute(visible_sql(
                     "SELECT signal_date, spot_price, put_call_ratio, iv_atm "
                     "FROM " + VISIBLE_DAILY_SIGNALS + " ods WHERE ticker = :t "
-                    "AND signal_date >= :floor ORDER BY signal_date DESC LIMIT 5"
-                ), {"t": ticker, "floor": options_floor()}).fetchall()
+                    "AND signal_date BETWEEN :floor AND :as_of ORDER BY signal_date DESC LIMIT 5"
+                ), {"t": ticker, **options_window()}).fetchall()
 
             if not rows:
                 continue
@@ -1026,8 +1026,8 @@ def _gen_earnings_preview(
                 opts = conn.execute(visible_sql(
                     "SELECT put_call_ratio, iv_atm, iv_skew, max_pain, spot_price "
                     "FROM " + VISIBLE_DAILY_SIGNALS + " ods "
-                    "WHERE ticker = :t AND signal_date >= :floor ORDER BY signal_date DESC LIMIT 1"
-                ), {"t": ticker, "floor": options_floor()}).fetchone()
+                    "WHERE ticker = :t AND signal_date BETWEEN :floor AND :as_of ORDER BY signal_date DESC LIMIT 1"
+                ), {"t": ticker, **options_window()}).fetchone()
 
             if not opts:
                 continue
