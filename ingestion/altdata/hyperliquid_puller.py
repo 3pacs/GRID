@@ -83,7 +83,10 @@ def complete_days(rows: list[dict[str, Any]], coin: str) -> tuple[dict[date, lis
             raise ValueError(f"funding row for {row.get('coin')!r} in the {coin} answer")
         hour = int(row["time"]) // _HOUR_MS
         day = datetime.fromtimestamp(hour * 3600, timezone.utc).date()
-        rate = float(row["fundingRate"])
+        try:
+            rate = float(row["fundingRate"])
+        except (TypeError, ValueError):
+            rate = math.nan
         if not math.isfinite(rate) or abs(rate) > _MAX_HOURLY_RATE:
             unusable.setdefault(day, f"hourly funding {rate} is out of bounds")
         elif hour in hours.setdefault(day, {}):
@@ -258,30 +261,32 @@ class HyperliquidPuller(BasePuller):
                 errors.append(f"{len(not_listed)} of {len(HL_COINS)} tracked coins are not listed")
 
         listed = [c for c in HL_COINS if c not in not_listed]
+        # Every snapshot is written before the first download, so that a slow
+        # run cannot store its older snapshot after a newer run's.
+        steps = [(c, "open interest", lambda c=c: self._pull_open_interest(c, contexts[c], retrieved_at)) for c in listed]
+        steps += [(c, "funding", lambda c=c: self._pull_funding(
+            c, retrieved_at.date(), days_back, gaps, keep_going)) for c in listed]
         try:
-            for coin in listed:
-                for label, step in (
-                    ("open interest", lambda c=coin: self._pull_open_interest(c, contexts[c], retrieved_at)),
-                    ("funding", lambda c=coin: self._pull_funding(
-                        c, retrieved_at.date(), days_back, gaps, keep_going)),
-                ):
-                    if not keep_going():
-                        raise PullStopped
-                    try:
-                        rows, problem = step()
-                        inserted += rows
-                    except (requests.RequestException, OSError, ValueError, KeyError, TypeError) as exc:
-                        problem = str(exc) or type(exc).__name__
-                    except (OperationalError, InterfaceError) as exc:
-                        # A dropped session costs this step, not the later coins.
-                        problem = f"database: {type(exc).__name__}"
-                    if problem:
-                        log.warning("Hyperliquid {c} {l}: {e}", c=coin, l=label, e=problem)
-                        errors.append(f"{coin} {label}: {problem}")
-                time.sleep(_PAUSE_S)
+            for coin, label, step in steps:
+                if not keep_going():
+                    raise PullStopped
+                try:
+                    rows, problem = step()
+                    inserted += rows
+                except (requests.RequestException, OSError, ValueError, KeyError, TypeError) as exc:
+                    problem = str(exc) or type(exc).__name__
+                except (OperationalError, InterfaceError) as exc:
+                    # A dropped session costs this step, not the later ones.
+                    # The driver's words only: no SQL, no values.
+                    problem = f"database: {type(exc).__name__}: {str(exc.orig).strip()[:200]}"
+                if problem:
+                    log.warning("Hyperliquid {c} {l}: {e}", c=coin, l=label, e=problem)
+                    errors.append(f"{coin} {label}: {problem}")
+                if label == "funding":
+                    time.sleep(_PAUSE_S)
         except PullStopped:
-            log.warning("Hyperliquid: out of time at {c}", c=coin)
-            errors.append(f"out of time at {coin}")
+            log.warning("Hyperliquid: out of time at {c} {l}", c=coin, l=label)
+            errors.append(f"out of time at {coin} {label}")
 
         if gaps:
             log.info("Hyperliquid: days without usable funding: {g}", g="; ".join(gaps))

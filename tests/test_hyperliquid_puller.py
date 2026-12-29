@@ -107,6 +107,7 @@ def test_another_coins_answer_is_rejected():
 @pytest.mark.parametrize("bad", [
     _row(YESTERDAY, 5, "nan"),
     _row(YESTERDAY, 5, "0.05"),
+    {**_row(YESTERDAY, 5), "fundingRate": None},
     _row(YESTERDAY, 4, late_ms=61 * 60_000),   # 61 minutes late: two settlements in the next hour
 ])
 def test_a_bad_settlement_spoils_its_own_day_only(bad):
@@ -130,6 +131,21 @@ def test_a_clean_run_stores_funding_and_open_interest_and_no_signals():
     assert {r["received_at"] for r in rows.values()} == {NOW}
     assert not any("signal_sources" in str(sql) for sql, _ in conn.statements)
     assert _classify_outcome(out) == ("SUCCESS", 40, None)
+
+
+def test_every_snapshot_is_stored_before_the_first_download():
+    puller = _bare(hl.HyperliquidPuller, FakeEngine(_Conn()))
+    stored_at_download: list[int] = []
+
+    def post(payload):
+        if payload["type"] == "fundingHistory":
+            stored_at_download.append(len(puller.engine.conn.inserts()))
+        return _good(payload)
+
+    with patch.object(puller, "_post", side_effect=post), patch.object(puller, "_get_existing_dates", return_value=set()), \
+         patch.object(hl, "datetime", _Clock), patch.object(hl.time, "sleep"):
+        puller.pull_all(days_back=1)
+    assert stored_at_download[0] == len(hl.HL_COINS)
 
 
 def test_the_unfinished_day_is_never_requested_or_stored():
@@ -257,9 +273,9 @@ def test_a_day_stored_by_another_run_during_the_download_is_not_stored_again():
 
 
 def test_the_run_stops_at_the_schedulers_deadline():
-    left = iter([True] * 5)
+    left = iter([True] * (len(hl.HL_COINS) + 2))
     out, conn, sent = _pull(_good, should_continue=lambda: next(left, False))
-    assert out["status"] == "PARTIAL" and out["errors"] == ["out of time at ETH"]
+    assert out["status"] == "PARTIAL" and out["errors"] == ["out of time at ETH funding"]
     assert len([p for p in sent if p["type"] == "fundingHistory"]) == 1
     assert "should_continue" in inspect.signature(hl.HyperliquidPuller.pull_all).parameters
 
@@ -276,7 +292,7 @@ def test_a_dropped_database_session_costs_one_step():
     with patch.object(puller, "_post", side_effect=_good), patch.object(puller, "_get_existing_dates", side_effect=existing), \
          patch.object(hl, "datetime", _Clock), patch.object(hl.time, "sleep"):
         out = puller.pull_all(days_back=1)
-    assert out["errors"] == ["BTC funding: database: OperationalError"]
+    assert out["errors"] == ["BTC funding: database: OperationalError: server closed the connection"]
     assert len(_funding_rows(puller.engine.conn)) == len(hl.HL_COINS) - 1
 
 
