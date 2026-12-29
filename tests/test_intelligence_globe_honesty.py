@@ -61,52 +61,41 @@ def test_source_has_no_fabricated_neutral_default():
 # arcs were literals. Only a measured pair may be an arc.
 
 
-def _trade_engine(rows=(), error=None):
-    engine = _empty_engine()
-    conn = engine.connect.return_value.__enter__.return_value
+def _flows(monkeypatch, histories=None, error=None):
+    asked = {}
 
-    def execute(stmt, params=None):
-        sql = str(getattr(stmt, "text", stmt))
-        res = MagicMock()
-        res.fetchall.return_value = []
-        if "FROM source_catalog" in sql:
-            if error:
-                raise error
-            res.fetchall.return_value = [(7,)]
-        elif "source_id = ANY" in sql:
-            assert params["ids"] == ["us_china_exports", "us_china_imports"] and "pull_status = 'SUCCESS'" in sql
-            # yearly values are dated January 1 and published the next year
-            assert params["d"] <= date.today() - timedelta(days=2 * 365)
-            res.fetchall.return_value = list(rows)
-        return res
+    def history(_engine, series_id, since):
+        if error:
+            raise error
+        asked[series_id] = since
+        return (histories or {}).get(series_id, [])
 
-    conn.execute.side_effect = execute
-    return engine
-
-
-def _flows(monkeypatch, engine):
-    monkeypatch.setattr(ir, "get_db_engine", lambda: engine)
+    monkeypatch.setattr(ir, "get_db_engine", _empty_engine)
+    monkeypatch.setattr(ir, "load_trade_history", history)
     out = ir._build_globe_data()
+    if not error:
+        assert set(asked) == {"us_china_exports", "us_china_imports"}
+        # yearly values are dated January 1 and published the next year
+        assert max(asked.values()) <= date.today() - timedelta(days=2 * 365)
     return out["flows"], out["flows_unavailable"]
 
 
 def test_no_stored_trade_value_means_no_arcs_and_a_reason(monkeypatch):
-    flows, why = _flows(monkeypatch, _trade_engine())
+    flows, why = _flows(monkeypatch)
     assert flows == []
-    assert "no bilateral trade value" in why["trade"] and "no bilateral capital-flow source" in why["capital"]
+    assert "no usable bilateral trade value" in why["trade"] and "no bilateral capital-flow source" in why["capital"]
 
 
 def test_a_failed_trade_read_means_no_arcs_and_a_reason(monkeypatch):
-    flows, why = _flows(monkeypatch, _trade_engine(error=RuntimeError("db down")))
+    flows, why = _flows(monkeypatch, error=RuntimeError("db down"))
     assert flows == [] and "could not be read" in why["trade"]
 
 
 def test_each_direction_is_its_own_arc_from_seller_to_buyer(monkeypatch):
-    rows = [
-        ("us_china_imports", 440.0e9, date(2025, 1, 1)), ("us_china_exports", 143.5e9, date(2025, 1, 1)),
-        ("us_china_exports", 148.0e9, date(2024, 1, 1)),
-    ]
-    flows, why = _flows(monkeypatch, _trade_engine(rows))
+    flows, why = _flows(monkeypatch, {
+        "us_china_exports": [(date(2024, 1, 1), 148.0e9), (date(2025, 1, 1), 143.5e9)],
+        "us_china_imports": [(date(2025, 1, 1), 440.0e9)],
+    })
     # Not on the USA-IND arc, where matching "in" inside "china" used to put it.
     assert [(f["from"], f["to"], f["type"], f["volume"], f["as_of"]) for f in flows] == [
         ("USA", "CHN", "trade", 143.5e9, "2025-01-01"), ("CHN", "USA", "trade", 440.0e9, "2025-01-01")]
@@ -115,10 +104,16 @@ def test_each_direction_is_its_own_arc_from_seller_to_buyer(monkeypatch):
 
 
 def test_one_measured_direction_is_shown_alone(monkeypatch):
-    [flow], why = _flows(monkeypatch, _trade_engine([("us_china_imports", 440.0e9, date(2025, 1, 1))]))
+    [flow], why = _flows(monkeypatch, {"us_china_imports": [(date(2025, 1, 1), 440.0e9)]})
     assert (flow["from"], flow["to"]) == ("CHN", "USA") and why["trade"] is None
 
 
-def test_a_stored_zero_is_a_missing_record_not_a_measured_zero(monkeypatch):
-    flows, why = _flows(monkeypatch, _trade_engine([("us_china_exports", 0.0, date(2025, 1, 1))]))
-    assert flows == [] and why["trade"]
+def test_a_measured_zero_stays_zero_with_its_own_year(monkeypatch):
+    [flow], why = _flows(monkeypatch, {"us_china_exports": [(date(2024, 1, 1), 148.0e9), (date(2025, 1, 1), 0.0)]})
+    assert (flow["volume"], flow["as_of"]) == (0.0, "2025-01-01") and why["trade"] is None
+
+
+def test_a_bad_newest_value_is_not_replaced_by_an_older_year(monkeypatch):
+    for bad in (float("nan"), float("inf"), -1.0):
+        flows, why = _flows(monkeypatch, {"us_china_exports": [(date(2024, 1, 1), 148.0e9), (date(2025, 1, 1), bad)]})
+        assert flows == [] and why["trade"]

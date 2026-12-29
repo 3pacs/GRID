@@ -18,6 +18,7 @@ from api.dependencies import get_db_engine
 from api.precompute_serving import serve_precomputed
 from ingestion.market_calendar import is_market_open, trading_days_between
 from store.pit import PITStore
+from store.trade_series import is_trade_value, load_trade_history
 from utils.ttl_cache import TTLCache
 
 router = APIRouter(tags=["intelligence"])
@@ -1017,9 +1018,6 @@ def get_globe_data(
     return serve_precomputed("intelligence.globe", {})
 
 
-# source_catalog names of the pullers that write bilateral trade series
-# (ingestion/trade/comtrade.py, ingestion/trade/cepii.py).
-GLOBE_TRADE_SOURCES = ("Comtrade", "CEPII_BACI")
 # (seller, buyer) -> the series that measures it (``ingestion/trade/comtrade.py``).
 # By name, not by matching country codes inside ids: "in" matches "china", which
 # put the US-China value on the US-India arc. One direction per series: the older
@@ -1202,34 +1200,18 @@ def _build_globe_data() -> dict[str, Any]:
         "capital": "no bilateral capital-flow source is loaded",
     }
     try:
-        from sqlalchemy import text as sqla_text
-        with engine.connect() as conn:
-            # The named series of the trade sources only. ``series_id LIKE
-            # '%bilateral%'`` over all of raw_series was a parallel seq scan
-            # (>90 s on grid-svr, 2026-11-06) and also matched non-trade
-            # series (GDELT bilateral tension) and each series' ``_yoy``.
-            src_ids = [r[0] for r in conn.execute(sqla_text(
-                "SELECT id FROM source_catalog WHERE name = ANY(:names)"
-            ), {"names": list(GLOBE_TRADE_SOURCES)}).fetchall()]
-            trade_rows = conn.execute(sqla_text(
-                "SELECT series_id, value, obs_date FROM raw_series "
-                "WHERE source_id = ANY(:src) AND series_id = ANY(:ids) "
-                "AND pull_status = 'SUCCESS' "
-                "AND obs_date >= :d ORDER BY obs_date DESC, pull_timestamp DESC"
-            ), {
-                "src": src_ids, "ids": list(GLOBE_TRADE_SERIES.values()), "d": today - GLOBE_TRADE_MAX_AGE,
-            }).fetchall() if src_ids else []
-
-        latest_trade: dict[str, tuple[float, Any]] = {}
-        for sid, value, obs_date in trade_rows:
-            # Nothing sold in a year between these countries is a bad record, not a measured zero.
-            if value is not None and float(value) > 0:
-                latest_trade.setdefault(sid, (float(value), obs_date))
-
+        # The named series only. ``series_id LIKE '%bilateral%'`` over all of
+        # raw_series was a parallel seq scan (>90 s on grid-svr, 2026-11-06) and
+        # also matched non-trade series (GDELT bilateral tension).
         for (from_id, to_id), sid in GLOBE_TRADE_SERIES.items():
-            if sid not in latest_trade:
+            history = load_trade_history(engine, sid, today - GLOBE_TRADE_MAX_AGE)
+            if not history:
                 continue
-            volume, obs_date = latest_trade[sid]
+            obs_date, volume = history[-1]
+            if not is_trade_value(volume):
+                # Said, not replaced by an older year that happens to look fine.
+                log.warning("Globe: newest {s} value ({d}) is not usable: {v}", s=sid, d=obs_date, v=volume)
+                continue
             flows.append({
                 "from": from_id,
                 "to": to_id,
@@ -1238,10 +1220,10 @@ def _build_globe_data() -> dict[str, Any]:
                 # What ``from`` sold to ``to`` that year. One arc holds no balance.
                 "direction": None,
                 "change_1y": None,
-                "as_of": obs_date.isoformat() if obs_date is not None else None,
+                "as_of": obs_date.isoformat(),
             })
         if not flows:
-            flows_unavailable["trade"] = "no bilateral trade value stored in the last three years"
+            flows_unavailable["trade"] = "no usable bilateral trade value from the last three years"
     except Exception as exc:
         log.warning("Globe trade flows failed: {e}", e=str(exc))
         flows_unavailable["trade"] = "the stored trade data could not be read"

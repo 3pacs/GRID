@@ -242,65 +242,18 @@ class TestTickerCrossRef:
 
 
 class TestTradeBilateral:
-    @patch("intelligence.cross_reference._get_series_history")
-    @patch("intelligence.cross_reference._get_latest_value")
-    def test_uses_configured_series_without_wildcard_discovery(self, mock_latest, mock_hist):
-        from intelligence import cross_reference as cr
-
-        cr._TRADE_BILATERAL_CACHE["data"] = None
-        cr._TRADE_BILATERAL_CACHE["ts"] = 0.0
-        mock_hist.return_value = pd.Series(dtype=float)
-        mock_latest.return_value = (None, None)
-
-        class _Result:
-            def fetchall(self):
-                return []
-
-        class _Conn:
-            def __init__(self):
-                self.statements: list[str] = []
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                return False
-
-            def execute(self, statement, params=None):
-                self.statements.append(str(statement))
-                return _Result()
-
-        class _Engine:
-            def __init__(self):
-                self.conn = _Conn()
-
-            def connect(self):
-                return self.conn
-
-        engine = _Engine()
-        checks = check_trade_bilateral(engine)
-
-        assert checks == []
-        assert not any("LIKE :pattern" in sql for sql in engine.conn.statements)
-
-
     @staticmethod
     def _checks(monkeypatch, histories):
         from intelligence import cross_reference as cr
 
         asked = []
 
-        def history(_engine, series_id, lookback_days):
+        def history(_engine, series_id, since):
             asked.append(series_id)
-            return histories.get(series_id, pd.Series(dtype=float))
-
-        def latest(_engine, series_id):
-            values = histories[series_id]
-            return float(values.iloc[-1]), values.index[-1]
+            return list(histories.get(series_id, pd.Series(dtype=float)).items())
 
         monkeypatch.setitem(cr._TRADE_BILATERAL_CACHE, "data", None)
-        monkeypatch.setattr(cr, "_get_series_history", history)
-        monkeypatch.setattr(cr, "_get_latest_value", latest)
+        monkeypatch.setattr(cr, "load_trade_history", history)
         checks = check_trade_bilateral(object())
         monkeypatch.setitem(cr._TRADE_BILATERAL_CACHE, "data", None)
         return checks, asked
@@ -339,6 +292,26 @@ class TestTradeBilateral:
     def test_too_little_history_gives_no_check_instead_of_a_clean_one(self, monkeypatch):
         checks, _ = self._checks(monkeypatch, {"us_exports_total": self._annual([100, 40])})
         assert checks == []
+
+    def test_a_newest_value_with_no_year_before_it_gives_no_check(self, monkeypatch):
+        # 2022 is missing, so 2023 has nothing to compare with; 2021's change must not pass for it
+        years = self._annual([100 * 1.05**i for i in range(12)])
+        gap = years.drop(date(2022, 1, 1))
+        assert gap.index[-1] == date(2023, 1, 1)
+        checks, _ = self._checks(monkeypatch, {"us_china_exports": gap})
+        assert checks == []
+
+    def test_an_unusable_newest_value_gives_no_check(self, monkeypatch):
+        for bad in (float("nan"), float("inf"), -5.0):
+            checks, _ = self._checks(monkeypatch, {"us_china_exports": self._annual([100 * 1.05**i for i in range(11)] + [bad])})
+            assert checks == []
+
+    def test_a_measured_zero_is_a_fall_to_nothing(self, monkeypatch):
+        values = [100.0]
+        for i in range(10):
+            values.append(values[-1] * (1.04 if i % 2 else 1.06))
+        [check], _ = self._checks(monkeypatch, {"us_china_exports": self._annual(values + [0.0])})
+        assert (check.official_value, check.physical_value) == (0.0, -1.0)
 
 
 class TestRunAllChecks:

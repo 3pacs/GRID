@@ -32,6 +32,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from store.feature_ids import feature_id
+from store.trade_series import is_trade_value, load_trade_history
 
 
 # ── Constants ─────────────────────────────────────────────────────────────
@@ -504,8 +505,8 @@ def check_gdp_vs_physical(engine: Engine, country: str = "US") -> list[CrossRefC
 
 # ── Trade Flow Anomalies ──────────────────────────────────────────────────
 
-# Each series here is one direction. ``us_china_bilateral`` is not read: its
-# rows are whichever direction came last, and the older ones don't say which.
+# Each series here is one direction, and ``store.trade_series`` reads only rows
+# that say so. ``us_china_bilateral`` is not read: it holds either direction.
 #
 # There is no mirror check (what the US says it sold against what China says it
 # bought). It used to run with ``us_china_bilateral`` on both sides, so it
@@ -559,21 +560,24 @@ def check_trade_bilateral(engine: Engine) -> list[CrossRefCheck]:
         return _TRADE_BILATERAL_CACHE["data"]
 
     checks: list[CrossRefCheck] = []
+    since = date.today() - timedelta(days=TRADE_LOOKBACK_DAYS)
     for series_id in _TRADE_FLOW_SERIES_IDS:
         try:
-            hist = _get_series_history(engine, series_id, TRADE_LOOKBACK_DAYS)
+            rows = load_trade_history(engine, series_id, since)
+            if not rows:
+                continue
+            obs_dt, val = rows[-1]
+            hist = pd.Series({d: v if is_trade_value(v) else float("nan") for d, v in rows}, dtype=float)
             yoy = _yearly_changes(hist)
-            if len(yoy) < TRADE_MIN_YEARLY_CHANGES:
-                continue  # too little to say what is normal: no check, not a clean one
-
-            val, obs_dt = _get_latest_value(engine, series_id)
-            if val is None:
+            # No check, instead of a clean one, when there is too little to say what
+            # is normal, or when the newest value has nothing a year back to compare with.
+            if len(yoy) < TRADE_MIN_YEARLY_CHANGES or yoy.index[-1] != pd.Timestamp(obs_dt):
                 continue
 
             current_yoy, spread = float(yoy.iloc[-1]), float(yoy.std())
             zscore = round((current_yoy - float(yoy.mean())) / spread, 2) if spread > 0 else 0.0
 
-            staleness = (date.today() - obs_dt).days if obs_dt else 90
+            staleness = (date.today() - obs_dt).days
             confidence = _compute_confidence(len(hist), len(hist), staleness)
 
             check = _make_check(
