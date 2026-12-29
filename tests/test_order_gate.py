@@ -5,6 +5,7 @@ Fake brokers only: nothing here opens a network connection.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import sys
@@ -15,7 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from oracle import risk
-from oracle.order_book import OrderBook
+from oracle.order_book import OrderBook, check_book
 from tests.kill_switch_fakes import FakeStore
 from trading import order_gate
 from trading.solana.jupiter_client import SOL_MINT, USDC_MINT, JupiterError
@@ -37,6 +38,13 @@ def stopped(request, switch):
     else:
         switch._store.down = True
     return switch
+
+
+def _sales_need_the_book(switch):
+    """A sale goes out while the switch is on, but not while the reservations can't be read."""
+    if switch._store.down:
+        return pytest.raises(order_gate.OrderBlocked, match="unavailable")
+    return contextlib.nullcontext()
 
 
 def _daily(switch) -> float:
@@ -96,13 +104,13 @@ def test_new_positions_stop_and_exits_do_not(stopped):
         order_gate.begin_order("a", "X", usd=100)
     assert order_gate.order_block_reason("paper")
     order_gate.begin_order("a", "X", reduce_only=True)
-    order_gate.begin_order("a", "Y", sell_qty=2, held_qty=2)
+    with _sales_need_the_book(stopped):
+        order_gate.begin_order("a", "Y", sell_qty=2, held=lambda: 2)
 
 
 def test_an_exit_while_the_state_is_away_leaves_a_stop_behind(switch):
     switch._store.down = True
-    ticket = order_gate.begin_order("a", "X", sell_qty=1, held_qty=1)
-    ticket.filled(1, 50.0, done=True)
+    order_gate.begin_order("a", "X", reduce_only=True)
     switch._store.down = False
     assert switch.is_halted and "exit" in switch.get_status()["halt_reason"]
 
@@ -112,14 +120,74 @@ def test_a_sell_must_fit_in_what_the_venue_says_is_held(switch, down):
     switch._store.down = down
     for held in (None, 0.0, 1.9, float("nan")):
         with pytest.raises(order_gate.OrderBlocked):
-            order_gate.begin_order("a", "X", sell_qty=2, held_qty=held)
+            order_gate.begin_order("a", "X", sell_qty=2, held=lambda: held)
 
 
-def test_two_sells_at_once_cannot_both_use_the_same_holding(switch):
-    order_gate.begin_order("a", "X", sell_qty=2, held_qty=3)
+@pytest.mark.parametrize("resting", [False, True])
+def test_two_sells_cannot_both_use_the_same_holding(switch, resting):
+    first = order_gate.begin_order("a", "X", sell_qty=2, held=lambda: 3)
+    if resting:
+        first.resting("r1")  # the venue still reports 3
     with pytest.raises(order_gate.OrderBlocked, match="already being sold"):
-        order_gate.begin_order("a", "X", sell_qty=2, held_qty=3)
-    order_gate.begin_order("a", "X", sell_qty=1, held_qty=3)
+        order_gate.begin_order("a", "X", sell_qty=2, held=lambda: 3)
+    order_gate.begin_order("a", "X", sell_qty=1, held=lambda: 3)
+
+
+def test_a_holding_is_read_after_the_sale_is_reserved(switch):
+    """A sale that another process finishes in between is in the venue's number."""
+    left = [3.0]
+
+    def held():
+        assert _book(switch).selling("a:X") == 2
+        left[0] -= 2  # the other sale fills now
+        return left[0]
+
+    with pytest.raises(order_gate.OrderBlocked, match="already being sold"):
+        order_gate.begin_order("a", "X", sell_qty=2, held=held)
+    with pytest.raises(order_gate.OrderBlocked, match="TimeoutError"):
+        order_gate.begin_order("a", "X", sell_qty=2, held=MagicMock(side_effect=TimeoutError()))
+    assert _book(switch).orders == {}
+
+
+def test_nothing_new_until_the_opening_holdings_are_entered(switch, tmp_path, capsys):
+    from scripts import kill_switch
+
+    switch._store.row.order_book["opened"] = False
+    with pytest.raises(order_gate.OrderBlocked, match="opening"):
+        order_gate.begin_order("a", "X", usd=100)
+    assert order_gate.order_block_reason("paper") is None
+    order_gate.begin_order("a", "X", reduce_only=True).refused()
+
+    file = tmp_path / "held.json"
+    command = ["opening", "--holdings", str(file), "--by", "anik", "--reason", "checked"]
+    for bad in ("", "[]", "null", '{"BTC": {"qty": 1, "cost": 2}}', '{"a:X": {"qty": 0, "cost": 2}}', '{"a:X": {"qty": 1}}'):
+        file.write_text(bad)
+        assert kill_switch.main(command) == 2
+    file.write_text('{"a:X": {"qty": 2, "cost": 49950}}')
+    assert kill_switch.main(command) == 0 and kill_switch.main(command) == 2
+    with pytest.raises(order_gate.OrderBlocked, match="exposure"):
+        order_gate.begin_order("a", "X", usd=100)
+    order_gate.begin_order("a", "X", usd=50)
+
+
+@pytest.mark.parametrize("book", [
+    None, [], False, {}, {"orders": {}, "holdings": {}}, {"orders": [], "holdings": {}, "opened": True},
+    {"orders": {}, "holdings": [], "opened": True}, {"orders": {}, "holdings": {}, "opened": 1},
+    {"orders": {"x": {}}, "holdings": {}, "opened": True},
+])
+def test_a_saved_book_that_makes_no_sense_is_refused(book):
+    with pytest.raises(ValueError):
+        check_book(book)
+
+
+@pytest.mark.parametrize("change", [{"side": "short"}, {"usd": "5"}, {"usd": None}, {"market": "b:X"}, {"at": "2026-12-29"}, {"extra": 1}])
+def test_a_saved_order_that_makes_no_sense_is_refused(switch, change):
+    order_gate.begin_order("a", "X", usd=100)
+    book = _book(switch).saved()
+    check_book(book)
+    next(iter(book["orders"].values())).update(change)
+    with pytest.raises(ValueError):
+        check_book(book)
 
 
 @pytest.mark.parametrize("usd", [None, 0.0, -1.0, float("nan"), float("inf")])
@@ -137,12 +205,34 @@ def test_partial_fills_and_repeated_receipts_count_once(switch):
     buy.filled(10, 90.0, done=True)
     assert _book(switch).holdings == {"a:X": {"qty": 10.0, "cost": 90.0}}
 
-    sell = order_gate.begin_order("a", "X", sell_qty=10, held_qty=10)
+    sell = order_gate.begin_order("a", "X", sell_qty=10, held=lambda: 10)
     sell.filled(5, 40.0, done=False)
     sell.filled(5, 40.0, done=False)
     assert _daily(switch) == pytest.approx(-5.0)
     sell.filled(10, 80.0, done=True)
     assert _daily(switch) == pytest.approx(-10.0) and _book(switch).exposure() == 0
+
+
+@pytest.mark.parametrize("stale", [(4, 36.0), (10, 80.0)])
+def test_totals_that_go_down_never_release_an_order(switch, stale):
+    ticket = order_gate.begin_order("a", "X", usd=100)
+    ticket.filled(10, 90.0, done=False)
+    ticket.filled(*stale, done=True)
+    assert _book(switch).holdings == {"a:X": {"qty": 10.0, "cost": 90.0}}
+    with pytest.raises(order_gate.OrderBlocked, match="went down"):
+        order_gate.begin_order("a", "Y", usd=1)
+    ticket.filled(10, 90.0, done=True)
+    assert _book(switch).orders == {}
+
+
+def test_a_fee_that_comes_later_is_counted(switch):
+    buy = order_gate.begin_order("a", "X", usd=100)
+    buy.filled(10, 90.0, done=False)
+    buy.filled(10, 91.0, done=False)
+    assert _book(switch).holdings["a:X"]["cost"] == 91.0 and _book(switch).exposure() == 100.0
+    order_gate.begin_order("a", "X", sell_qty=10, held=lambda: 10).filled(10, 91.0, done=True)
+    buy.filled(10, 93.0, done=True)
+    assert _daily(switch) == pytest.approx(-2.0)
 
 
 def test_a_cancelled_order_keeps_only_what_was_filled(switch):
@@ -152,7 +242,7 @@ def test_a_cancelled_order_keeps_only_what_was_filled(switch):
 
 
 def test_a_sale_without_a_known_cost_stays_open_and_makes_nothing_up(switch):
-    order_gate.begin_order("a", "X", sell_qty=1, held_qty=1).filled(1, 50.0, done=True)
+    order_gate.begin_order("a", "X", sell_qty=1, held=lambda: 1).filled(1, 50.0, done=True)
     assert _daily(switch) == 0.0
     with pytest.raises(order_gate.OrderBlocked, match="no cost"):
         order_gate.begin_order("a", "Y", usd=1)
@@ -160,13 +250,13 @@ def test_a_sale_without_a_known_cost_stays_open_and_makes_nothing_up(switch):
 
 def test_losses_from_fills_reach_the_daily_limit(switch):
     order_gate.begin_order("a", "X", usd=6_000).filled(1, 6_000, done=True)
-    order_gate.begin_order("a", "X", sell_qty=1, held_qty=1).filled(1, 500, done=True)
+    order_gate.begin_order("a", "X", sell_qty=1, held=lambda: 1).filled(1, 500, done=True)
     with pytest.raises(order_gate.OrderBlocked, match="Daily loss"):
         order_gate.begin_order("a", "X", usd=1)
 
 
 @pytest.mark.parametrize("step", [
-    lambda t: t.filled(float("nan"), 1.0, done=True), lambda t: t.finished(float("inf"), qty=0, cost=0),
+    lambda t: t.filled(float("nan"), 1.0, done=True), lambda t: t.finished(float("inf"), qty=0, cost=0, at=1),
 ])
 def test_a_result_that_cannot_be_counted_leaves_the_order_unresolved(switch, step):
     step(order_gate.begin_order("a", "X", usd=100))
@@ -196,8 +286,8 @@ def test_settle_command_counts_the_result(switch, capsys):
 # ── Hyperliquid ────────────────────────────────────────────────────────────
 
 
-def _hl_fill(tid, sz, pnl, start, side="A", oid=7):
-    return {"tid": tid, "time": tid, "oid": oid, "sz": sz, "closedPnl": pnl, "fee": "0.5", "side": side,
+def _hl_fill(tid, sz, pnl, start, side="A", oid=7, time=None):
+    return {"tid": tid, "time": time or tid, "coin": "ETH", "oid": oid, "sz": sz, "closedPnl": pnl, "fee": "0.5", "side": side,
             "startPosition": start}
 
 
@@ -211,7 +301,7 @@ def hyper(monkeypatch):
     module = importlib.import_module("trading.hyperliquid")
     monkeypatch.setattr(module, "time", SimpleNamespace(sleep=lambda _s: None))
 
-    def make(testnet=False, size="2", after=None, fills=()):
+    def make(testnet=False, size="2", after=None, fills=(), total="2"):
         trader = module.HyperliquidTrader("key", testnet=testnet)
         trader.info, trader.exchange = MagicMock(), MagicMock()
         trader.info.all_mids.return_value = {"ETH": "100"}
@@ -219,11 +309,11 @@ def hyper(monkeypatch):
 
         def state(szi):
             rows = [{"position": {"coin": "ETH", "szi": szi, "entryPx": "100"}}] if float(szi) else []
-            return {"marginSummary": {"accountValue": "1000"}, "assetPositions": rows}
+            return {"time": 1000, "marginSummary": {"accountValue": "1000"}, "assetPositions": rows}
 
         trader.info.user_state.side_effect = lambda _a: state(
             after if after is not None and trader.exchange.method_calls else size)
-        done = {"status": "ok", "response": {"data": {"statuses": [{"filled": {"oid": 7, "totalSz": "2"}}]}}}
+        done = {"status": "ok", "response": {"data": {"statuses": [{"filled": {"oid": 7, "totalSz": total}}]}}}
         trader.exchange.market_open.return_value = trader.exchange.market_close.return_value = done
         return trader
 
@@ -240,15 +330,37 @@ def test_hyperliquid_open_is_stopped_and_close_is_not(hyper, stopped):
 
 
 def test_hyperliquid_counts_the_venues_own_result_less_fees(hyper, switch):
-    fills = [_hl_fill(1, "1", "-10", "2"), _hl_fill(2, "1", "-11", "1"), _hl_fill(3, "9", "500", "0", oid=6)]
+    fills = [_hl_fill(1, "1", "-10", "2"), _hl_fill(2, "1", "-11", "1"), _hl_fill(0, "9", "500", "11", oid=6)]
     hyper(fills=fills, after="0").close_position("ETH")
     assert _daily(switch) == pytest.approx(-22.0) and _book(switch).exposure() == 0
 
 
 def test_hyperliquid_open_records_the_position_it_leaves(hyper, switch):
-    trader = hyper(size="0", after="0.5", fills=[_hl_fill(1, "0.5", "0", "0", side="B")])
+    trader = hyper(size="0", after="0.5", total="0.5", fills=[_hl_fill(1, "0.5", "0", "0", side="B")])
     assert trader.open_position("ETH", "LONG", 50)["status"] == "filled"
-    assert _book(switch).holdings == {"hyperliquid:ETH": {"qty": 0.5, "cost": 50.0}}
+    assert _book(switch).holdings == {"hyperliquid:ETH": {"qty": 0.5, "cost": 50.0, "at": 1}}
+
+
+def test_hyperliquid_fills_of_one_moment_need_no_order(hyper, switch):
+    fills = [_hl_fill(9, "1", "-10", "2", time=5), _hl_fill(3, "1", "-10", "1", time=5)]
+    hyper(fills=fills, after="0").close_position("ETH")
+    assert _daily(switch) == pytest.approx(-21.0) and _book(switch).orders == {}
+
+
+def test_hyperliquid_position_is_taken_with_the_newest_fill_only(hyper, switch):
+    """An order settled late: another one has changed the position since."""
+    late = [_hl_fill(1, "2", "-10", "2"), _hl_fill(5, "3", "0", "0", side="B", oid=8)]
+    hyper(fills=late, after="2").close_position("ETH")  # 2 is not what the newest fill left
+    assert _book(switch).unresolved()
+    switch._store.row.order_book.update(orders={})
+    hyper(fills=late, after="3").close_position("ETH")
+    assert _book(switch).holdings["hyperliquid:ETH"] == {"qty": 3.0, "cost": 300.0, "at": 5}
+    order_gate.begin_order("hyperliquid", "ETH", reduce_only=True).finished(-1.0, qty=0, cost=0, at=4)
+    assert _book(switch).holdings["hyperliquid:ETH"]["qty"] == 3.0, "an older position does not replace it"
+    switch._store.row.order_book.update(holdings={})
+    newer = [*late, _hl_fill(2000, "3", "0", "3", oid=9)]
+    hyper(fills=newer, after="0").close_position("ETH")  # filled after the position was read
+    assert _book(switch).unresolved()
 
 
 @pytest.mark.parametrize("fills", [[], [_hl_fill(1, "1", "-1", "2")]])
@@ -298,12 +410,15 @@ def polymarket(monkeypatch):
     trader.get_market = lambda _cid: {"outcomes": ["Yes", "No"], "outcome_prices": ["0.5", "0.5"]}
     trader._client.get_balance_allowance.return_value = {"balance": "20000000"}
     trader._client.post_order.return_value = {"success": True, "orderID": "p1"}
-    trader._client.get_order.return_value = _poly("20", "MATCHED")
+    _poly(trader, "20", "MATCHED")
     return trader
 
 
-def _poly(matched, status):
-    return {"size_matched": matched, "original_size": "20", "price": "0.5", "status": status}
+def _poly(trader, matched, status, side="BUY", price="0.5", trades=None, **trade):
+    trader._client.get_order.return_value = {
+        "size_matched": matched, "original_size": "20", "price": "0.5", "status": status, "side": side}
+    trader._client.get_trades.return_value = trades if trades is not None else [
+        {"taker_order_id": "p1", "size": matched, "price": price, "fee_rate_bps": "0", "status": "CONFIRMED", **trade}]
 
 
 @pytest.fixture()
@@ -313,15 +428,27 @@ def kalshi():
     trader = KalshiTrader.__new__(KalshiTrader)
     trader._http = MagicMock()
     trader._headers = lambda: {}
-    trader._http.get.return_value.json.return_value = {"market_positions": [{"ticker": "T", "position": 10}]}
-    trader._http.post.return_value.json.return_value = {"order": _kalshi_order()}
+    trader.fills = [_kalshi_fill()]
+    trader.looked_up = None
+
+    def get(url, **_):
+        answer = {"/portfolio/positions": {"market_positions": [{"ticker": "T", "position": 10}]},
+                  "/portfolio/fills": {"fills": trader.fills, "cursor": ""}}.get(url, {"order": trader.looked_up})
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: answer)
+
+    trader._http.get.side_effect = get
+    trader._http.post.side_effect = lambda _url, json, **_k: SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: {"order": _kalshi_order(action=json["action"])})
     return trader
 
 
-def _kalshi_order(status="executed", count="10.00", cost="5.00"):
-    return {"order_id": "k1", "status": status, "fill_count_fp": count, "taker_fill_cost_dollars": cost,
-            "maker_fill_cost_dollars": "0", "taker_fees_dollars": "0.18", "maker_fees_dollars": "0",
-            "yes_price_dollars": "0.5000"}
+def _kalshi_order(status="executed", count="10.00", action="buy"):
+    return {"order_id": "k1", "status": status, "fill_count_fp": count, "side": "yes", "action": action}
+
+
+def _kalshi_fill(count="10.00", price="0.5000", fee="0.18", fill="f1", order="k1"):
+    return {"fill_id": fill, "order_id": order, "count_fp": count, "yes_price_dollars": price,
+            "no_price_dollars": "0.9900", "fee_cost": fee}
 
 
 @pytest.fixture()
@@ -345,8 +472,25 @@ def test_prediction_market_buys_are_stopped_and_covered_sells_are_not(polymarket
     polymarket._client.post_order.assert_not_called()
     kalshi._http.post.assert_not_called()
     pmxt_trader.sdk.create_order.assert_not_called()
-    assert polymarket.sell("cid", "Yes", 20)["status"] == "submitted"
-    assert kalshi.sell("T", 10, 50)["status"] == "submitted"
+    expected = "blocked" if stopped._store.down else "submitted"
+    assert polymarket.sell("cid", "Yes", 20)["status"] == expected
+    assert kalshi.sell("T", 10, 50)["status"] == expected
+
+
+@pytest.mark.parametrize("venue", ["polymarket", "kalshi"])
+def test_a_resting_sell_keeps_its_shares(polymarket, kalshi, switch, venue):
+    """Neither venue takes a resting sell out of the number it reports."""
+    if venue == "polymarket":
+        _poly(polymarket, "0", "LIVE", side="SELL")
+        trader, sell, post = polymarket, lambda: polymarket.sell("cid", "Yes", 20), polymarket._client.post_order
+    else:
+        kalshi._http.post.side_effect = lambda *_a, **_k: SimpleNamespace(
+            raise_for_status=lambda: None, json=lambda: {"order": _kalshi_order("resting", "0", "sell")})
+        kalshi.looked_up = _kalshi_order("resting", "0", "sell")
+        trader, sell, post = kalshi, lambda: kalshi.sell("T", 10, 50), kalshi._http.post
+    assert sell()["status"] == "submitted"
+    assert sell()["status"] == "blocked"
+    assert post.call_count == 1 and trader
 
 
 def test_selling_more_than_is_held_is_refused(polymarket, kalshi, switch):
@@ -357,13 +501,39 @@ def test_selling_more_than_is_held_is_refused(polymarket, kalshi, switch):
 
 
 def test_polymarket_resting_order_is_reserved_then_taken_over(polymarket, switch):
-    polymarket._client.get_order.return_value = _poly("0", "LIVE")
+    _poly(polymarket, "0", "LIVE")
     assert polymarket.buy("cid", "Yes", 10)["status"] == "submitted"
     assert (_book(switch).exposure(), _daily(switch), _book(switch).holdings) == (10.0, 0.0, {})
-    polymarket._client.get_order.return_value = _poly("8", "CANCELED")
+    _poly(polymarket, "8", "CANCELED")
     polymarket.buy("cid", "Yes", 10)
-    assert _book(switch).holdings["polymarket:cid"] == {"qty": 16.0, "cost": 8.0}
+    fee = 16 * 0.07 * 0.25
+    assert _book(switch).holdings["polymarket:cid"] == {"qty": 16.0, "cost": pytest.approx(8.0 + fee)}
     assert _daily(switch) == 0.0
+
+
+def test_polymarket_counts_its_trades_at_their_price_less_the_highest_fee(polymarket, switch):
+    maker = {"taker_order_id": "else", "status": "TRADE_STATUS_CONFIRMED", "maker_orders": [
+        {"order_id": "p1", "matched_amount": "12", "price": "0.5", "fee_rate_bps": "0"},
+        {"order_id": "other", "matched_amount": "99", "price": "0.5"}]}
+    taker = {"taker_order_id": "p1", "status": "CONFIRMED", "size": "8", "price": "0.4", "fee_rate_bps": "1000"}
+    failed = {**taker, "status": "FAILED"}
+    _poly(polymarket, "20", "MATCHED", trades=[maker, taker, failed])
+    polymarket.buy("cid", "Yes", 10)
+    cost = 12 * 0.5 + 12 * 0.07 * 0.25 + 8 * 0.4 + 8 * 0.1 * 0.24
+    assert _book(switch).holdings["polymarket:cid"]["cost"] == pytest.approx(cost)
+    _poly(polymarket, "20", "MATCHED", side="SELL", price="0.6")
+    polymarket.sell("cid", "Yes", 20)
+    assert _daily(switch) == pytest.approx(12 - 20 * 0.07 * 0.24 - cost)
+
+
+@pytest.mark.parametrize("trades", [
+    [], [{"taker_order_id": "p1", "size": "20", "price": "0.5", "status": "MINED"}],
+    [{"taker_order_id": "p1", "size": "20", "price": "0.6", "status": "CONFIRMED"}],
+])
+def test_polymarket_order_stays_open_until_its_trades_are_final_and_fit(polymarket, switch, trades):
+    _poly(polymarket, "20", "MATCHED", trades=trades)
+    polymarket.buy("cid", "Yes", 10)
+    assert len(_book(switch).orders) == 1 and _daily(switch) == 0.0
 
 
 def test_polymarket_refusal_and_timeout(polymarket, switch):
@@ -379,19 +549,18 @@ def test_kalshi_counts_fills_and_fees_only(kalshi, switch):
     kalshi.buy("T", "yes", 10, 50)
     assert _book(switch).holdings == {"kalshi:T:yes": {"qty": 10.0, "cost": pytest.approx(5.18)}}
     assert _daily(switch) == 0.0
-    kalshi._http.post.return_value.json.return_value = {"order": _kalshi_order()}
+    kalshi.fills = [_kalshi_fill("4", "0.42", "0.05"), _kalshi_fill("6", "0.40", "0.05", "f2"), _kalshi_fill(order="k9", fill="f3")]
     kalshi.sell("T", 10, 40)
-    assert _daily(switch) == pytest.approx(4.0 - 0.18 - 5.18)
+    assert _daily(switch) == pytest.approx(4 * 0.42 + 6 * 0.40 - 0.10 - 5.18), "the better price counts"
 
 
-def test_kalshi_answer_without_fills_stays_unresolved_until_looked_up(kalshi, switch):
-    kalshi._http.post.return_value.json.return_value = {"order": {"order_id": "k1", "status": "executed"}}
+def test_kalshi_fills_that_do_not_add_up_stay_unresolved_until_looked_up(kalshi, switch):
+    kalshi.fills = [_kalshi_fill("4")]
     kalshi.buy("T", "yes", 10, 50)
     assert _book(switch).unresolved()
-    kalshi._http.get.return_value.json.return_value = {"order": _kalshi_order(status="canceled", count="0", cost="0")}
-    kalshi._http.post.return_value.json.return_value = {"order": _kalshi_order()}
+    kalshi.looked_up, kalshi.fills = _kalshi_order(status="canceled"), [_kalshi_fill()]
     assert kalshi.buy("T", "yes", 10, 50)["status"] == "submitted"
-    assert _book(switch).orders == {}
+    assert _book(switch).orders == {} and _book(switch).holdings["kalshi:T:yes"]["qty"] == 20
 
 
 def test_pmxt_stays_reserved_and_a_sale_waits_for_a_person(pmxt_trader, switch):
@@ -433,8 +602,9 @@ def test_robinhood_buy_is_stopped_and_close_is_not(robinhood, stopped):
     out = trader.open_position("BTC", "LONG", 30)
     assert (out["status"], out["guard"]) == ("blocked", "kill_switch")
     assert _posts(session) == []
-    assert trader.close_position("BTC")["status"] == "submitted"
-    assert [p["side"] for p in _posts(session)] == ["sell"]
+    down = stopped._store.down
+    assert trader.close_position("BTC")["status"] == ("blocked" if down else "submitted")
+    assert [p["side"] for p in _posts(session)] == ([] if down else ["sell"])
 
 
 def test_robinhood_submitted_is_not_filled(robinhood, switch):
@@ -509,8 +679,9 @@ def test_solana_buy_is_stopped_and_covered_sell_is_not(stopped):
         send()
     http.post.assert_not_called()
     http, send = _swap(SOL_MINT, USDC_MINT)
-    send()
-    http.post.assert_called_once()
+    with _sales_need_the_book(stopped):
+        send()
+    assert http.post.call_count == (0 if stopped._store.down else 1)
 
 
 def test_solana_swap_without_a_dollar_side_and_oversell_are_refused(switch):

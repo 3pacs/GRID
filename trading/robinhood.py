@@ -867,10 +867,10 @@ class RobinhoodCryptoTrader:
             yield done
 
     def _submit(self, order: dict[str, Any], context: dict[str, Any], force_dry_run: bool = False,
-                held: float | None = None) -> dict[str, Any]:
+                held: Callable[[], float] | None = None) -> dict[str, Any]:
         """Send *order* when live; otherwise return it as a dry run.
 
-        *held* is the quantity Robinhood says can be sold, for a sell. A live
+        *held* reads the quantity Robinhood says can be sold, for a sell. A live
         order whose answer never came returns ``unknown``: it may have gone
         through and is never sent again under its idempotency key.
 
@@ -894,7 +894,7 @@ class RobinhoodCryptoTrader:
                 worst = max(context["executable_price"], context["ask"] * (1 + self.limit_slippage_bps / 10000.0))
                 ticket = begin_order("robinhood", order["symbol"], usd=qty * worst, ref=order["client_order_id"])
             else:
-                ticket = begin_order("robinhood", order["symbol"], sell_qty=qty, held_qty=held,
+                ticket = begin_order("robinhood", order["symbol"], sell_qty=qty, held=held,
                                      ref=order["client_order_id"])
         except OrderBlocked as exc:
             return {"status": "blocked", "guard": "kill_switch", "order": order, **context, "error": str(exc)}
@@ -920,6 +920,10 @@ class RobinhoodCryptoTrader:
         return {"status": "submitted", "order_id": result.get("id"), "state": result.get("state"),
                 "order": order, **context, "raw_response": result,
                 "timestamp": datetime.now(timezone.utc).isoformat()}
+
+    def _available(self, symbol: str) -> float:
+        """What Robinhood says can be sold of a symbol now."""
+        return sum(float(p["available"]) for p in self.get_positions() if p["symbol"] == symbol)
 
     @staticmethod
     def _take_fill(ticket: OrderTicket, row: dict[str, Any]) -> bool:
@@ -1141,7 +1145,7 @@ class RobinhoodCryptoTrader:
                 self.risk_store.touch(self.venue, risk["equity_usd"], utc_today(), increment_order=True)
 
         result = self._submit(order, context, force_dry_run=force_dry_run,
-                              held=float(held["available"]) if held else None)
+                              held=lambda: self._available(symbol))
 
         if not force_dry_run:
             self._record_and_settle(wallet=wallet, symbol=symbol, side=side, direction=direction,
@@ -1226,7 +1230,7 @@ class RobinhoodCryptoTrader:
         log.info("Robinhood close {s} — {q} [{m}]", s=symbol, q=context["quantity"], m=self.mode)
 
         result = self._submit(order, context, force_dry_run=force_dry_run,
-                              held=float(held["available"]) if held else None)
+                              held=lambda: self._available(symbol))
 
         if not force_dry_run:
             self._record_and_settle(wallet=wallet, symbol=symbol, side="sell", direction="CLOSE",

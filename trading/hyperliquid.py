@@ -25,6 +25,19 @@ from trading.order_gate import OrderBlocked, OrderTicket, begin_order, order_blo
 _SLIPPAGE = 0.05
 
 
+def _last_fill_time(fills: list[dict[str, Any]], size: float) -> int | None:
+    """When a coin's newest fill happened, if ``size`` is the position it left. Otherwise None."""
+    def same(a: float, b: float) -> bool:
+        return abs(a - b) <= max(abs(a), abs(b)) * 1e-6 + 1e-12
+
+    newest = max(f["time"] for f in fills)
+    # Fills of one moment have no order of their own: the last one's position is where no other starts.
+    group = [(float(f["startPosition"]), float(f["startPosition"]) + float(f["sz"]) * (1 if f["side"] == "B" else -1))
+             for f in fills if f["time"] == newest]
+    ends = [after for _, after in group if not any(same(after, start) for start, _ in group)]
+    return newest if len(ends) == 1 and same(ends[0], size) else None
+
+
 class HyperliquidTrader:
     """Trade perpetual futures on Hyperliquid DEX.
 
@@ -381,41 +394,41 @@ class HyperliquidTrader:
             return
         if result.get("status") != "ok" or "error" in fill:
             ticket.refused()
-        elif isinstance(fill.get("filled"), dict) and fill["filled"].get("oid") is not None:
-            self._settle(ticket, fill["filled"]["oid"], (0.0, 0.5, 1.0))
+        elif isinstance(fill.get("filled"), dict) and {"oid", "totalSz"} <= set(fill["filled"]):
+            self._settle(ticket, f"{fill['filled']['oid']}/{fill['filled']['totalSz']}", (0.0, 0.5, 1.0))
         else:
             ticket.unknown("the answer names no fill")
 
-    def _settle(self, ticket: OrderTicket, oid: Any, waits: tuple[float, ...]) -> None:
-        """Take an order's result from the venue's own fills, and the position it left.
+    def _settle(self, ticket: OrderTicket, ref: str, waits: tuple[float, ...]) -> None:
+        """Take an order's result from the venue's own fills, and the position after them.
 
-        The closed P&L less fees also covers an opening order that cut an
-        opposite position. Fills can lag the order by a moment. When they do
-        not show up, the order stays unresolved and the next open looks again.
+        ``ref`` is the order's id and filled size. The closed P&L less fees
+        also covers an opening order that cut an opposite position. Fills can
+        lag the order by a moment. When they do not show up, the order stays
+        unresolved and the next open looks again.
         """
-        coin = ticket.market.split(":", 1)[1]
+        coin, (oid, total) = ticket.market.split(":", 1)[1], ref.split("/")
         for wait in waits:
             time.sleep(wait)
             try:
-                rows = {f["tid"]: f for f in self.info.user_fills(self.address) if str(f.get("oid")) == str(oid)}
-                state = self.info.user_state(self.address)
+                state = self.info.user_state(self.address)  # before the fills, so that none of its fills is missing
+                fills = {f["tid"]: f for f in self.info.user_fills(self.address) if f["coin"] == coin}
+                own = [f for f in fills.values() if str(f["oid"]) == oid]
+                if abs(sum(float(f["sz"]) for f in own) - float(total)) > float(total) * 1e-6:
+                    continue
                 held = next((p["position"] for p in state["assetPositions"] if p["position"]["coin"] == coin), None)
-                # ``startPosition`` and ``sz`` of the last fill must agree with the position, or a fill is missing.
-                last = max(rows.values(), key=lambda f: (f["time"], f["tid"]), default=None)
-                if last is None:
-                    continue
                 size = float(held["szi"]) if held else 0.0
-                after = float(last["startPosition"]) + float(last["sz"]) * (1 if last["side"] == "B" else -1)
-                if abs(size - after) > max(abs(size), abs(after)) * 1e-6 + 1e-12:
+                at = _last_fill_time(list(fills.values()), size)
+                if at is None or at > state["time"]:
                     continue
-                result = sum(float(f["closedPnl"]) - float(f.get("fee", 0)) for f in rows.values())
+                result = sum(float(f["closedPnl"]) - float(f.get("fee", 0)) for f in own)
                 cost = abs(size) * float(held["entryPx"]) if size else 0.0
             except Exception as e:  # noqa: BLE001 — the order is done; it stays unresolved
                 log.warning("Hyperliquid result lookup failed: {e}", e=type(e).__name__)
                 continue
-            ticket.finished(result, qty=abs(size), cost=cost)
+            ticket.finished(result, qty=abs(size), cost=cost, at=at)
             return
-        ticket.unknown("its fills did not show up", ref=str(oid))
+        ticket.unknown("its fills did not show up", ref=ref)
 
     def _settle_earlier(self) -> None:
         """Look again for the result of orders whose fills had not shown up."""

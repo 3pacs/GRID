@@ -3580,7 +3580,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `contracts`, `dataclasses`, `datetime`, `decimal`, `journal`, `json`, `loguru`, `physics`, `sqlalchemy`, `trading`, `typing`
 **Imported by:** `api/routers/trade_tickets.py`
 
-#### `trading/hyperliquid.py` — 413 LOC
+#### `trading/hyperliquid.py` — 497 LOC
 **Docstring:** Hyperliquid perp trading integration.
 **Functions:** `HyperliquidTrader`, `get_hyperliquid_trader`
 **Reads:** `__future__`, `config`, `datetime`, `eth_account`, `hyperliquid`, `loguru`, `typing`
@@ -3598,7 +3598,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `datetime`, `json`, `llm`, `loguru`, `sqlalchemy`, `typing`, `yfinance`
 **Imported by:** `alerts/hundredx_digest.py`, `api/routers/trading.py`, `intelligence/scheduler.py`
 
-#### `trading/order_gate.py` — 155 LOC
+#### `trading/order_gate.py` — 185 LOC
 **Docstring:** The one stop between GRID and a venue: the overall kill switch, asked right before every order.
 **Functions:** `OrderBlocked`, `OrderTicket`, `begin_order`, `order_block_reason`, `unfinished_orders`
 **Reads:** `oracle.breaker_store`, `oracle.order_book`, `oracle.risk`
@@ -3616,7 +3616,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `dataclasses`, `loguru`, `os`, `pandas`, `pathlib`, `sqlalchemy`, `statistics`, `typing`
 **Imported by:** `api/routers/prediction_backtest.py`
 
-#### `trading/prediction_markets.py` — 619 LOC
+#### `trading/prediction_markets.py` — 785 LOC
 **Docstring:** GRID Prediction Market Integration — Polymarket + Kalshi.
 **Functions:** `PolymarketTrader`, `KalshiTrader`
 **Reads:** `__future__`, `config`, `httpx`, `loguru`, `py_clob_client`, `time`, `typing`
@@ -3627,7 +3627,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Functions:** `PmxtTrader`
 **Reads:** `__future__`, `config`, `loguru`, `pmxt`, `typing`
 
-#### `trading/robinhood.py` — 1385 LOC
+#### `trading/robinhood.py` — 1448 LOC
 **Docstring:** Robinhood Crypto trading integration (official key-signed API).
 **Functions:** `normalize_symbol`, `crypto_asset_code`, `cursor_from_next`, `load_signing_key`, `generate_keypair`, `sign_request`, `round_down_to_increment`, `format_quantity`, `format_price`, `deterministic_client_order_id`, `RobinhoodCryptoTrader`, `get_robinhood_trader`
 **Reads:** `__future__`, `alerts`, `base64`, `config`, `contextlib`, `cryptography`, `datetime`, `db`, `decimal`, `json`, `loguru`, `re`, `requests`, `sys`, `threading`, `time`, `trading`, `typing`, `urllib`, `uuid`
@@ -3709,7 +3709,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `dataclasses`, `datetime`, `httpx`, `loguru`, `typing`
 **Imported by:** `ingestion/solana/top_volume.py`, `trading/solana/__init__.py`, `trading/solana/deployer_registry.py`, `trading/solana/launch_monitor.py`
 
-#### `trading/solana/jupiter_client.py` — 278 LOC
+#### `trading/solana/jupiter_client.py` — 335 LOC
 **Docstring:** Jupiter API client for Solana token pricing and Ultra swaps.
 **Functions:** `JupiterError`, `SwapOrder`, `JupiterClient`
 **Reads:** `__future__`, `dataclasses`, `httpx`, `json`, `loguru`, `trading`, `typing`
@@ -3944,25 +3944,25 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `alerts`, `asyncio`, `config`, `datetime`, `html`, `loguru`, `math`, `re`, `typing`, `verification`
 **Imported by:** `oracle/run_cycle.py`
 
-#### `oracle/breaker_pending.py` — 111 LOC
+#### `oracle/breaker_pending.py` — 172 LOC
 **Docstring:** Stops and losses the database did not take, kept on disk until it does.
 **Functions:** `BreakerEvent`, `PendingEvents`
 **Reads:** `settings.GRID_KILL_SWITCH_DIR`
 **Imported by:** `oracle/breaker_store.py`, `oracle/risk.py`
 
-#### `oracle/breaker_store.py` — 186 LOC
+#### `oracle/breaker_store.py` — 190 LOC
 **Docstring:** Where the overall kill switch keeps its state, so a restart or a deploy cannot clear it.
 **Functions:** `BreakerState`, `BreakerStateUnavailable`, `BreakerStore`, `safe_error`
 **Reads:** `risk_breaker_state`
 **Writes:** `risk_breaker_state`, `risk_breaker_events`
 **Imported by:** `oracle/risk.py`, `scripts/kill_switch.py`
 
-#### `oracle/order_book.py` — 170 LOC
+#### `oracle/order_book.py` — 234 LOC
 **Docstring:** What GRID has at risk at each venue: orders whose outcome is open, and holdings at cost.
-**Functions:** `OrderBook`, `OrderRefused`, `check_book`
+**Functions:** `OrderBook`, `OrderRefused`, `check_book`, `check_holdings`, `new_book`
 **Imported by:** `oracle/breaker_store.py`, `oracle/risk.py`, `scripts/kill_switch.py`, `trading/order_gate.py`
 
-#### `oracle/risk.py` — 831 LOC
+#### `oracle/risk.py` — 915 LOC
 **Docstring:** GRID pre-trade risk gate (circuit breaker / kill switch).
 **Functions:** `RiskCheckResult`, `CircuitBreakerConfig`, `RiskEvent`, `StopNotConfirmed`, `CircuitBreaker`, `get_global_circuit_breaker`, `reset_global_circuit_breaker`
 **Reads:** `__future__`, `dataclasses`, `datetime`, `loguru`, `typing`

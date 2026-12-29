@@ -3,11 +3,19 @@
     python scripts/kill_switch.py status
     python scripts/kill_switch.py on  --by anik --reason "why"
     python scripts/kill_switch.py off --by anik --reason "why"
+    python scripts/kill_switch.py opening --holdings FILE --by anik --reason "why"
     python scripts/kill_switch.py settle KEY --pnl -12.50 --by anik --reason "why"
+
+``opening`` is needed once, before the first real order: FILE is JSON with
+everything held at every venue, such as
+``{"robinhood:BTC-USD": {"qty": 0.01, "cost": 600}}``, or ``{}`` for nothing.
+Let orders that are still open at a venue finish or cancel them before.
 
 ``status`` also lists open orders and holdings. ``settle`` is for one whose
 end GRID cannot see: KEY is the order's id or the holding's market, and
 ``--pnl`` the profit or loss it made, which counts toward the loss limits.
+
+Run it as the user that runs the GRID services.
 
 The state is one database row, so a change reaches every GRID process at its
 next check and stays through restarts and deploys. ``off`` also works when the
@@ -46,6 +54,10 @@ def main(argv: list[str] | None = None) -> int:
     settle.add_argument("--pnl", required=True, type=float)
     settle.add_argument("--by", required=True)
     settle.add_argument("--reason", required=True)
+    opening = sub.add_parser("opening")
+    opening.add_argument("--holdings", required=True, type=Path)
+    opening.add_argument("--by", required=True)
+    opening.add_argument("--reason", required=True)
     args = parser.parse_args(argv)
 
     breaker = get_global_circuit_breaker()
@@ -54,11 +66,16 @@ def main(argv: list[str] | None = None) -> int:
             breaker.activate_kill_switch(args.reason, by=args.by)
         elif args.command == "off":
             breaker.reset_kill_switch(args.reason, by=args.by)
+        elif args.command == "opening":
+            holdings = json.loads(args.holdings.read_text(encoding="utf-8"))
+            breaker.change_order_book(
+                lambda book: book.open_with(holdings), reason=args.reason, market="opening", by=args.by,
+            )
         elif args.command == "settle":
             breaker.change_order_book(
                 lambda book: book.settle(args.key, args.pnl), reason=args.reason, market=args.key, by=args.by,
             )
-    except OrderRefused as exc:
+    except (OrderRefused, OSError, ValueError) as exc:
         print(f"NOT CHANGED: {exc}", file=sys.stderr)
         return 2
     except BreakerStateUnavailable as exc:

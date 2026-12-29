@@ -9,9 +9,10 @@ The exposure limit saw one order at a time. ``oracle.order_book`` now reserves
 each real order before it is sent and keeps holdings at cost, in the same row
 and under the same lock as the kill switch.
 
-upgrade() adds the column, empty, and allows the new event kind ``order``. The
-book starts empty: real holdings from before this revision are not in it, so
-selling one asks a person for its result (``scripts/kill_switch.py settle``).
+upgrade() adds the column and allows the new event kind ``order``. The book
+starts empty and not opened: this revision cannot know what is held at each
+venue. New real orders stay blocked until a person has entered it with
+``scripts/kill_switch.py opening``. Exits and paper trades are not.
 
 downgrade() keeps the column. Dropping it would forget open orders.
 """
@@ -24,10 +25,11 @@ branch_labels = None
 depends_on = None
 
 STATEMENTS = (
-    "ALTER TABLE risk_breaker_state ADD COLUMN IF NOT EXISTS order_book JSONB NOT NULL DEFAULT '{}'",
+    "ALTER TABLE risk_breaker_state ADD COLUMN IF NOT EXISTS order_book JSONB NOT NULL "
+    "DEFAULT '{\"orders\": {}, \"holdings\": {}, \"opened\": false}'",
     "ALTER TABLE risk_breaker_events DROP CONSTRAINT IF EXISTS risk_breaker_events_kind_check",
     "ALTER TABLE risk_breaker_events ADD CONSTRAINT risk_breaker_events_kind_check "
-    "CHECK (kind IN ('stop', 'reset', 'outcome', 'order'))",
+    "CHECK (kind IN ('stop', 'reset', 'outcome', 'folder', 'order'))",
 )
 
 

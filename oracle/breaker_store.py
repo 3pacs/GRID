@@ -28,7 +28,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
 from oracle.breaker_pending import BreakerEvent, PendingEvents
-from oracle.order_book import OrderRefused, check_book
+from oracle.order_book import OrderRefused, check_book, new_book
 
 MISSING_STATE_REASON = "saved kill switch state was missing"
 
@@ -36,11 +36,11 @@ _TIMEOUTS = text(
     "SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '5s', true)"
 )
 _READ = text(
-    "SELECT halted, halt_reason, last_halt_at, pnl_day, daily_pnl, total_pnl, positions, order_book, "
+    "SELECT halted, halt_reason, last_halt_at, pnl_day, daily_pnl, total_pnl, positions, order_book, folder_ready, "
     "changed_by, updated_at FROM risk_breaker_state WHERE id = 1"
 )
 _LOCK = text(
-    "SELECT halted, halt_reason, last_halt_at, pnl_day, daily_pnl, total_pnl, positions, order_book, "
+    "SELECT halted, halt_reason, last_halt_at, pnl_day, daily_pnl, total_pnl, positions, order_book, folder_ready, "
     "changed_by, updated_at FROM risk_breaker_state WHERE id = 1 FOR UPDATE"
 )
 _CREATE_STOPPED = text(
@@ -50,7 +50,8 @@ _CREATE_STOPPED = text(
 _WRITE = text(
     "UPDATE risk_breaker_state SET halted = :halted, halt_reason = :halt_reason, "
     "last_halt_at = :last_halt_at, pnl_day = :pnl_day, daily_pnl = :daily_pnl, "
-    "total_pnl = :total_pnl, positions = CAST(:positions AS JSONB), order_book = CAST(:order_book AS JSONB), changed_by = :changed_by, "
+    "total_pnl = :total_pnl, positions = CAST(:positions AS JSONB), "
+    "order_book = CAST(:order_book AS JSONB), folder_ready = :folder_ready, changed_by = :changed_by, "
     "updated_at = NOW() WHERE id = 1"
 )
 
@@ -77,7 +78,8 @@ class BreakerState:
     daily_pnl: float = 0.0
     total_pnl: float = 0.0
     positions: dict[str, dict[str, float]] = field(default_factory=dict)
-    order_book: dict[str, Any] = field(default_factory=dict)  # oracle.order_book.OrderBook
+    order_book: dict[str, Any] = field(default_factory=new_book)  # oracle.order_book.OrderBook
+    folder_ready: bool = False  # the folder of unsaved stops was made (oracle/breaker_pending.py)
     changed_by: str = ""
     updated_at: datetime | None = None
 
@@ -123,6 +125,7 @@ def _state_from_row(row: Any) -> BreakerState:
         total_pnl=float(row.total_pnl),
         positions=parsed,
         order_book=row.order_book,
+        folder_ready=row.folder_ready,
         changed_by=row.changed_by or "",
         updated_at=row.updated_at,
     ))
@@ -172,6 +175,7 @@ class BreakerStore:
                     "total_pnl": state.total_pnl,
                     "positions": json.dumps(state.positions, allow_nan=False),
                     "order_book": json.dumps(state.order_book, allow_nan=False),
+                    "folder_ready": state.folder_ready,
                     "changed_by": state.changed_by,
                 })
             return state

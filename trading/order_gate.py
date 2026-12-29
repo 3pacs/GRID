@@ -16,6 +16,7 @@ added without one of the two.
 
 from __future__ import annotations
 
+import math
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -71,13 +72,18 @@ class OrderTicket:
         """It may or may not have gone through, or its result cannot be read."""
         self._step("unknown", lambda book: book.lose_track(self.id, why, ref))
 
-    def filled(self, qty: float, usd: float, *, done: bool) -> None:
-        """The venue's running totals for this order, fees included."""
-        self._step("filled", lambda book: book.fill(self.id, qty, usd, done))
+    def filled(self, qty: float, usd: float, *, done: bool, estimate: str = "") -> None:
+        """The venue's running totals for this order, fees included.
 
-    def finished(self, result: float, *, qty: float, cost: float) -> None:
-        """The venue's own profit or loss for it, and the position it left."""
-        self._step("finished", lambda book: book.finish(self.id, result, qty, cost))
+        ``estimate`` says what in ``usd`` is a worst case and not the venue's
+        own number. It is saved with the event.
+        """
+        what = f"filled (estimate: {estimate})" if estimate else "filled"
+        self._step(what, lambda book: book.fill(self.id, qty, usd, done))
+
+    def finished(self, result: float, *, qty: float, cost: float, at: float) -> None:
+        """The venue's own profit or loss for it, and the position it left at time ``at``."""
+        self._step("finished", lambda book: book.finish(self.id, result, qty, cost, at))
 
     def failed(self, exc: BaseException) -> str:
         """Sending raised ``exc``. Return ``rejected`` or ``unknown`` for the caller's result."""
@@ -98,21 +104,30 @@ class OrderTicket:
 
 def begin_order(
     venue: str, market: str, *, usd: float | None = None, sell_qty: float | None = None,
-    held_qty: float | None = None, reduce_only: bool = False, ref: str = "",
+    held: Callable[[], float] | None = None, reduce_only: bool = False, ref: str = "",
 ) -> OrderTicket:
     """Reserve and return a ticket for one real order, or raise :class:`OrderBlocked`.
 
     ``usd`` is the most a new position can cost. An exit is either
-    ``reduce_only``, enforced by the venue, or ``sell_qty`` out of the
-    ``held_qty`` that the venue itself reports. Exits go out while the switch
-    is on, because stopping them would hold GRID in a losing position.
+    ``reduce_only``, enforced by the venue, or ``sell_qty`` out of what
+    ``held`` returns: the quantity the venue itself reports. ``held`` is
+    called after the sale is reserved, so a sale by another process is either
+    in the venue's number or still reserved, never missed.
+
+    Exits go out while the switch is on, because stopping them would hold GRID
+    in a losing position. While the saved state is away only a ``reduce_only``
+    one does: without the reservations nothing else keeps two sales from using
+    the same holding.
     """
     side = "cut" if reduce_only else "sell" if sell_qty is not None else "buy"
     ticket = OrderTicket(str(uuid.uuid4()), f"{venue}:{market}")
+    others = 0.0
 
     def write(book: OrderBook) -> None:
+        nonlocal others
+        others = book.selling(ticket.market)
         book.open(ticket.id, venue=venue, market=ticket.market, side=side, usd=usd or 0.0,
-                  qty=sell_qty or 0.0, held=held_qty, ref=ref)
+                  qty=sell_qty or 0.0, ref=ref)
 
     try:
         breaker = get_global_circuit_breaker()
@@ -122,8 +137,11 @@ def begin_order(
             try:
                 breaker.change_order_book(write, reason=f"exit {ticket.id}", market=ticket.market)
             except BreakerStateUnavailable:
-                write(OrderBook())  # the quantity check still holds
+                if side == "sell":
+                    raise
                 _exit_without_record(breaker, ticket)
+            if side == "sell":
+                _check_held(ticket, sell_qty, held, others)
     except OrderRefused as exc:
         reason = str(exc)
     except Exception as exc:  # noqa: BLE001 — a broken switch blocks, it never lets through
@@ -132,6 +150,18 @@ def begin_order(
         return ticket
     log.warning("Overall kill switch blocked a {m} order — {r}", m=ticket.market, r=reason)
     raise OrderBlocked(f"Blocked by the overall kill switch: {reason}")
+
+
+def _check_held(ticket: OrderTicket, qty: float, held: Callable[[], float] | None, others: float) -> None:
+    """Take back a reserved sale that the holding does not cover."""
+    try:
+        free = float(held()) - others if held else math.nan
+    except Exception:
+        ticket.refused()
+        raise
+    if not qty <= free * (1 + 1e-9):  # also false for NaN
+        ticket.refused()
+        raise OrderRefused(f"sells more {ticket.market} than the venue says is held and not already being sold")
 
 
 def _exit_without_record(breaker: Any, ticket: OrderTicket) -> None:

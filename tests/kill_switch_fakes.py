@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import tempfile
+from pathlib import Path
 
 from oracle.breaker_pending import PendingEvents
 from oracle.breaker_store import BreakerState, BreakerStateUnavailable
@@ -14,11 +15,14 @@ class FakeStore:
 
     def __init__(self, down: bool = False) -> None:
         self.row = BreakerState()
+        self.row.order_book["opened"] = True
         self.down = down
         self.write_down = False  # reads work, writes do not
         self.saved_ids: set[str] = set()
         self._folder = tempfile.TemporaryDirectory(prefix="kill-switch-")
-        self.pending = PendingEvents(self._folder.name)
+        self.pending = PendingEvents(Path(self._folder.name) / "pending")
+        self.pending.create()
+        self.row.folder_ready = True
 
     def read(self) -> BreakerState:
         if self.down:

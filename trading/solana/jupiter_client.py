@@ -269,7 +269,7 @@ class JupiterClient:
             ticket = begin_order("solana", order.output_mint, usd=order.in_amount / 10**_USDC_DECIMALS)
         elif order.output_mint == USDC_MINT:
             ticket = begin_order(
-                "solana", order.input_mint, sell_qty=order.in_amount, held_qty=self._held(wallet.address, order.input_mint),
+                "solana", order.input_mint, sell_qty=order.in_amount, held=lambda: self._held(wallet.address, order.input_mint),
             )
         else:
             raise OrderBlocked("Neither side of this swap is USDC, so the limits have no dollar value for it")

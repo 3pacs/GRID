@@ -109,6 +109,8 @@ def test_a_reset_restores_a_lost_row(migrated):
 def test_losses_recorded_at_the_same_time_are_all_counted(migrated):
     engine, upgrade = migrated
     upgrade()
+    assert not _buy(engine, str(uuid.uuid4()), 1.0), "what was held before is not entered yet"
+    _open_book(engine)
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda _: _new_process(engine).record_outcome("GROWTH", pnl=-100.0), range(24)))
     assert _new_process(engine).get_status()["daily_pnl"] == -2_400.0
@@ -157,7 +159,8 @@ def test_a_loss_whose_commit_answer_was_lost_counts_once(migrated):
     "pnl_day = 'infinity'",
     "total_pnl = 'infinity'",
     """order_book = '{"orders": {}}'""",
-    """order_book = '{"orders": {}, "holdings": {"a": {"qty": 1, "cost": -5}}}'""",
+    """order_book = '{"orders": {}, "holdings": {"a:b": {"qty": 1, "cost": -5}}, "opened": true}'""",
+    "order_book = '{}'", "order_book = 'null'", "order_book = '[]'", "order_book = 'false'",
 ])
 def test_saved_values_that_make_no_sense_stop(migrated, bad):
     engine, upgrade = migrated
@@ -166,9 +169,13 @@ def test_saved_values_that_make_no_sense_stop(migrated, bad):
     assert _new_process(engine).get_status()["state_readable"] is False
 
 
+def _open_book(engine) -> None:
+    _new_process(engine).change_order_book(lambda b: b.open_with({}), reason="nothing held", market="opening", by="anik")
+
+
 def _buy(engine, order_id: str, usd: float) -> bool:
     def write(book):
-        book.open(order_id, venue="v", market="v:X", side="buy", usd=usd, qty=0.0, held=None, ref="")
+        book.open(order_id, venue="v", market="v:X", side="buy", usd=usd, qty=0.0, ref="")
 
     try:
         _new_process(engine).reserve_order(write, usd=usd, reason="open", market="v:X")
@@ -180,8 +187,10 @@ def _buy(engine, order_id: str, usd: float) -> bool:
 def test_orders_sent_at_the_same_time_share_one_limit(migrated):
     engine, upgrade = migrated
     upgrade()
+    assert not _buy(engine, str(uuid.uuid4()), 1.0), "what was held before is not entered yet"
+    _open_book(engine)
     with ThreadPoolExecutor(8) as pool:
-        sent = list(pool.map(lambda i: _buy(engine, f"o{i}", 9_000.0), range(12)))
+        sent = list(pool.map(lambda i: _buy(engine, str(uuid.uuid4()), 9_000.0), range(12)))
     assert sum(sent) == 5, "five times $9,000 fit under $50,000"
     assert _new_process(engine).get_status()["orders_at_risk"] == 45_000.0
 
@@ -189,11 +198,13 @@ def test_orders_sent_at_the_same_time_share_one_limit(migrated):
 def test_an_order_step_is_saved_with_its_result(migrated):
     engine, upgrade = migrated
     upgrade()
-    assert _buy(engine, "a", 100.0)
-    _new_process(engine).change_order_book(lambda b: b.fill("a", 10, 90.0, True), reason="filled a", market="v:X")
+    _open_book(engine)
+    order = str(uuid.uuid4())
+    assert _buy(engine, order, 100.0)
+    _new_process(engine).change_order_book(lambda b: b.fill(order, 10, 90.0, True), reason="filled a", market="v:X")
     _new_process(engine).change_order_book(lambda b: b.settle("v:X", -90.0), reason="expired", market="v:X", by="anik")
     status = _new_process(engine).get_status()
     assert (status["daily_pnl"], status["orders_at_risk"]) == (-90.0, 0.0)
     with engine.connect() as conn:
-        rows = conn.execute(text("SELECT kind, changed_by, pnl FROM risk_breaker_events ORDER BY event_at")).all()
+        rows = conn.execute(text("SELECT kind, changed_by, pnl FROM risk_breaker_events WHERE kind = 'order' ORDER BY event_at OFFSET 1")).all()
     assert [tuple(r) for r in rows] == [("order", "order_gate", 0.0), ("order", "order_gate", 0.0), ("order", "anik", -90.0)]
