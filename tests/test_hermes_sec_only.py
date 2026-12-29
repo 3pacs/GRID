@@ -912,7 +912,13 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # claude/sffed-news-sentiment-20261229): one new PULLER_REGISTRY entry,
         # sf_fed_news_sentiment (daily, 300 s), and its comment line. No other
         # scheduler change. Needs reviewer acceptance like the prior pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','400f7dfe8299eeaa04ef5fd206d4da8ddf8dee97754e6ea8a59cb16acdd8eb6e'),(SCHED,'\nimport calendar\n','84a6489707d780be25059c3c99ccc06c1a59d55a5c3e742c7a90cb355c237ab4')]:
+        # SCHED re-pinned 84a64897 -> ac92fa4a and OPER 400f7dfe -> 86a13c66
+        # (2026-12-29, claude/hyperliquid-funding-20261229): one new
+        # PULLER_REGISTRY entry, hyperliquid (every 4 h, 180 s), and its comment
+        # line; the operator drops the matching skip_runtime stub from
+        # _SOURCE_EXTRAS, since the class now fits the runner. No other change.
+        # Needs reviewer acceptance like the prior pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','86a13c66e230e49864a6652cc63fc634cc34a4058466208ac1ec469fa804901e'),(SCHED,'\nimport calendar\n','ac92fa4ab2b505ef922fc534ef6b0614bd73bc1c8b6f514ca9e8e4c6990b190a')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)

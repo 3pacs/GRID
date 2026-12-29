@@ -428,10 +428,12 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
   day is dropped and counted (`off_session_rows_dropped`, which keeps the count and the newest five dates): a vendor can serve a carried bar on a holiday, and one
   extra row would shift every later 50-row window by a day. A session a ticker has no close for stays empty, so
   that ticker has no 50-session average until 50 full sessions follow and counts as not observed.
-- **Members.** Each day counts the members of that day, from `config/sp500_membership.json`. The file is read
-  once per record: the bytes hashed in the receipt are the members used, even if the file is replaced mid-read. A day past the
-  file's last known day (the later of `covers_to` and `checked_through`) has no members and no value. Nothing runs
-  the file's builder on a schedule yet, so that day moves only when someone runs it.
+- **Members.** Each day counts the members of that day, from the member file: the daily-refreshed runtime copy
+  when one is configured and sound, else the committed `config/sp500_membership.json` (see "Member file" below).
+  The file is read once per record: the bytes hashed in the receipt are the members used, even if the file is
+  replaced mid-read. A day past the file's last known day (the later of `covers_to` and `checked_through`) has no
+  members and no value. A daily timer moves that day once it is installed, on each day a fresh current list
+  agrees with the file; until then it moves only when someone runs the builder.
 - **Unknown, never guessed.** Below 95 % of members observed, the day has no value (478 of 503 passes, 477 does
   not). The variable then shows the last day that had one, and reads `stale` once that is more than 2 sessions old.
   In `source_lineage.member_panel`, `latest_session` gives the record's own session (member count, observed
@@ -442,7 +444,19 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
   tickers read, rows read on sessions, a sha256 over every one of those rows (series, date, value, source, pull
   time, known-at time and basis; by ticker, then date; a close later removed as a basis break is still counted
   and hashed), how many rows were pulled against modeled, the calendar, and the member
-  file's sha256, `covers_to` and `checked_through`. It is a fingerprint of what was selected, not custody.
+  file's sha256, `covers_to` and `checked_through`. `membership.origin` says which file was read (`runtime`,
+  `committed`, or `explicit` for a path a caller passed), `membership.file` names it, `membership.runtime` gives
+  the setting, what became of the runtime file (`used`, `not_configured`, `absent`, `unreadable`, `refused`,
+  `not_an_extension`, `older`), the reason and its sha256 when it was read, and `membership.committed_sha256`
+  is the committed file of the release that ran. With origin `explicit` neither `membership.runtime` nor
+  `membership.committed_sha256` is there: no choice was made. `membership.checked` is the file's own note of how
+  `checked_through` was confirmed: a hand run names the change history only; the daily refresh also carries
+  `current_list` (page, revision, revision time, sha256, member count) and the history's sha256 and last row.
+  It is a fingerprint of what was selected, not custody.
+- **Unconfirmed estimate, in the receipt only.** When sessions run past the file's last known day,
+  `source_lineage.member_panel.unconfirmed_estimate` gives the newest such session's breadth with the last known
+  members carried forward, and says what it assumes (no index change since that day). It is null otherwise. The
+  `breadth` variable never takes it: those sessions stay without a value, and the variable goes `stale`.
 - **The member file is a current view.** It keeps only its newest state: it does not say what it listed on an
   earlier day, and a change its source lists late rewrites days already read. The receipt says so (`view:
   current`). A live read may use it. A read that grades a past decision cannot prove these were the members GRID
@@ -457,6 +471,80 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
   recorded splits and 10 jumps were kept and listed, all more than 50 sessions old, so the reported value was the
   same with and without them. Rows written before market-state/8 have no `breadth`, and none is rewritten to
   add it.
+
+### Member file
+
+Two files hold the member list (`sp500-membership/1`: a start set plus dated changes).
+
+| File | Where | Changed by |
+|---|---|---|
+| committed | `config/sp500_membership.json`, in every release tree | a merge |
+| runtime | the path in `GRID_SP500_MEMBERSHIP_PATH` (`config.py`, `.env.example`; set in the server's env file only), outside the release tree | the daily refresh |
+
+- **Why a second file.** A deploy replaces the release tree with the committed files. A refresh written inside a
+  release would be lost at the next deploy, and a service running another release would never see it. The runtime
+  file outlives deploys; the committed file stays the reviewed base it grows from.
+- **Which one breadth reads** (`ingestion/sp500_membership.py`, `select`). The runtime file, when all of this
+  holds: the setting names a file that is there and readable; it passes its checks (version, dates, tickers, each
+  change applies to the members before it, 490 to 520 members throughout, nothing dated after today in New York);
+  it extends the committed file (the same start set, and the committed changes, unaltered, as the first of its
+  own); and its last known day is not before the committed file's. Otherwise the committed file, and the receipt
+  says why. A problem with the runtime file never fails the record. The checks cover the file's shape and
+  arithmetic, not its truth: a wrong name the source listed passes.
+- **A newer committed file wins.** When a merge appends to the committed file or rewrites its history, the runtime
+  file no longer extends it (or is older), so the committed file is read until the next refresh, which then starts
+  again from the committed file. The checked day a reader sees can therefore step back at such a deploy, to the
+  committed file's.
+- **The refresh** (`python scripts/build_sp500_membership.py --runtime`). It starts from the file a reader would
+  use now, downloads the change history, and works out any change after `covers_to`. It then downloads the current
+  list (the "List of S&P 500 companies" page, one revision through the MediaWiki API) and compares it, symbol for
+  symbol, with the history's last member set. Only when the two are equal does it append, move `checked_through`
+  to today (New York), check the result, and replace the runtime file in one step. It never writes the committed
+  file, never rebuilds history, and always downloads, so `checked_through` is never set from a local file and
+  never moves back. One JSON line says what happened, with both reads (`history`: sha256, last row; `current_list`:
+  revision, revision time, sha256).
+- **Why two sources.** The history is a hand-kept list of changes. A copy that is reachable and unchanged says
+  only that its keeper has listed nothing new; taken alone it would move `checked_through` every day while the
+  index changed, and stale breadth would read as fresh. The current list is the check on that. When they differ
+  the run is `unconfirmed`: nothing is appended, no day moves, and no change is dated from the current list (a
+  snapshot says who is in, not since when). The names on each side are in the JSON line. The usual cause is one
+  source ahead of the other by a day or two; the next run that finds them equal confirms. Both are kept by hand
+  and can be late together, so agreement is corroboration, not S&P's word: `view: current` still applies.
+- **A hand run is not corroborated.** The default mode, which writes the committed file for a reviewed merge,
+  still confirms from the history alone; its `checked` note has no `current_list`, which is how a reader tells the
+  two apart.
+
+  | Exit | Meaning | Runtime file |
+  |---|---|---|
+  | 0 | current: `written`, or `already_current` (confirmed today already) | new, or as it was |
+  | 2 | `not_configured` (blank, relative, missing directory, or a path in a release tree, the releases directory or a checkout), a refused flag, `committed_unreadable`, or `write_failed` | as it was |
+  | 3 | `source_unreachable`: the history or the current list (`which` says) | as it was |
+  | 4 | `source_refused`: the history fails the builder's checks or disagrees with the stored members; the current list cannot be read whole (no table, a row without one symbol, a repeat, a count outside 490 to 520); the result fails the reader's checks; or the result's `checked_through` would be before the stored file's (a stored day after today: a wrong clock, or a file something else wrote) | as it was |
+  | 5 | `unconfirmed`: the current list is not the history's last member set | as it was |
+
+- **Schedule.** `deploy/systemd/grid-sp500-membership.{service,timer}.template`: every day at 21:05Z and 22:35Z,
+  after every XNYS close, before the 21:15Z provisional record and the 23:15Z decision record, and on the session's
+  own New York day. The second run is the retry; after a good first run it writes nothing. Templates only: the
+  operator installs them (`docs/SERVER-SERVICES.md`). A systemd unit rather than a scheduler job, because the
+  scheduler is one long-running process on its own release that changes only at an activation, while a unit runs
+  from the live release each time, ends with its own exit status, and can be stopped alone.
+- **After a failed or unconfirmed run** nothing changes: readers keep the file they had, with its older checked
+  day. A session past that day has no members, so breadth reports the last session that has a value and reads
+  `stale` once that is more than 2 sessions old; the receipt's `unconfirmed_estimate` shows what the carried
+  members would give. The unit ends non-zero, so the failure shows in `systemctl --failed` and the journal.
+- **Who reads which file.**
+
+  | Reader | File | Why |
+  |---|---|---|
+  | `breadth` in the record; `features.true_breadth.sp500_members_on()` | runtime, else committed | it reads a day past the checked day as unknown, so it is the reader that goes stale |
+  | DIX writer (`ingestion/altdata/finra_dix.py`) | committed | it uses the last known members on later days, so a stale file costs it nothing until the index changes; its rows are written once and never rewritten, and they record only `membership_covers_to`, not which file. Moving it needs that receipt first |
+  | Tiingo routine list and backfill (`ingestion/tiingo_pull.py`, `scripts/tiingo_vs1_v3_backfill.py`) | committed | the list decides which symbols are requested from the provider every night; widening it from a downloaded file without a review is a capture change, the owner's to approve |
+  | edge-stream universes (`alpha_research/edge_stream/`, sealed trees included) | neither at run time | the lists are frozen in code; the test that re-derives them reads the committed file |
+
+- **What that leaves.** A member the runtime file adds is counted by breadth from its join date, but gets a
+  nightly close only if another list already requests it, or once the committed file has it. Until then it counts
+  as not observed. Breadth needs 95 % of members observed, so about 25 such names fit before it reads unknown.
+  The committed file still needs its occasional hand refresh for that reason, and for the DIX writer.
 
 ## Treasury dates (treasury-calendar/1, market-state/7, #1310)
 
@@ -545,7 +633,7 @@ The newspaper uncertainty proxy does not establish a market-moving shock, its ca
 ## DIX and dealer gamma
 
 DIX_d = Σ ShortVolume×close / Σ TotalVolume×close over day d's S&P 500 members (`config/sp500_membership.json`, built
-from fja05680/sp500 by `scripts/build_sp500_membership.py`, which appends new changes, keeps the stored history and records as `checked_through` the last day it downloaded the source and found nothing newer), FINRA's CNMS file and same-day Tiingo closes. Share
+from fja05680/sp500 by `scripts/build_sp500_membership.py`, which appends new changes, keeps the stored history and records as `checked_through` the last day it downloaded the source and found nothing newer; DIX reads this committed file, not the daily-refreshed runtime copy, see "Member file"), FINRA's CNMS file and same-day Tiingo closes. Share
 weights track SqueezeMetrics' published DIX at only 0.90 correlation; dollar weights at 0.997 over 2,083 days. Checked
 2026-11-05..11 against SqueezeMetrics to the third decimal. Backfill: `python -m ingestion.altdata.finra_dix --backfill
 2018-08-01 <yesterday>`; nightly: the smart-scheduler entry `finra_dix`.

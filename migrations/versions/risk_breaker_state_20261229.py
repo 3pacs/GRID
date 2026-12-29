@@ -1,7 +1,7 @@
 """Create ``risk_breaker_state``: the overall kill switch, kept across restarts.
 
 Revision ID: risk_breaker_state_20261229
-Revises: holdings_replace_20261228
+Revises: confidence_admin_cells_20261229
 
 Why
 ---
@@ -26,7 +26,7 @@ downgrade() keeps both tables. Dropping them would forget a stop.
 from alembic import op
 
 revision = "risk_breaker_state_20261229"
-down_revision = "holdings_replace_20261228"
+down_revision = "confidence_admin_cells_20261229"
 branch_labels = None
 depends_on = None
 

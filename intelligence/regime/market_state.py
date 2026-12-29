@@ -341,10 +341,10 @@ class _Reads:
         """
         if "__breadth__" not in self._memo:
             from features import true_breadth as TB
-            from ingestion.altdata.finra_dix import MEMBERSHIP_PATH, Membership
+            from ingestion import sp500_membership as MF
+            from ingestion.altdata.finra_dix import Membership
 
             start = self.as_of - timedelta(days=BREADTH_LOOKBACK_DAYS)
-            path = self.membership_path or MEMBERSHIP_PATH
             receipt: dict[str, Any] = {
                 "schema": MEMBER_PANEL_SCHEMA, "status": "unreadable", "as_of": self.as_of.isoformat(),
                 **({"as_of_ts": self.known_by.isoformat()} if self.known_by is not None else {}),
@@ -353,15 +353,25 @@ class _Reads:
                 "pit_qualified": False,
             }
             self.member_lineage = receipt
-            raw = path.read_bytes()
-            doc = json.loads(raw)
+            if self.membership_path is None:
+                # The refreshed runtime file when it is sound and not behind the committed one, else the committed
+                # file; the receipt says which, and why (ingestion/sp500_membership.py).
+                chosen = MF.select()
+                raw, doc, which = chosen.raw, chosen.doc, chosen.receipt()
+            else:                                   # a caller's own file: read as given, no choice to make
+                raw = self.membership_path.read_bytes()
+                doc = json.loads(raw)
+                which = {"file": self.membership_path.name, "origin": "explicit",
+                         "sha256": hashlib.sha256(raw).hexdigest()}
             membership = Membership(doc)
             receipt["membership"] = {
-                "file": "config/sp500_membership.json" if self.membership_path is None else path.name,
-                "sha256": hashlib.sha256(raw).hexdigest(), "version": doc.get("version"),
+                **which, "version": doc.get("version"),
                 "base_date": membership.base_date, "covers_to": membership.covers_to,
-                "checked_through": membership.checked_through, "view": "current",
-                "limitation": MEMBERSHIP_LIMITATION,
+                "checked_through": membership.checked_through,
+                # How that day was confirmed: the builder's own note (a hand run names the history source only;
+                # the daily refresh also names the current list it matched, with both hashes).
+                "checked": doc.get("checked") if isinstance(doc.get("checked"), dict) else None,
+                "view": "current", "limitation": MEMBERSHIP_LIMITATION,
             }
             _, _, days, calendar_id = xnys_sessions()
             sessions = [d for d in days if start <= d <= self.as_of]
@@ -432,6 +442,25 @@ class _Reads:
                 alt = TB.compute_true_breadth_panel(pd.DataFrame(without_jumps, index=sessions, dtype=float),
                                                     members_on=members_on, as_of=reported, sessions=sessions)
                 jump_estimate = _breadth_row(alt, reported)
+            # A session after the member file's last known day has no members and no value. The receipt, never
+            # the variable, also says what breadth would be there had the index not changed since that day.
+            carried = None
+            try:
+                last_known = MF.last_known_day(doc)
+            except ValueError:
+                last_known = None
+            past = [d for d in panel.index if last_known is not None and d > last_known]
+            if past:
+                def carried_on(d: date) -> Any:
+                    return membership.on(d) if d > last_known else members_on(d)
+
+                held = TB.compute_true_breadth_panel(frame, members_on=carried_on, as_of=self.as_of,
+                                                     sessions=sessions)
+                # The newest such session, with or without a value: its row says which (coverage, reason).
+                carried = {"assumes": f"no index change after {last_known.isoformat()}, the member file's "
+                                      "last known day; not confirmed",
+                           "sessions_past_last_known_day": len(past),
+                           "session": _breadth_row(held, past[-1])}
             receipt.update({
                 "status": "read", "calendar": calendar_id, "sessions": len(sessions),
                 "first_session": sessions[0].isoformat() if sessions else None,
@@ -457,6 +486,7 @@ class _Reads:
                 },
                 "latest_session": _breadth_row(panel),
                 "reported_session": _breadth_row(panel, reported) if reported is not None else None,
+                "unconfirmed_estimate": carried,
             })
             self._memo["__breadth__"] = panel
         return self._memo["__breadth__"]
@@ -1397,7 +1427,9 @@ def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, lis
     ``GRID_DESK_STATE_DB`` from settings; None means not configured. Either way a missing file leaves the group
     unavailable and the record still builds.
 
-    ``membership_path``: the S&P 500 member file ``breadth`` reads (``config/sp500_membership.json`` by default).
+    ``membership_path``: the S&P 500 member file ``breadth`` reads. By default the refreshed runtime file named by
+    ``GRID_SP500_MEMBERSHIP_PATH`` when it is sound and not behind ``config/sp500_membership.json``, else that
+    committed file (``ingestion.sp500_membership.select``); a path given here is read as it is.
     """
     if known_by is not None:
         if known_by.utcoffset() is None:
