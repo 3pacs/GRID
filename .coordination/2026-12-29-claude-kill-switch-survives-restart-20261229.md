@@ -18,5 +18,5 @@
         done
 
     Receipt, 2026-12-29, reading only: nothing installed can turn this switch on. The five GRID releases that running services use were searched, also where a service still runs older code than its settings name. No Python file differs from its commit in any of them. The only user of the breaker is `trading/trade_ticket_generator.py`, which reads it. Every other `record_outcome` is another class's own. This is the code on disk, not a look into process memory. So the row starts off.
-  - Overlap: #1951 also adds a migration on `holdings_replace_20261228` and a line to the PostgreSQL manifest. Whichever merges second points its `down_revision` at the other and adds up the counts.
+  - Overlap: #1951 is on main, so `risk_breaker_state_20261229` now follows `confidence_admin_cells_20261229`. #1963 is due before this and also adds a PostgreSQL test file, so its branch is merged in here and the manifest counts both.
   - Left: Codex's accept, the coordinator's ACK and Anik's yes.

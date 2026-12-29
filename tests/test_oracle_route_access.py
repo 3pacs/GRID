@@ -33,6 +33,8 @@ ORACLE_ROUTE_ACCESS: dict[tuple[str, str], tuple[str, str]] = {
         "capture notes for admin only"),
     ("POST", "/api/v1/oracle/publish"): ("public", "writes the request's own AstroGrid record; reads nothing private"),
     ("POST", "/api/v1/oracle/evolve"): ("admin", "maintenance write; summary built from private-inclusive state"),
+    ("GET", "/api/v1/oracle/admin-confidence"): (
+        "admin", "confidence cells learned from private-use forecasts too (intelligence/admin_confidence.py)"),
 }
 
 

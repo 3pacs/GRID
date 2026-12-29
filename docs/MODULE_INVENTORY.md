@@ -273,6 +273,13 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `collections`, `datetime`, `ingestion`, `intelligence`, `loguru`, `sqlalchemy`, `typing`
 **Imported by:** `intelligence/adapters/__init__.py`
 
+#### `intelligence/admin_confidence.py` — 232 LOC
+**Docstring:** Admin-only confidence cells: what the raw confidence has earned over every forecast.
+**Functions:** `build_admin_cells`, `read_admin_cells`
+**Reads:** `confidence_admin_cells`, `confidence_admin_builds`, `oracle_predictions` (private-use forecasts included, through `raw_confidence.fairly_graded_calls`)
+**Writes:** `confidence_admin_cells`, `confidence_admin_builds` (nothing a forecast reads)
+**Imported by:** `api/routers/oracle.py` (the admin-only route), `intelligence/confidence_calibration.py` (the nightly build)
+
 #### `intelligence/api_precompute.py` — 877 LOC
 **Docstring:** Background precompute for GRID's slowest read endpoints (W3-2).
 **Functions:** `Output`, `BuildContext`, `Job`, `build_regime_analogs`, `build_globe`, `build_influence`, `build_signals_snapshot`, `build_smart_heatmap`, `build_associations`, `build_cross_reference_narrative`, `build_architecture`, `build_patterns`, `build_money_map`, `build_levers`, `build_oracle_evidence`, `build_options_100x`, `job_for_key`, `due_reason`, `run_job`, `run_due`, `enabled`, `start_background_tick`, `describe`
@@ -382,7 +389,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `dataclasses`, `datetime`, `features`, `loguru`, `scripts`, `sqlalchemy`, `typing`
 **Imported by:** `intelligence/signal_provenance.py`
 
-#### `intelligence/confidence_calibration.py` — 392 LOC
+#### `intelligence/confidence_calibration.py` — 405 LOC
 **Docstring:** Per-model confidence reliability curves.
 **Functions:** `ensure_tables`, `CalibrationCurve`, `invalidate_cache`, `calibrate_confidence`, `calibrate_confidence_default`, `build_reliability_curves`, `main`
 **Reads:** `__future__`, `argparse`, `dataclasses`, `db`, `loguru`, `sqlalchemy`, `sys`, `typing`
@@ -926,10 +933,10 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `argparse`, `collections`, `config`, `db`, `json`, `loguru`, `numpy`, `os`, `requests`, `sentence_transformers`, `sklearn`, `sqlalchemy`, `sys`, `time`, `typing`
 **Imported by:** `intelligence/causation_graph.py`, `intelligence/causation_scoring.py`, `intelligence/forensics.py`, `intelligence/postmortem.py`, `intelligence/sleuth.py`, `intelligence/thesis_tracker.py`
 
-#### `intelligence/raw_confidence.py` — 256 LOC
+#### `intelligence/raw_confidence.py` — 284 LOC
 **Docstring:** What the Oracle's raw confidence has earned: a diagnostic that changes no call.
-**Functions:** `invalidate_cache`, `measured_rate`, `confidence_context`, `GradedCall`, `Cell`, `judge_cells`, `build_raw_cells`
-**Imported by:** `intelligence/confidence_calibration.py`, `oracle/engine.py`, `oracle/forecaster_adapter.py`
+**Functions:** `invalidate_cache`, `measured_rate`, `confidence_context`, `GradedCall`, `Cell`, `judge_cells`, `fairly_graded_calls`, `build_raw_cells`
+**Imported by:** `intelligence/admin_confidence.py`, `intelligence/confidence_calibration.py`, `oracle/engine.py`, `oracle/forecaster_adapter.py`
 
 #### `intelligence/reasoning_bank.py` — 623 LOC
 **Docstring:** GRID Intelligence — ReasoningBank-style memory layer.

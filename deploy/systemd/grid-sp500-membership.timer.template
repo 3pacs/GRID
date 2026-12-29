@@ -1,0 +1,19 @@
+# TEMPLATE — NOT INSTALLED, DISABLED BY DEFAULT. The operator installs it; see grid-sp500-membership.service.template.
+# Every day at 21:05Z and again at 22:35Z. 21:05Z is after every XNYS close (21:00Z in winter, 20:00Z in summer) and
+# before the 21:15Z provisional market-state record; both times are before the 23:15Z decision record, and both fall
+# on the same New York day as the session. The second run is the retry: when the first one succeeded it downloads,
+# finds the file already checked today and writes nothing. Weekends and holidays run too: the check is one download,
+# and a change the source lists over a weekend is then in the file before Monday's records.
+# Persistent=true: a run missed while the host was down is made at boot. That is safe at any hour, because the check
+# day is the New York day the run happens on, never the day it was due.
+[Unit]
+Description=Refresh the GRID S&P 500 member list daily after the close
+
+[Timer]
+OnCalendar=*-*-* 21:05:00 UTC
+OnCalendar=*-*-* 22:35:00 UTC
+Persistent=true
+Unit=grid-sp500-membership.service
+
+[Install]
+WantedBy=timers.target
