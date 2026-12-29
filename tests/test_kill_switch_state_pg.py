@@ -12,7 +12,8 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import create_engine, text
 
-from oracle.breaker_store import BreakerStore
+from oracle.breaker_pending import BreakerEvent, PendingEvents
+from oracle.breaker_store import BreakerStateUnavailable, BreakerStore
 from oracle.risk import CircuitBreaker
 
 MIGRATION = Path(__file__).resolve().parents[1] / "migrations/versions/risk_breaker_state_20261229.py"
@@ -24,7 +25,7 @@ def _no_mail(monkeypatch):
 
 
 @pytest.fixture
-def migrated(monkeypatch):
+def migrated(monkeypatch, tmp_path):
     db_url = os.environ.get("GRID_TEST_DB_URL")
     if not db_url:
         pytest.skip("GRID_TEST_DB_URL is not configured")
@@ -37,6 +38,7 @@ def migrated(monkeypatch):
     with admin.begin() as conn:
         conn.execute(text(f'CREATE SCHEMA "{schema}"'))
     engine = create_engine(admin.url, connect_args={"options": f"-csearch_path={schema}"})
+    engine.pending_dir = tmp_path / "kill-switch"
 
     def upgrade() -> None:
         with engine.begin() as conn:
@@ -53,7 +55,7 @@ def migrated(monkeypatch):
 
 
 def _new_process(engine) -> CircuitBreaker:
-    return CircuitBreaker(store=BreakerStore(lambda: engine))
+    return CircuitBreaker(store=BreakerStore(lambda: engine, PendingEvents(engine.pending_dir)))
 
 
 def _run(engine, sql: str) -> None:
@@ -114,3 +116,44 @@ def test_a_locked_row_stops_instead_of_hanging(migrated):
         conn.execute(text("LOCK TABLE risk_breaker_state IN ACCESS EXCLUSIVE MODE"))
         assert _new_process(engine).is_halted
     assert _new_process(engine).is_halted is False
+
+
+def test_a_failed_stop_reaches_a_new_process_and_then_the_database_once(migrated):
+    engine, upgrade = migrated
+    upgrade()
+    with engine.begin() as conn:
+        conn.execute(text("SELECT 1 FROM risk_breaker_state FOR UPDATE"))
+        with pytest.raises(BreakerStateUnavailable, match="every GRID process") as failed:
+            _new_process(engine).activate_kill_switch("stop now", by="anik")
+        assert "UPDATE" not in str(failed.value) and "SELECT" not in str(failed.value)
+        # The old row still says off and can be read; the file stops the others.
+        assert _new_process(engine).is_halted
+    assert _new_process(engine).get_status()["halt_reason"] == "stop now"
+    assert list(engine.pending_dir.glob("*.json")) == []
+    _new_process(engine).reset_kill_switch("fixed", by="anik")
+    assert _new_process(engine).is_halted is False
+
+
+def test_a_loss_whose_commit_answer_was_lost_counts_once(migrated):
+    engine, upgrade = migrated
+    upgrade()
+    event = BreakerEvent("outcome", "result of -100.00", "record_outcome", regime="X", pnl=-100.0)
+    breaker = _new_process(engine)
+    breaker._write(lambda: breaker._apply_outcome(event), event)
+    PendingEvents(engine.pending_dir).save(event)  # the caller never heard that it was saved
+    status = _new_process(engine).get_status()
+    assert status["daily_pnl"] == -100.0 and list(engine.pending_dir.glob("*.json")) == []
+
+
+@pytest.mark.parametrize("bad", [
+    """positions = '{"a": {"size": 1, "price": 0}}'""",
+    """positions = '{"a": {"size": 1e308, "price": 1e308}}'""",
+    """positions = '{"a": {"size": 1}}'""",
+    "pnl_day = 'infinity'",
+    "total_pnl = 'infinity'",
+])
+def test_saved_values_that_make_no_sense_stop(migrated, bad):
+    engine, upgrade = migrated
+    upgrade()
+    _run(engine, f"UPDATE risk_breaker_state SET {bad.replace(':', chr(92) + ':')}")
+    assert _new_process(engine).get_status()["state_readable"] is False

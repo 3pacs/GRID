@@ -3938,16 +3938,22 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `alerts`, `asyncio`, `config`, `datetime`, `html`, `loguru`, `math`, `re`, `typing`, `verification`
 **Imported by:** `oracle/run_cycle.py`
 
-#### `oracle/breaker_store.py` — 137 LOC
+#### `oracle/breaker_pending.py` — 111 LOC
+**Docstring:** Stops and losses the database did not take, kept on disk until it does.
+**Functions:** `BreakerEvent`, `PendingEvents`
+**Reads:** `settings.GRID_KILL_SWITCH_DIR`
+**Imported by:** `oracle/breaker_store.py`, `oracle/risk.py`
+
+#### `oracle/breaker_store.py` — 176 LOC
 **Docstring:** Where the overall kill switch keeps its state, so a restart or a deploy cannot clear it.
-**Functions:** `BreakerState`, `BreakerStateUnavailable`, `BreakerStore`
+**Functions:** `BreakerState`, `BreakerStateUnavailable`, `BreakerStore`, `safe_error`
 **Reads:** `risk_breaker_state`
-**Writes:** `risk_breaker_state`
+**Writes:** `risk_breaker_state`, `risk_breaker_events`
 **Imported by:** `oracle/risk.py`, `scripts/kill_switch.py`
 
-#### `oracle/risk.py` — 694 LOC
+#### `oracle/risk.py` — 762 LOC
 **Docstring:** GRID pre-trade risk gate (circuit breaker / kill switch).
-**Functions:** `RiskCheckResult`, `CircuitBreakerConfig`, `RiskEvent`, `CircuitBreaker`, `get_global_circuit_breaker`, `reset_global_circuit_breaker`
+**Functions:** `RiskCheckResult`, `CircuitBreakerConfig`, `RiskEvent`, `StopNotConfirmed`, `CircuitBreaker`, `get_global_circuit_breaker`, `reset_global_circuit_breaker`
 **Reads:** `__future__`, `dataclasses`, `datetime`, `loguru`, `typing`
 **Imported by:** `scripts/kill_switch.py`, `trading/trade_ticket_generator.py`
 
