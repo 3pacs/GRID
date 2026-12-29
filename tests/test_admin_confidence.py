@@ -233,6 +233,30 @@ class TestBuild:
         assert not re.search(r"(?<![_\w])confidence(?![_\w])", query)
 
 
+@pytest.mark.parametrize("flag", [False, None, 1, "true", "True", "yes", [True], object()])
+def test_only_an_exact_true_reads_the_private_use_cohort(flag) -> None:
+    """A truthy value is not permission (reviewer's mutant: a call site that coerces the flag)."""
+    engine = _engine(private="all")
+    assert rc.fairly_graded_calls(engine, 365, flag) == []
+    assert rc.fairly_graded_calls(engine, 365, include_private=flag) == []
+    assert all("schwab_o" in q for q in engine.queries)
+    assert len(rc.fairly_graded_calls(engine, 365, include_private=True)) == 8 * 5 * 36
+    assert "schwab_o" not in engine.queries[-1]
+
+
+@pytest.mark.parametrize("raw_failed,admin_failed,code", [(False, False, 0), (False, True, 1), (True, False, 1)])
+def test_the_nightly_job_fails_when_either_measurement_fails(monkeypatch, raw_failed, admin_failed, code) -> None:
+    import db
+
+    order: list[str] = []
+    monkeypatch.setattr(db, "get_engine", lambda: "engine")
+    monkeypatch.setattr(cc, "build_reliability_curves", lambda *_a, **_k: order.append("operational") or {})
+    monkeypatch.setattr(rc, "build_raw_cells", lambda *_a, **_k: order.append("raw") or {"failed": raw_failed})
+    monkeypatch.setattr(ac, "build_admin_cells", lambda *_a, **_k: order.append("admin") or {"failed": admin_failed})
+    assert cc.main([]) == code
+    assert order == ["operational", "raw", "admin"]  # the admin build runs even when the one before it failed
+
+
 class TestTheOperationalLookups:
     """The lookups that feed a forecast read ``confidence_reliability_curves`` alone."""
 
