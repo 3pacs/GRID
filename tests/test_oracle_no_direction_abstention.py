@@ -61,8 +61,6 @@ def _isolate(monkeypatch):
     monkeypatch.setattr(oe, "_USE_SIGNAL_REGISTRY", False)
     monkeypatch.setitem(sys.modules, "intelligence.confidence_calibration",
                         SimpleNamespace(calibrate_confidence=lambda v, *a: v))
-    import intelligence.signal_weight_overrides as swo
-    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
 
 
 def _neutral(name: str) -> oe.Signal:

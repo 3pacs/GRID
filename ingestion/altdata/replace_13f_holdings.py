@@ -35,6 +35,11 @@ A quarter is left alone, unmarked and reported as well when rows were added or
 removed since the rebuild, a later filing is stored, it stands under another
 holder name, or the side table does not hold what the rebuild recorded.
 
+The table allows one row per holder name, ticker and report date, whoever the
+filer and whatever the source. So a quarter is left alone too when a row it would
+add has that key and belongs to another filer or another source: the insert would
+fail, and the run would stop there with every later quarter undone.
+
 ``undo`` puts a run's quarters back row by row. It touches a quarter only while
 it is exactly what ``apply`` left, and only if the result is exactly what was
 there before; anything else is left as it is and reported.
@@ -75,6 +80,13 @@ _STORED = (
     "FROM institutional_holdings WHERE cik = :cik AND report_date = :report_date AND source = '" + LIVE_SOURCE + "'"
 )
 _STORED_SQL, _STORED_LOCKED_SQL = text(_STORED), text(_STORED + " FOR UPDATE")
+# The tickers of a holder name and report date that are not this quarter's own stored rows.
+_HELD_ELSEWHERE_SQL = text(
+    "SELECT ticker FROM institutional_holdings "
+    "WHERE holder_name = :holder_name AND report_date = :report_date "
+    "AND (COALESCE(cik, '') <> :cik OR COALESCE(source, '') <> '" + LIVE_SOURCE + "')"
+)
+HELD_ELSEWHERE = "another filer or source holds the holder name, ticker and date of a row it would add"
 # A row written by a later transaction than the rebuild's record of its quarter.
 _WRITTEN_SINCE_SQL = text(
     "SELECT COUNT(*) FROM institutional_holdings h JOIN institutional_holdings_rebuild_quarters q "
@@ -300,8 +312,20 @@ class HoldingsReplacement:
             elif _content(new) != _content(row):
                 changes.append(("updated", row, new))
         changes += [("inserted", {**new, "source": LIVE_SOURCE}, None) for new in rebuilt.values()]
+        if self._held_elsewhere(conn, key, list(rebuilt.values())):
+            return left(HELD_ELSEWHERE)
         return {**decided, "status": REPLACED, "reason": None, "changes": changes, "filed_date": quarter["filed_date"],
                 "content": {row["ticker"]: _content(row) for row in rows}}
+
+    @staticmethod
+    def _held_elsewhere(conn: Connection, key: dict[str, Any], added: list[dict[str, Any]]) -> bool:
+        """Whether a row to add has the unique key of a row outside this quarter's stored ones."""
+        tickers: dict[str, set[str]] = {}
+        for row in added:
+            tickers.setdefault(row["holder_name"], set()).add(row["ticker"])
+        return any(
+            names.intersection(conn.execute(_HELD_ELSEWHERE_SQL, {**key, "holder_name": holder}).scalars())
+            for holder, names in tickers.items())
 
     @staticmethod
     def _count(counts: Counter[str], decision: dict[str, Any]) -> None:

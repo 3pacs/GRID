@@ -284,10 +284,6 @@ def _quiet_model_extras(monkeypatch) -> None:
     monkeypatch.setattr(oe, "_USE_SIGNAL_REGISTRY", False)
     monkeypatch.setitem(sys.modules, "intelligence.confidence_calibration",
                         SimpleNamespace(calibrate_confidence=lambda v, *a: v))
-    monkeypatch.setenv("GRID_SIGNAL_OVERRIDES_ENABLED", "false")
-    import intelligence.signal_weight_overrides as swo
-
-    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
 
 
 def test_the_models_get_a_usable_row_and_every_prediction_records_the_receipt(monkeypatch) -> None:

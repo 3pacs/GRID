@@ -135,6 +135,7 @@ SOURCE_CADENCE_OVERRIDES: dict[str, Cadence] = {
     "finra_margin": MONTHLY,
     "finra_ats": WEEKLY,
     "ads_index": WEEKLY,
+    "sf_fed_news_sentiment": WEEKLY,
     "opencorporates": WEEKLY,
     "wikidata_persons": WEEKLY,
     "cftc_cot": WEEKLY,
