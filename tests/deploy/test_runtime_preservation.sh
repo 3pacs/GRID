@@ -9,14 +9,19 @@ live="$box/grid_release"
 root="${live}.releases"
 mkdir -p "$box/cgroup/scheduler" "$box/cgroup/realtime/workers" "$box/proc"
 touch "$box/cgroup/cgroup.controllers" "$box/cgroup/realtime/cgroup.procs"
-# Only cgroup membership roots and the place of the shipped unit templates are
-# substituted in this test copy. Process cwd
+# Only cgroup membership roots and the places of the shipped unit templates and
+# the approved prune list are substituted in this test copy. Process cwd
 # and start-time identity inspection still use real /proc.
 swap="$box/swap.sh"
 sed -e "s|^CGROUP_ROOT=/sys/fs/cgroup$|CGROUP_ROOT=$box/cgroup|" \
     -e "s|^PROC_CGROUP_ROOT=/proc$|PROC_CGROUP_ROOT=$box/proc|" \
-    -e "s|^UNIT_TEMPLATE_DIR=.*|UNIT_TEMPLATE_DIR=$repo/deploy/systemd|" "$source_swap" > "$swap"
-grep -q "^UNIT_TEMPLATE_DIR=$repo/deploy/systemd$" "$swap"
+    -e "s|^UNIT_TEMPLATE_DIR=.*|UNIT_TEMPLATE_DIR=$repo/deploy/systemd|" \
+    -e "s|^PRUNE_LIST=.*|PRUNE_LIST=$box/approved.txt|" "$source_swap" > "$swap"
+grep -q "^UNIT_TEMPLATE_DIR=$repo/deploy/systemd$" "$swap" && grep -q "^PRUNE_LIST=$box/approved.txt$" "$swap"
+echo '# no entries' > "$box/approved.txt"
+# The list that ships: 46 different releases, each with its tree.
+shipped_list="$(grep -v '^#' "$repo/deploy/release-prune-approved.txt")"
+[ "$(sort -u <<< "$shipped_list" | grep -cE '^[0-9a-f]{40} [0-9a-f]{40}$')" = 46 ] && [ "$(wc -l <<< "$shipped_list")" = 46 ]
 mkdir -p "$root/scheduler-old" "$root/recovery-old" "$root/current" "$box/bin" \
   "$root/realtime-old/subdir" "$root/realtime-restart"
 printf 'retained\n' > "$root/realtime-old/subdir/module.txt"
@@ -399,6 +404,65 @@ refused_gap starting TEST_WATCHER_SUBSTATE=start-pre
 refused_gap stopping TEST_WATCHER_STATE=deactivating TEST_WATCHER_SUBSTATE=stop-sigterm
 refused_gap active TEST_WATCHER_STATE=active
 rm -rf "$root/stale-a" "$root/stale-b"
+
+# While a release on the approved list is still here, only listed releases go,
+# and only as the exact commit and tree that was listed. 46 are listed and go;
+# an unlisted one, a listed one in use, one with another tree, one at another
+# commit and one with an edited file stay.
+mkdir "$box/listed"
+approved_release() {
+  local dir="$box/listed/new" sha
+  git init -q "$dir"
+  printf '%s\n' "$1" > "$dir/marker.txt"
+  git -C "$dir" add marker.txt
+  git -C "$dir" -c user.name=Test -c user.email=test@example.invalid commit -qm "$1"
+  sha="$(git -C "$dir" rev-parse HEAD)"
+  printf '%s %s\n' "$sha" "$(git -C "$dir" rev-parse 'HEAD^{tree}')" >> "$box/approved.txt"
+  mv "$dir" "$root/$sha"
+  touch -d '2017-01-01 UTC' "$root/$sha"
+  made="$root/$sha"
+}
+going=()
+for n in $(seq 46); do approved_release "listed-$n"; going+=("$made"); done
+approved_release in-use; in_use="$made"
+approved_release edited; edited="$made"
+echo changed > "$edited/marker.txt"
+approved_release moved; moved="$made"
+git -C "$moved" -c user.name=Test -c user.email=test@example.invalid commit -q --allow-empty -m other
+approved_release other-tree; other_tree="$made"
+sed -i "s/^${other_tree##*/} .*/${other_tree##*/} $(printf '0%.0s' {1..40})/" "$box/approved.txt"
+mkdir "$root/unlisted"
+touch -d '2016-01-01 UTC' "$root/unlisted" "$edited" "$moved"
+cp "$box/approved.txt" "$box/approved-good.txt"
+
+# A list that can't be trusted deletes nothing.
+for bad in missing linked malformed; do
+  rm -f "$box/approved.txt"
+  case "$bad" in
+    linked) ln -s "$box/approved-good.txt" "$box/approved.txt" ;;
+    malformed) { cat "$box/approved-good.txt"; echo "$(basename "$in_use")"; } > "$box/approved.txt" ;;
+  esac
+  TEST_RM_LOG="$box/list-rm.log" bash "$swap" "$live" "list-$bad" "$box/build" list > "$box/list-$bad.log" 2>&1
+  test ! -s "$box/list-rm.log"
+  grep -q 'approved prune list.*; refusing prune' "$box/list-$bad.log"
+  test "$(readlink -f "$live")" = "$root/list-$bad"
+done
+rm -f "$box/approved.txt"
+cp "$box/approved-good.txt" "$box/approved.txt"
+
+TEST_REALTIME_WORKDIR="$in_use" bash "$swap" "$live" list-first "$box/build" list > "$box/list-first.log" 2>&1
+for dir in "${going[@]}"; do test ! -e "$dir"; done
+for dir in "$in_use" "$edited" "$moved" "$other_tree" "$root/unlisted" "$root/list-missing" "$root/scheduler-old" "$root/recovery-old"; do test -d "$dir"; done
+test "$(grep -c '^pruning old release ' "$box/list-first.log")" = 46
+grep -q "^keeping $root/unlisted: not on the approved prune list$" "$box/list-first.log"
+test "$(grep -c 'not the release that was approved$' "$box/list-first.log")" = 3
+if grep -q 'pruning stopped' "$box/list-first.log"; then cat "$box/list-first.log" >&2; exit 1; fi
+
+# With none of the list left, a deploy clears every unused release again.
+rm -rf "$in_use" "$edited" "$moved" "$other_tree"
+bash "$swap" "$live" list-after "$box/build" list > "$box/list-after.log" 2>&1
+test ! -e "$root/unlisted" && test ! -e "$root/list-missing" && test -d "$root/list-first"
+test -d "$root/scheduler-old" && test -d "$root/recovery-old"
 
 # Post-swap churn cannot turn success into a failed workflow build step. No
 # deletion occurs, the new pointer/marker remain, and activation may continue.
