@@ -50,7 +50,7 @@ from evaluation.realized_outcomes import (
 )
 from intelligence import miss_population
 from intelligence.miss_population import PREDICTIONS, TRADES, MissStore, PostgresMissStore, Window
-from oracle.entry_price_policy import entry_price_score_note
+from oracle.entry_price_policy import entry_price_score_note, load_quote_reference
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, VISIBLE_ORACLE_PREDICTIONS, visible_sql
 
 
@@ -1516,6 +1516,10 @@ def _grade_losing_trade(
     Returns the two prices, the three lists of names and, when no price pair could be used, the
     ``reason``. None when the trade did not lose or no stored signal has a direction. A winning trade
     has no postmortem, so nothing is recorded for it.
+
+    ``entry_basis`` says what the entry price is. Only a grade from ``SIGNAL_TIME_QUOTE`` may lower
+    trust; one from ``PRIOR_SETTLED_CLOSE`` includes the overnight gap before the signal existed, so
+    it stays on the record as a diagnostic (:func:`_emit_trade_postmortem`).
     """
     from intelligence.trust_scorer import MOVE_THRESHOLD_PCT, grade_signal_on_stock_move
 
@@ -1623,10 +1627,11 @@ def _emit_trade_postmortem(
         is_options_trade=True,
     )
 
-    # Only a graded signal travels; the record keeps the ungraded ones and why.
+    # Only a signal graded from the stock's price at signal time travels, because the event lowers
+    # trust. The record keeps the ungraded ones, and those graded from the prior close.
     graded = pm.signal_grades if verdict == "MISS" and realized < 0 else None
     grades = None
-    if graded and (graded["right"] or graded["wrong"]):
+    if graded and graded.get("entry_basis") == SIGNAL_TIME_QUOTE and (graded["right"] or graded["wrong"]):
         grades = SignalGrades(**{k: graded[k] for k in SignalGrades.model_fields})
 
     try:
@@ -2695,8 +2700,27 @@ def _last_settled_session(ticker: str, clock: datetime) -> date | None:
     return None
 
 
-def _looks_split(path: list[Any]) -> bool:
-    """True when two neighbouring closes jump by a split-sized factor (either way).
+# What the entry price of a graded trade is (``signal_grades["entry_basis"]``).
+SIGNAL_TIME_QUOTE = "signal_time_quote"
+PRIOR_SETTLED_CLOSE = "prior_settled_close"
+
+
+def _load_signal_time_quote(engine: Engine, ticker: str, clock: datetime) -> tuple[datetime | None, float | None, str | None]:
+    """``(market time, price, None)`` of the stock's quote the options capture held at ``clock``, or why none.
+
+    The Oracle's entry receipt and its rules (:func:`oracle.entry_price_policy.load_quote_reference`):
+    a raw quote of the same regular session, at most 20 minutes old, whose batch was registered by
+    ``clock``. Raw means on that day's share basis.
+    """
+    with engine.connect() as conn:
+        receipt = load_quote_reference(conn, ticker, as_of=clock)
+    if receipt.get("status") != "measured":
+        return None, None, str(receipt.get("reason") or "no qualified quote is available")
+    return _decision_clock(receipt["market_at"]), float(receipt["price"]), None
+
+
+def _looks_split(points: list[tuple[datetime, float]]) -> bool:
+    """True when two neighbouring prices jump by a split-sized factor (either way).
 
     For a split GRID never recorded: ``detect_splits`` with ``ratios=None``, the basis-break test the
     anomaly report uses. A real one-day crash or jump that size is left ungraded too.
@@ -2705,8 +2729,8 @@ def _looks_split(path: list[Any]) -> bool:
 
     from alpha_research.data.split_adjuster import detect_splits
 
-    closes = pd.Series([p.price for p in path], index=pd.to_datetime([p.obs_date for p in path]), dtype=float)
-    return bool(detect_splits(closes, ratios=None) or detect_splits(1.0 / closes, ratios=None))
+    prices = pd.Series([price for _, price in points], index=pd.DatetimeIndex([at for at, _ in points]), dtype=float)
+    return bool(detect_splits(prices, ratios=None) or detect_splits(1.0 / prices, ratios=None))
 
 
 def _load_stock_prices_for_grading(
@@ -2719,23 +2743,26 @@ def _load_stock_prices_for_grading(
     now: datetime,
     market: SettledMarket | None = None,
 ) -> tuple[dict[str, Any], str | None]:
-    """``(prices, reason)``: the stock's Settled close at the trade's entry and at its exit.
+    """``(prices, reason)``: the stock's price when the signal fired and its Settled close at the exit.
 
-    Entry: the close of the last session settled by the decision, as received by the decision (the
-    same point-in-time rule as :func:`_load_underlying_entry_spot`; a decision made during a session
-    did not have that session's close). Exit: the close of the expiry session, known at ``now``; GRID
+    Entry, named by ``entry_basis``: the quote held at the decision (:func:`_load_signal_time_quote`).
+    Without one, the close of the last session settled and received by the decision, with ``entry_note``
+    saying why: a decision made during a session comes after an overnight gap that close doesn't show,
+    so the pair can point the other way from the stock's move since the signal. Exit: the close of the expiry session, known at ``now``; GRID
     holds every recommendation to expiry, and ``closed_at`` is when it was scored. Each close must be
-    of exactly its session, so an older one never stands in.
+    of exactly its session, so an older one never stands in. The exit is put on the entry day's share
+    basis.
 
     ``reason`` says why there is no pair, and ``prices`` is then empty. A split between the two
-    closes, recorded or only suspected (:func:`_looks_split`), leaves the trade ungraded: a split GRID
+    prices, recorded or only suspected (:func:`_looks_split`), leaves the trade ungraded: a split GRID
     never recorded would otherwise read as a crash. Read errors propagate, as for the price path,
     so the trade is tried again and not recorded ungraded.
     """
     entered, closed = _decision_clock(decision_at), _decision_clock(closed_at)
     if entered is None:
         return {}, "the entry has no time of day"
-    entry_day = _last_settled_session(ticker, entered)
+    quote_at, quote_price, no_quote = _load_signal_time_quote(engine, ticker, entered)
+    entry_day = quote_at.astimezone(_ET).date() if quote_at else _last_settled_session(ticker, entered)
     expiry_day = _to_date(expiry)
     exit_day = expiry_session_date(ticker, expiry_day) if expiry_day is not None else None
     if entry_day is None or exit_day is None:
@@ -2752,6 +2779,8 @@ def _load_stock_prices_for_grading(
                                 basis_date=entry_day, rule=PRICE_PATH_RULE)
 
         split = any(entry_day < e.effective_date <= exit_day for e in m.split_events(ticker, known_at=now))
+        if quote_at is not None:  # that session's own close comes after the quote
+            return [], path(entry_day, exit_day, now), split
         return path(entry_day, entry_day, entered), path(entry_day + timedelta(days=1), exit_day, now), split
 
     if market is not None:
@@ -2759,14 +2788,20 @@ def _load_stock_prices_for_grading(
     else:
         with engine.connect() as conn:
             entry, after, split = read(PostgresSettledMarket(conn))
-    if not entry:
+    if quote_at is None and not entry:
         return {}, f"no Settled close of {entry_day.isoformat()} was known at the entry"
     if not after or after[-1].obs_date != exit_day:
         return {}, f"no Settled close of the expiry session {exit_day.isoformat()}"
-    if split or _looks_split(entry + after):
+    points = [(session_close_utc(ticker, p.obs_date), p.price) for p in entry + after]
+    if quote_at is not None:
+        points.insert(0, (quote_at, quote_price))
+    if split or _looks_split(points):
         return {}, "a split, or a jump the size of one, between the entry and the exit"
+    entry_at, entry_price = points[0]
     return {
-        "entry_session": entry_day.isoformat(), "entry_price": entry[0].price,
+        "entry_basis": SIGNAL_TIME_QUOTE if quote_at is not None else PRIOR_SETTLED_CLOSE,
+        "entry_note": None if quote_at is not None else f"no price at signal time ({no_quote}); not used for trust",
+        "entry_at": entry_at.isoformat(), "entry_price": entry_price,
         "exit_session": exit_day.isoformat(), "exit_price": after[-1].price,
     }, None
 

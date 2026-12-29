@@ -470,7 +470,8 @@ def _postmortem(*sources: str, verdict: str = "MISS", producer: str = "trading.o
 
 
 def _grades(*, right: tuple[str, ...] = (), wrong: tuple[str, ...] = ()) -> SignalGrades:
-    return SignalGrades(entry_session=date(2026, 11, 6), entry_price=100.0, exit_session=date(2026, 11, 13),
+    return SignalGrades(entry_basis="signal_time_quote", entry_at=datetime(2026, 11, 9, 14, 55, tzinfo=timezone.utc),
+                        entry_price=100.0, exit_session=date(2026, 11, 13),
                         exit_price=94.0, right=list(right), wrong=list(wrong))
 
 
@@ -483,7 +484,7 @@ def test_a_losing_trade_lowers_only_the_signals_graded_wrong():
 
     assert [(r["signal"], r["delta"]) for r in engine.rows] == [("iv_skew", -0.03), ("pcr", -0.03)]
     assert {r["pid"] for r in engine.rows} == {str(evt.prediction_id)}
-    assert {r["notes"] for r in engine.rows} == {"stock 100 (2026-11-06) -> 94 (2026-11-13); dealer gamma flip"}
+    assert {r["notes"] for r in engine.rows} == {"stock 100 (2026-11-09 14:55+0000) -> 94 (2026-11-13); dealer gamma flip"}
 
 
 @pytest.mark.parametrize("evt", [

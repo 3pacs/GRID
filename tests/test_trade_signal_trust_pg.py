@@ -4,7 +4,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import uuid
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,7 +51,8 @@ def _loss(*wrong: str, right: tuple[str, ...] = ()) -> PostmortemCompleted:
         producer_module="trading.options_recommender", correlation_id=uuid.uuid4(), prediction_id=uuid.uuid4(),
         ticker="XOM", verdict="MISS", realized_pnl=Decimal("-0.5"), signals_used=[], root_cause="moved down",
         contributing_signal_ids=[],
-        signal_grades=SignalGrades(entry_session=date(2026, 11, 6), entry_price=100.0, exit_session=date(2026, 11, 13),
+        signal_grades=SignalGrades(entry_basis="signal_time_quote", entry_at=datetime(2026, 11, 9, 14, 55, tzinfo=timezone.utc),
+                                   entry_price=100.0, exit_session=date(2026, 11, 13),
                                    exit_price=94.0, right=list(right), wrong=list(wrong)),
     )
 
@@ -82,8 +83,19 @@ def test_trust_stops_at_zero(pg):
     assert _trust(pg) == {"pcr": (Decimal(0), 18)}
 
 
-def test_a_losing_trade_is_graded_from_the_stored_closes_and_lowers_only_the_wrong_signal(pg):
-    """``raw_series`` to ``trade_signal_trust``: a call expired worthless while the stock rose 3%."""
+DECISION = datetime(2026, 11, 9, 15, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("registered,lowered", [
+    (DECISION - timedelta(minutes=3), {"max_pain": (Decimal("0.47"), 1)}),
+    # The capture landed after the decision, so only Friday's close is left: a diagnostic.
+    (DECISION + timedelta(seconds=1), {}),
+], ids=["quoted-at-the-signal", "quote-came-after"])
+def test_a_losing_trade_is_graded_from_stored_prices_and_lowers_only_the_wrong_signal(pg, registered, lowered):
+    """``options_capture_batches`` and ``raw_series`` to ``trade_signal_trust``.
+
+    A call expired worthless. Friday 100, 90 at the signal on Monday, 94 at expiry: up since the signal.
+    """
     friday, expiry = date(2026, 11, 6), date(2026, 11, 13)
     with pg.begin() as conn:
         conn.execute(text("CREATE TABLE source_catalog (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"))
@@ -92,7 +104,19 @@ def test_a_losing_trade_is_graded_from_the_stored_closes_and_lowers_only_the_wro
             " obs_date DATE NOT NULL, value DOUBLE PRECISION, pull_timestamp TIMESTAMPTZ NOT NULL,"
             " pull_status TEXT NOT NULL, raw_payload JSONB)"))
         conn.execute(text("INSERT INTO source_catalog VALUES (1, 'TIINGO')"))
-        for day, value in ((friday, 100.0), (expiry, 103.0)):
+        conn.execute(text(
+            "CREATE TABLE options_capture_batches (capture_ordinal BIGSERIAL, capture_batch_id TEXT, ticker TEXT,"
+            " snap_date DATE, spot_price DOUBLE PRECISION, provider_regular_market_at TIMESTAMPTZ, spot_provider TEXT,"
+            " capture_source TEXT, capture_started_at TIMESTAMPTZ, capture_completed_at TIMESTAMPTZ,"
+            " registered_at TIMESTAMPTZ, backfilled BOOLEAN, clock_metadata JSONB)"))
+        conn.execute(
+            text("INSERT INTO options_capture_batches (capture_batch_id, ticker, snap_date, spot_price,"
+                 " provider_regular_market_at, spot_provider, capture_source, capture_started_at,"
+                 " capture_completed_at, registered_at, backfilled)"
+                 " VALUES ('b1', 'SPY', '2026-11-09', 90, :q, 'cboe', 'options_puller', :s, :c, :r, FALSE)"),
+            {"q": DECISION - timedelta(minutes=5), "s": DECISION - timedelta(minutes=5),
+             "c": DECISION - timedelta(minutes=4), "r": registered})
+        for day, value in ((friday, 100.0), (expiry, 94.0)):
             conn.execute(
                 text("INSERT INTO raw_series (series_id, source_id, obs_date, value, pull_timestamp, pull_status)"
                      " VALUES ('YF:SPY:close', 1, :d, :v, :p, 'SUCCESS')"),
@@ -107,14 +131,17 @@ def test_a_losing_trade_is_graded_from_the_stored_closes_and_lowers_only_the_wro
         what_we_missed="", recommended_fix="", confidence_in_analysis=0.5, generated_at="",
     )
     pm.signal_grades = _grade_losing_trade(
-        pg, pm, decision_at=datetime(2026, 11, 9, 15, tzinfo=timezone.utc), expiry=expiry,
+        pg, pm, decision_at=DECISION, expiry=expiry,
         closed_at=datetime(2026, 11, 14, 7, tzinfo=timezone.utc), now=datetime(2026, 11, 14, 8, tzinfo=timezone.utc))
     sent = InMemoryEmit()
     _emit_trade_postmortem(pm=pm, trade_id=7, emit=sent)
     for _ in range(2):  # delivered twice
         _lower(sent.events[0], pg)
 
-    assert _trust(pg) == {"max_pain": (Decimal("0.47"), 1)}
+    assert _trust(pg) == lowered
+    # Friday's close alone would have blamed the call's backer.
+    assert pm.signal_grades["wrong"] == (["max_pain"] if lowered else ["pcr"])
     with pg.connect() as conn:
-        assert conn.execute(text("SELECT notes FROM trade_signal_trust_events")).scalar_one().startswith(
-            "stock 100 (2026-11-06) -> 103 (2026-11-13)")
+        notes = conn.execute(text("SELECT notes FROM trade_signal_trust_events")).scalars().all()
+    assert [n.split(";")[0] for n in notes] == (
+        ["stock 90 (2026-11-09 14:55+0000) -> 94 (2026-11-13)"] if lowered else [])

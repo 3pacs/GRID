@@ -96,7 +96,7 @@ def on_postmortem_completed(
         prediction_id=evt.prediction_id,
         wrong_signals=grades.wrong,
         notes=(
-            f"stock {grades.entry_price:g} ({grades.entry_session}) -> "
+            f"stock {grades.entry_price:g} ({grades.entry_at:%Y-%m-%d %H:%M%z}) -> "
             f"{grades.exit_price:g} ({grades.exit_session}); {evt.root_cause}"
         ),
     )
