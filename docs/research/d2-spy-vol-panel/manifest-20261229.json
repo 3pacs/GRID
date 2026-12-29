@@ -1,9 +1,9 @@
 {
   "as_of": "2026-12-29T22:30:00+00:00",
   "calendar": "pinned XNYS: efa8897e2fd94afd4f9f9b29951f142b97aece83812aca7403026df1ec4eb8ad",
-  "code_sha256": "7f4212737301660ee077a6b4164178dbef327b6354efe8bed8ddfa574ef864b4",
+  "code_sha256": "2877e0868cb5ebf73e1ef58d5a68ce73438d9a1d9d56240ec83cd127328da085",
   "contracts_read": 51196,
-  "definitions_sha256": "b27018589fe1b9d658a7cbf7e81f240f4381f22d6be3962ddc7f4821bbc8943b",
+  "definitions_sha256": "7f9cdc8b21e6ac380d3923fc2667a3c4527a696355b46eefc908851ce4779755",
   "dropped_quotes": {
     "no_bid": 8446,
     "stale_quote": 215
@@ -119,7 +119,7 @@
       }
     }
   },
-  "inputs_sha256": "b06f884e0478350edd1a06f8714eaf73d5290cafda85c416bce5f675dc7c9624",
+  "inputs_sha256": "0090e22e9c92d23028ae3f72f9f567f15012f342413493e4db239e14a725ea1f",
   "providers": {
     "cboe": 7,
     "not recorded": 29,
@@ -128,10 +128,11 @@
   "refused_expiries": {
     "too_few_strikes": 1
   },
-  "rows_sha256": "4d044524ddc789fb71dc71bbda766162fe7ac570422d19ab6a4ed8ea5c33b0ca",
-  "schema": "spy-vol-panel/1-manifest",
+  "rows_sha256": "f57bcc168d4d0358a632c87ef24ccff03b5faca0dd6f17c82252837db85f4acc",
+  "schema": "spy-vol-panel/2-manifest",
   "sessions": 62,
   "sessions_measured": 11,
+  "stale_rates": 0,
   "start": "2026-10-01",
   "tenors_measured": {
     "30": 4,
