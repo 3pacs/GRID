@@ -393,9 +393,10 @@ def refresh_runtime(fetch: Callable[[], str] | None = None,
     try:
         evidence = {"source_sha256": out["history"]["sha256"], "source_last_row": rows[-1][0], "current_list": current}
         doc = confirmed(grown, rows, today.isoformat(), at, URL, evidence)
-        if "current_list" not in (doc.get("checked") or {}):
-            # The day was already today's, from a check of the history alone (a hand run, merged the same day).
-            # This run did corroborate it, so the note says so.
+        if grown != start.doc or "current_list" not in (doc.get("checked") or {}):
+            # The day was already today's, so ``confirmed`` kept the stored note. It is this run's reads that
+            # stand behind the file when this run appended a change (a later run the same day), or when the stored
+            # note is from a check of the history alone (a hand run, merged the same day): the note says so.
             doc = {**doc, "checked": {"at": at, "source": URL, **evidence}}
         MF.check_doc(doc, today)
         if not MF.extends(doc, start.doc):

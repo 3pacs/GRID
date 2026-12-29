@@ -472,6 +472,33 @@ def test_a_day_a_hand_run_already_confirmed_gains_the_corroboration(files):
     assert code == 0 and out["outcome"] == "already_current" and runtime.read_bytes() == before
 
 
+def test_a_change_appended_later_the_same_day_carries_that_run_s_reads(files):
+    runtime = files[1]
+    code, out = _refresh(files, rows=ROWS[:2])                                 # 21:05: the history ends on 02-02
+    first = json.loads(runtime.read_text())
+    assert code == 0 and first["checked_through"] == "2026-03-10" and first["covers_to"] == "2026-02-02"
+    assert first["checked"]["source_sha256"] == hashlib.sha256(_csv(ROWS[:2]).encode()).hexdigest()
+    # 22:35 the same day: the history now lists the 03-09 change and a newer revision of the list agrees with it.
+    later = {"revision": 1392940000, "revision_at": "2026-03-10T22:10:00Z"}
+    code, out = _refresh(files, now=NOW + timedelta(minutes=90),
+                         fetch_current=lambda: (_page(ROWS[-1][1]), dict(later)))
+    assert code == 0 and out["outcome"] == "written" and out["changes_appended"] == 1
+    second = json.loads(runtime.read_text())
+    assert second["changes"][-1] == NEWS and (second["covers_to"], second["checked_through"]) == ("2026-03-09", "2026-03-10")
+    assert second["checked"] == {
+        "at": "2026-03-10T22:35:00+00:00", "source": B.URL,
+        "source_sha256": hashlib.sha256(_csv().encode()).hexdigest(), "source_last_row": "2026-03-09",
+        "current_list": {"source": B.CURRENT_LIST_PAGE, "revision": 1392940000, "revision_at": "2026-03-10T22:10:00Z",
+                         "sha256": hashlib.sha256(_page(ROWS[-1][1]).encode()).hexdigest(), "members": 502}}
+    assert second["checked"] != first["checked"] and out["sha256"] == hashlib.sha256(runtime.read_bytes()).hexdigest()
+    # A third run with nothing new, whatever revision it reads, writes nothing and keeps the second run's note.
+    before, mtime = runtime.read_bytes(), runtime.stat().st_mtime_ns
+    code, out = _refresh(files, now=NOW + timedelta(minutes=120),
+                         fetch_current=lambda: (_page(ROWS[-1][1]) + "\n<!-- edited -->", {"revision": 9, "revision_at": "t"}))
+    assert code == 0 and out["outcome"] == "already_current"
+    assert runtime.read_bytes() == before and runtime.stat().st_mtime_ns == mtime
+
+
 def test_the_current_list_is_read_as_the_page_writes_it():
     members = B.current_members(_page({*CORE, "BRK.B", "BF.B"}).replace(
         "{{NyseSymbol|BRK.B}}", "{{NyseSymbol|BRK.B}} <!-- DO NOT CHANGE THIS TICKER TO BRK-B -->").replace(

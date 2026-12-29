@@ -18,6 +18,9 @@
       guard; `membership.checked` and a receipt-only `unconfirmed_estimate` in the market-state member-panel
       receipt (breadth with the last known members carried past the last known day; the variable never takes it).
       A hand run (the committed file) still confirms from the history alone; its note has no `current_list`.
+    - Third commit, after the reviewer's recheck: a change appended by a later run on a day already confirmed
+      kept the earlier run's hashes in `checked`. The note is now rewritten with the appending run's reads; a
+      same-day repeat with nothing new still writes nothing.
     - Readers: breadth switches (`intelligence/regime/market_state.py`, `features/true_breadth.sp500_members_on`).
       The receipt (`source_lineage.member_panel.membership`) gains `origin`, `runtime`, `committed_sha256` and
       `checked`; the panel receipt gains `unconfirmed_estimate`.
@@ -27,7 +30,7 @@
       close, before the 21:15Z provisional and 23:15Z decision records). Templates only.
     - `config.py`, `.env.example`, `api/settings_exposure.py`: the setting, blank by default.
     - Docs: `docs/reference/MARKET_STATE_RECORD.md` ("Member file", Members, Receipt), `docs/SERVER-SERVICES.md`.
-  - Verified: `tests/test_sp500_membership.py` (new, 48 tests, 96 cases; both downloads are given as text and
+  - Verified: `tests/test_sp500_membership.py` (new, 49 tests, 97 cases; both downloads are given as text and
     `urlopen` fails any test that reaches it). It covers the review's cases: an unchanged history with a current
     list that lost or gained a name never moves the day; with a matching list it moves; a new dated change is
     appended only with the list behind it, in one replace; an unreachable list keeps the file and names the
