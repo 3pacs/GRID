@@ -7,7 +7,7 @@ schema drift cannot hide behind dict-shaped payloads.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -62,6 +62,26 @@ BACKED_LOSS = "backed_loss:"
 OPPOSED_LOSS = "opposed_loss:"
 
 
+class SignalGrades(BaseModel):
+    """Which signals of a losing options trade were right or wrong about the stock's own move.
+
+    Set only when the stock's quote read before the recommendation and its settled close at the exit
+    graded at least one signal (``intelligence.postmortem``). ``entry_basis`` allows nothing else: a
+    quote looked up later or the prior close can reverse the sign, so neither lowers trust. A signal in neither list was not graded. This field, not a label in
+    ``SignalRef.source``, is what lowers trust: #1895 sent ``wrong:`` for every backer of a loss.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    entry_basis: Literal["signal_time_quote"]
+    entry_at: datetime
+    entry_price: float
+    exit_session: date
+    exit_price: float
+    right: list[str]
+    wrong: list[str]
+
+
 class PostmortemCompleted(BaseContract):
     prediction_id: UUID
     ticker: str
@@ -70,6 +90,9 @@ class PostmortemCompleted(BaseContract):
     signals_used: list[SignalRef]
     root_cause: str
     contributing_signal_ids: list[UUID]
+    # Options trades only. None on a missed prediction, on an ungraded trade and on any event
+    # emitted before 2026-12-28.
+    signal_grades: SignalGrades | None = None
 
 
 class PredictionScored(BaseContract):

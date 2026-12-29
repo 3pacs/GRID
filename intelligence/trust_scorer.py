@@ -317,6 +317,34 @@ def _direction_from_text(raw: Any) -> str:
     return "unknown"
 
 
+def grade_signal_on_stock_move(direction: Any, entry_price: Any, exit_price: Any) -> str:
+    """``"right"``, ``"wrong"`` or ``"ungraded"``: the signal's direction against the stock's own move.
+
+    The option's profit or loss plays no part. The rule is the signal evaluator's
+    (``evaluation.signal_outcomes``) with its dead band, ``MOVE_THRESHOLD_PCT``: a move of 1% or less
+    either way proves nothing. An unknown or neutral direction and a missing or unusable price are
+    ungraded too, never a wrong. The caller must pass two prices on one share basis, each of its own
+    session.
+    """
+    from evaluation.signal_outcomes import _classify_direction
+
+    side = {"bullish": "BUY", "bearish": "SELL"}.get(_direction_from_text(direction))
+    prices: list[float] = []
+    for raw in (entry_price, exit_price):
+        try:
+            price = float(raw) if not isinstance(raw, bool) else math.nan
+        except (TypeError, ValueError):
+            price = math.nan
+        if not math.isfinite(price) or price <= 0:
+            return "ungraded"
+        prices.append(price)
+    if side is None:
+        return "ungraded"
+    entry, exit_ = prices
+    outcome = _classify_direction(side, (exit_ - entry) / entry * 100.0, MOVE_THRESHOLD_PCT)
+    return {"CORRECT": "right", "WRONG": "wrong"}.get(outcome, "ungraded")
+
+
 def _infer_signal_direction(
     signal_type: str | None,
     signal_value: Any,
@@ -2788,29 +2816,24 @@ class TrustScorer:
         self,
         *,
         prediction_id: Any,
-        signals: list[Any],
-        root_cause: str | None = None,
+        wrong_signals: list[str],
+        notes: str = "",
     ) -> int:
-        """Lower trust in the signals that were wrong on a losing trade, and only in those.
+        """Lower trust in the signals that were wrong on a losing trade.
 
-        Owner decision 2026-12-23: a signal that argued against the trade, or took no side, did its
-        job and keeps its trust. Each wrong signal gets one row in ``trade_signal_trust_events``
-        (``LOSING_TRADE_TRUST_DELTA``). The bus redelivers, so a trade that already has its row
-        changes nothing. The ``trade_signal_trust`` view adds the rows up.
+        Owner decision 2026-12-23: a signal that was right about the stock, or could not be graded,
+        keeps its trust. ``wrong_signals`` are the names :func:`grade_signal_on_stock_move` graded
+        wrong; the caller answers for that and for the trade having lost. Each gets one row in
+        ``trade_signal_trust_events`` (``LOSING_TRADE_TRUST_DELTA``). The bus redelivers, so a trade
+        that already has its row changes nothing. The ``trade_signal_trust`` view adds the rows up.
 
-        Nothing calls this today. Only sources labelled ``wrong:`` count, and the caller must first
-        have verified that label against the underlying's own move. This writer only inserts; the table itself doesn't refuse an UPDATE
-        or DELETE, so check that before anything reads it.
+        Rows #1895 wrote came from the loss alone. Rows from here carry the graded prices at the
+        start of ``notes`` ("stock ..."). This writer only inserts; the table itself doesn't refuse
+        an UPDATE or DELETE, so check that before anything reads it.
 
         Returns the number of signals lowered.
         """
-        from contracts.schemas import WRONG_SIGNAL
-
-        labels = [
-            str((s.get("source") if isinstance(s, dict) else getattr(s, "source", None)) or "")
-            for s in signals or []
-        ]
-        wrong = sorted({n[len(WRONG_SIGNAL):].strip() for n in labels if n.startswith(WRONG_SIGNAL)} - {""})
+        wrong = sorted({str(n).strip() for n in wrong_signals or []} - {""})
         if not wrong:
             return 0
 
@@ -2828,7 +2851,7 @@ class TrustScorer:
                             "pid": str(prediction_id),
                             "signal": name,
                             "delta": LOSING_TRADE_TRUST_DELTA,
-                            "notes": (root_cause or "")[:500],
+                            "notes": notes[:500],
                         },
                     ).rowcount or 0
                     for name in wrong

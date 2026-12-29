@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import create_engine, event, text
 
 from contracts.handlers import edges, trust
-from contracts.schemas import EdgeValidated, PostmortemCompleted, SignalFired, SignalRef
+from contracts.schemas import EdgeValidated, PostmortemCompleted, SignalFired, SignalGrades, SignalRef
 
 
 @pytest.fixture
@@ -430,7 +430,7 @@ def test_replayed_signal_is_dated_and_priced_at_its_own_time(monkeypatch, fired_
     assert lookups == [date(2026, 3, 3)]
 
 
-# ── a losing trade: the writer lowers the wrong signals only, and nothing calls it yet ──
+# ── a losing trade: trust falls only in the signals graded wrong on the stock's own move ──
 
 
 class _InsertRecorder:
@@ -450,7 +450,7 @@ class _InsertRecorder:
 
 
 def _postmortem(*sources: str, verdict: str = "MISS", producer: str = "trading.options_recommender",
-                pnl: str = "-12.50") -> PostmortemCompleted:
+                pnl: str = "-12.50", grades: SignalGrades | None = None) -> PostmortemCompleted:
     refs = [
         SignalRef(signal_id=uuid4(), source=source, trust_at_prediction=0.5, weight_at_prediction=1.0)
         for source in sources
@@ -465,33 +465,37 @@ def _postmortem(*sources: str, verdict: str = "MISS", producer: str = "trading.o
         signals_used=refs,
         root_cause="dealer gamma flip",
         contributing_signal_ids=[r.signal_id for r in refs],
+        signal_grades=grades,
     )
 
 
-def _lower(evt: PostmortemCompleted, engine: Any) -> int:
-    from intelligence.trust_scorer import TrustScorer
+def _grades(*, right: tuple[str, ...] = (), wrong: tuple[str, ...] = ()) -> SignalGrades:
+    return SignalGrades(entry_basis="signal_time_quote", entry_at=datetime(2026, 11, 9, 14, 55, tzinfo=timezone.utc),
+                        entry_price=100.0, exit_session=date(2026, 11, 13),
+                        exit_price=94.0, right=list(right), wrong=list(wrong))
 
-    return TrustScorer(engine).lower_trust_after_losing_trade(
-        prediction_id=evt.prediction_id, signals=list(evt.signals_used), root_cause=evt.root_cause)
 
-
-def test_the_writer_lowers_only_the_signals_that_were_wrong():
+def test_a_losing_trade_lowers_only_the_signals_graded_wrong():
     engine = _InsertRecorder()
-    evt = _postmortem("wrong:pcr", "right:vanna", "backed_loss:charm", "wrong:iv_skew", "wrong:pcr", "wrong:")
+    evt = _postmortem("backed_loss:pcr", "backed_loss:iv_skew", "opposed_loss:vanna", "backed_loss:charm",
+                      grades=_grades(right=("vanna",), wrong=("pcr", "iv_skew", "pcr", " ")))
 
-    assert _lower(evt, engine) == 2
+    trust.on_postmortem_completed(evt, engine=engine)
 
     assert [(r["signal"], r["delta"]) for r in engine.rows] == [("iv_skew", -0.03), ("pcr", -0.03)]
     assert {r["pid"] for r in engine.rows} == {str(evt.prediction_id)}
+    assert {r["notes"] for r in engine.rows} == {"stock 100 (2026-11-09 14:55+0000) -> 94 (2026-11-13); dealer gamma flip"}
 
 
 @pytest.mark.parametrize("evt", [
     _postmortem("wrong:pcr", "right:vanna"),
     _postmortem("backed_loss:pcr", "opposed_loss:vanna"),
-    _postmortem("wrong:pcr", verdict="HIT", pnl="0.1"),
+    _postmortem("backed_loss:pcr", grades=_grades(right=("pcr",))),
+    _postmortem("wrong:pcr", verdict="HIT", pnl="0.1", grades=_grades(wrong=("pcr",))),
+    _postmortem("wrong:pcr", pnl="0", grades=_grades(wrong=("pcr",))),
     _postmortem("wrong:pcr", producer="oracle.model:flow_momentum"),
-], ids=["an-1895-event-redelivered", "loss", "gain", "oracle-miss"])
-def test_no_postmortem_event_lowers_trust_yet(evt):
+], ids=["an-1895-event-redelivered", "ungraded-loss", "right-on-a-loss", "gain", "flat", "oracle-miss"])
+def test_nothing_else_lowers_trust(evt):
     engine = _InsertRecorder()
     trust.on_postmortem_completed(evt, engine=engine)
     assert engine.rows == []
@@ -504,8 +508,26 @@ def test_a_write_that_fails_is_a_warning_not_a_crash(monkeypatch):
     monkeypatch.setattr(trust_scorer.log, "warning", lambda msg, **_k: seen.append(msg))
     engine = MagicMock()
     engine.begin.side_effect = RuntimeError("no such table")
-    _lower(_postmortem("wrong:pcr"), engine)
+    trust.on_postmortem_completed(_postmortem(grades=_grades(wrong=("pcr",))), engine=engine)
     assert len(seen) == 1
+
+
+@pytest.mark.parametrize("direction,exit_price,grade", [
+    ("bullish", 101.01, "right"), ("CALL", 98.99, "wrong"),
+    ("bearish", 98.99, "right"), ("PUT", 101.01, "wrong"),
+    # The dead band: a move of 1% or less either way proves nothing.
+    ("CALL", 101.0, "ungraded"), ("CALL", 99.0, "ungraded"), ("PUT", 100.0, "ungraded"),
+    ("neutral", 150.0, "ungraded"), ("", 150.0, "ungraded"), (None, 150.0, "ungraded"),
+    ("CALL", None, "ungraded"), ("CALL", 0.0, "ungraded"), ("CALL", -5.0, "ungraded"),
+    ("CALL", float("nan"), "ungraded"), ("CALL", float("inf"), "ungraded"), ("CALL", True, "ungraded"),
+    ("CALL", "n/a", "ungraded"),
+])
+def test_a_signal_is_graded_on_the_stocks_move(direction, exit_price, grade):
+    from intelligence.trust_scorer import grade_signal_on_stock_move
+
+    assert grade_signal_on_stock_move(direction, 100.0, exit_price) == grade
+    if exit_price is None or grade != "ungraded":
+        assert grade_signal_on_stock_move(direction, None, 100.0) == "ungraded"
 
 
 def test_one_weak_edge_cuts_trust_once_through_the_router(trust_engine):

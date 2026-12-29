@@ -303,6 +303,65 @@ def test_decision_instant_is_generated_at_and_reaches_cross_asset(monkeypatch: p
     assert seen == {"run_date": RUN_WED, "decision_ts": decided}
 
 
+def test_the_entry_reference_holds_the_decided_price_and_the_quote_read_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timezone
+
+    decided = datetime(2026, 11, 18, 16, 0, tzinfo=timezone.utc)
+
+    def build(**kw):
+        rec_engine, db, gex = _gated_engine(monkeypatch, CROSS_ASSET={"status": "PASS", "reason": "aligned"})
+        return rec_engine._build_recommendation(_make_opp(spot=100.0), gex, db, run_date=RUN_WED, **kw)
+
+    quote = {"status": "measured", "price": 100.0}
+    ticker = build().ticker
+    rec = build(decision_ts=decided, entry_quotes={ticker: quote, "OTHER": {}})
+    assert rec.entry_reference == {
+        "policy": "options_entry_reference_v1", "underlying_price": 100.0, "decided_at": decided.isoformat(),
+        "receipt": quote,
+    }
+    # No recent quote for this ticker: that is stored too, with its reason.
+    assert build(decision_ts=decided, entry_quotes={}).entry_reference["receipt"]["status"] == "unavailable"
+    # Quotes were not read, or a replay of a date has no decision instant.
+    assert build(decision_ts=decided).entry_reference is None
+    assert build(entry_quotes={ticker: quote}).entry_reference is None
+
+
+def test_quotes_are_read_before_a_live_decision_is_stamped_and_never_stop_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    import discovery.options_scanner as scanner_mod
+    import trading.options_recommender as mod
+    from datetime import datetime, timezone
+
+    calls: list = []
+
+    class _NoIdeas:
+        def __init__(self, db_engine):
+            pass
+
+        def scan_all(self, tickers=None, min_score=0.0):
+            calls.append("scan")
+            return []
+
+    decided = datetime(2026, 11, 18, 16, 0, tzinfo=timezone.utc)
+    real = mod.decision_time
+    monkeypatch.setattr(scanner_mod, "OptionsScanner", _NoIdeas)
+    monkeypatch.setattr(mod, "decision_time", lambda *a: calls.append("decide") or real(*a))
+    monkeypatch.setattr(mod, "read_entry_quotes", lambda _conn, tickers: calls.append(("read", tickers)) or {})
+    rec_engine = OptionsRecommender(_FakeDb(_FakeConn(snapshots=[])))
+    rec_engine.generate_recommendations(tickers=["AAA"])
+    assert calls == [("read", ["AAA"]), "decide", "scan"]
+
+    calls.clear()
+    rec_engine.generate_recommendations(run_date=RUN_WED, decision_ts=decided)
+    assert calls == ["decide", "scan"]  # the instant is given, so a read now would come after it
+
+    def unreadable(*_a):
+        raise RuntimeError("capture registry unreadable")
+
+    calls.clear()
+    monkeypatch.setattr(mod, "read_entry_quotes", unreadable)
+    assert rec_engine.generate_recommendations() == [] and calls == ["decide", "scan"]
+
+
 # ── Defect 1: Target price must reprice via Black-Scholes (not delta=1) ─────
 
 

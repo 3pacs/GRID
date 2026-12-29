@@ -140,7 +140,7 @@ def _generate(monkeypatch: pytest.MonkeyPatch, sanity: dict) -> tuple[Any, dict]
     import json
 
     row = (7, "SPY", "CALL", 700.0, "2026-12-18", 1.0, 2.0, 0.5, 0.6, "thesis",
-           json.dumps(sanity), "2026-11-20T16:00:00Z", "LOSS", -0.6, None, "", None, None)
+           json.dumps(sanity), "2026-11-20T16:00:00Z", "LOSS", -0.6, None, "", None, None, None)
     seen: dict = {}
     stored: dict = {}
     monkeypatch.setattr(pm_mod, "_ensure_tables", lambda _e: None)
