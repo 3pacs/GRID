@@ -810,6 +810,42 @@ def test_a_cli_that_always_hangs_backs_off_for_hurried_callers_too() -> None:
     assert wait("timeout", late, late, late) == (1200.0, "backoff x2")
     assert wait("timeout", late) == (599.0, "backoff x1")
     assert wait(late, late, "ok", late) == (0.0, "")
+    short = [{"agent": "haiku", "status": late, "ts": 1000.0 + i, "duration_s": 5.0} for i in range(9)]
+    assert R.pacing_wait(spec, short, 1008.0) == (0.0, "")  # cut off after 5 s: no sign of a hang
+
+
+@pytest.mark.unit
+def test_an_answer_survives_a_failed_outcome_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = R._append_ledger
+
+    def append(data_dir, row):
+        if row["status"] != "started":
+            raise OSError("disk full")
+        real(data_dir, row)
+
+    monkeypatch.setattr(R, "_append_ledger", append)
+    res = _run(tmp_path, _Clock(), _caller())
+    assert res.status == "ok" and res.text
+    assert [r["status"] for r in R.read_ledger(tmp_path)] == ["started"]
+
+
+@pytest.mark.unit
+def test_a_stop_before_communicate_is_set_up_still_ends_the_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    first = [True]
+    real = subprocess.Popen.communicate
+
+    def communicate(self, *a, **kw):
+        if first.pop() if first else False:
+            self._communication_started = True  # as when the signal lands inside the first call
+            raise SystemExit(143)
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
+    spec = R.AgentSpec(name="x", argv=("sleep", "30"))
+    with pytest.raises(SystemExit) as stop:
+        R._call(spec, "p")
+    assert stop.value.child_ended is True
 
 
 @pytest.mark.unit
@@ -898,6 +934,7 @@ def test_an_inherited_ignored_signal_stays_ignored(monkeypatch: pytest.MonkeyPat
 @pytest.mark.unit
 @pytest.mark.parametrize(("status", "text", "want"), [
     (None, "usage limit reached; please run /login to switch", "limited"),
+    (None, "You've hit your limit, resets at 5pm. Please run /login", "limited"),
     (None, "Failed to authenticate, try again later", "failed"),
     (429, "Not logged in", "limited"),
     (403, "usage limit reached", "limited"),

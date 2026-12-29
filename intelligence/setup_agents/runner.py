@@ -87,14 +87,15 @@ BACKOFF_STATUSES = frozenset({"limited", "timeout"})
 #: Text in a failed call's output that means the plan's usage cap was hit.
 LIMIT_PATTERN = re.compile(
     r"usage limit|rate[ -]?limit|quota|too many requests|\b429\b|limit reached|"
-    r"resource[_ ]exhausted|try again (later|at)|resets? at",
+    r"resource[_ ]exhausted|try again (later|at)|resets? at|(hit|reached) your (\w+ )?limit",
     re.IGNORECASE,
 )
 
 #: The part of ``LIMIT_PATTERN`` that only a usage cap says. "Try again later"
 #: alone may also come with a dead sign-in.
 USAGE_PATTERN = re.compile(
-    r"usage limit|rate[ -]?limit|quota|too many requests|\b429\b|limit reached|resource[_ ]exhausted",
+    r"usage limit|rate[ -]?limit|quota|too many requests|\b429\b|limit reached|resource[_ ]exhausted|"
+    r"(hit|reached) your (\w+ )?limit",
     re.IGNORECASE,
 )
 
@@ -119,6 +120,9 @@ NEUTRAL_STATUSES = frozenset({"deadline", "interrupted"})
 #: This many deadlines with no answer between them count as one ``timeout``: a
 #: CLI that always hangs must not be called at full pace by hurried callers.
 DEADLINES_PER_BACKOFF = 3
+
+#: A call cut off sooner than this says nothing about a hang.
+HANG_MIN_S = 30.0
 
 #: First line of ``_call``'s stderr when the child may have outlived its kill.
 STILL_RUNNING = "timed out; the CLI may still be running"
@@ -325,7 +329,8 @@ def pacing_wait(spec: AgentSpec, rows: list[dict[str, Any]], now: float) -> tupl
         if row.get("status") in BACKOFF_STATUSES:
             bad.append(row["ts"])
         elif row.get("status") == "deadline":
-            hurried.append(row["ts"])
+            if row.get("duration_s", HANG_MIN_S) >= HANG_MIN_S:
+                hurried.append(row["ts"])
         elif row.get("status") not in NEUTRAL_STATUSES and not _signin_failed(row):
             break
     steps = len(bad) + len(hurried) // DEADLINES_PER_BACKOFF
@@ -613,7 +618,9 @@ def _gone(proc: subprocess.Popen[bytes]) -> bool:
         proc.communicate(timeout=5)
     except subprocess.TimeoutExpired:
         return False
-    except (OSError, ValueError):  # the pipes are closed already
+    except (OSError, ValueError, AttributeError):
+        # The pipes are closed already, or the stop cut the first
+        # ``communicate`` short before it had set itself up.
         return _ended(proc)
     return True
 
@@ -777,7 +784,13 @@ def run(
                     reason = "timeout; the CLI may still be running"
                 elif status == "timeout" and shortened:
                     status, reason = "deadline", f"no answer within the caller's {deadline_s} s"
-                ended = outcome(status, reason, code, answer, stderr)
+                ended = now()
+                try:
+                    ended = outcome(status, reason, code, answer, stderr)
+                except OSError as exc:
+                    # The call was made and its answer is here. A second,
+                    # different row would only mislead the pacing.
+                    log.warning("setup agent {a}: outcome row not written ({e})", a=agent, e=type(exc).__name__)
         except Exception as exc:  # noqa: BLE001 - any crash is a recorded failure
             # A SecretRefused text is ours and never quotes the file.
             status, answer = "failed", ""

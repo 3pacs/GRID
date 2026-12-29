@@ -24,3 +24,5 @@
 - Recheck at 109cb24e (accepted with eight notes), all taken: repeated deadlines back off, a named usage cap wins over
   "run /login", every stop leaves an outcome row, an escaped descendant is not a clean stop, a refused token file keeps
   an earlier backoff, and the untested guarantees have tests.
+- Second recheck at 06ed6303 (accepted with four notes), all taken: a failed outcome write keeps the answer, a stop during
+  the first moment of a call is clean, deadlines under 30 s are no sign of a hang, one more limit wording.
