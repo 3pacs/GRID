@@ -14,4 +14,4 @@
   - older gaps are named in the result; more than 4 of 20 tracked coins gone is an error; errors with nothing
     stored is FAILED.
 - Second pass at 07bb6386 (ACCEPT_WITH_NOTES), its three cheap notes fixed: every open-interest snapshot is stored
-  before the first download; a missing rate spoils its day only; a database error keeps the driver's words.
+  before the first download; a missing rate spoils its day only; a database error names its type, never the connection.

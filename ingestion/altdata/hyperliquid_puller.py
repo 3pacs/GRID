@@ -85,7 +85,7 @@ def complete_days(rows: list[dict[str, Any]], coin: str) -> tuple[dict[date, lis
         day = datetime.fromtimestamp(hour * 3600, timezone.utc).date()
         try:
             rate = float(row["fundingRate"])
-        except (TypeError, ValueError):
+        except (KeyError, TypeError, ValueError):
             rate = math.nan
         if not math.isfinite(rate) or abs(rate) > _MAX_HOURLY_RATE:
             unusable.setdefault(day, f"hourly funding {rate} is out of bounds")
@@ -277,8 +277,10 @@ class HyperliquidPuller(BasePuller):
                     problem = str(exc) or type(exc).__name__
                 except (OperationalError, InterfaceError) as exc:
                     # A dropped session costs this step, not the later ones.
-                    # The driver's words only: no SQL, no values.
-                    problem = f"database: {type(exc).__name__}: {str(exc.orig).strip()[:200]}"
+                    # Types only: the driver's message can name the host and
+                    # the database. Hermes classifies on the driver's module.
+                    cause = type(exc.orig)
+                    problem = f"database: {type(exc).__name__} ({cause.__module__}.{cause.__name__})"
                 if problem:
                     log.warning("Hyperliquid {c} {l}: {e}", c=coin, l=label, e=problem)
                     errors.append(f"{coin} {label}: {problem}")

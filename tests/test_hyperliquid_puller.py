@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import psycopg2
 import pytest
 import requests
 from sqlalchemy.exc import OperationalError
@@ -19,6 +20,7 @@ from sqlalchemy.exc import OperationalError
 from ingestion.altdata import hyperliquid_puller as hl
 from ingestion.smart_scheduler import PULLER_REGISTRY, _classify_outcome
 from normalization.entity_map import SEED_MAPPINGS
+from scripts.hermes_fixers import _classify_pull_failure
 from tests.test_puller_write_contract_20261104 import FakeConn, FakeEngine, _bare
 
 NOW = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
@@ -108,6 +110,7 @@ def test_another_coins_answer_is_rejected():
     _row(YESTERDAY, 5, "nan"),
     _row(YESTERDAY, 5, "0.05"),
     {**_row(YESTERDAY, 5), "fundingRate": None},
+    {k: v for k, v in _row(YESTERDAY, 5).items() if k != "fundingRate"},
     _row(YESTERDAY, 4, late_ms=61 * 60_000),   # 61 minutes late: two settlements in the next hour
 ])
 def test_a_bad_settlement_spoils_its_own_day_only(bad):
@@ -282,7 +285,7 @@ def test_the_run_stops_at_the_schedulers_deadline():
 
 def test_a_dropped_database_session_costs_one_step():
     puller = _bare(hl.HyperliquidPuller, FakeEngine(_Conn()))
-    failures = iter([OperationalError("x", {}, Exception("server closed the connection"))])
+    failures = iter([OperationalError("x", {}, psycopg2.OperationalError("connection to server at db.example failed"))])
 
     def existing(*_):
         for exc in failures:
@@ -292,7 +295,8 @@ def test_a_dropped_database_session_costs_one_step():
     with patch.object(puller, "_post", side_effect=_good), patch.object(puller, "_get_existing_dates", side_effect=existing), \
          patch.object(hl, "datetime", _Clock), patch.object(hl.time, "sleep"):
         out = puller.pull_all(days_back=1)
-    assert out["errors"] == ["BTC funding: database: OperationalError: server closed the connection"]
+    assert out["errors"] == ["BTC funding: database: OperationalError (psycopg2.OperationalError)"]
+    assert _classify_pull_failure(out["errors"][0]) == "database"
     assert len(_funding_rows(puller.engine.conn)) == len(hl.HL_COINS) - 1
 
 
