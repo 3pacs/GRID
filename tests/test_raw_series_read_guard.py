@@ -70,7 +70,6 @@ LEGACY_UNFILTERED_READS: dict[str, int] = {
     "intelligence/actor_discovery.py": 1,
     "intelligence/dollar_flows.py": 3,
     "intelligence/global_levers.py": 1,
-    "intelligence/pattern_library.py": 1,
     "intelligence/sentiment_scorer.py": 1,
     "intelligence/signal_health_monitor.py": 2,
     "valuation/intrinsic.py": 1,
