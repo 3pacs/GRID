@@ -40,7 +40,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from store.journal_qualification import DECISION_JOURNAL, non_provisional_journal_select
-from store.observations import read_daily_policy_n, read_latest, read_window
+from store.observations import read_daily_policy_n, read_latest, read_window, read_window_known_at
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 _YF_DAILY_LOOKBACK_DAYS = 14
@@ -136,14 +136,17 @@ _MOOD_NOTE = "mood only: not part of the score, not a reason for it, not a forec
 # counts learned weights: scores made under different policies are not comparable.
 COMPOSITE_POLICY = "mood-excluded-20261229"
 
-# Average text tone per ticker, each already in [-1, 1], one row per UTC day,
-# written by ingestion/social_sentiment.py. Stocks and SPY only: crypto posts
-# are not stock-market mood.
+# Average text tone per ticker, each already in [-1, 1], one row per UTC fetch
+# day, written by ingestion/social_sentiment.py. Stocks and SPY only: crypto
+# posts are not stock-market mood.
 _SOCIAL_SOURCE = "SocialSentiment"
 _SOCIAL_TONE_SERIES = {
     "Bluesky": "BSKY:{t}:finbert_compound",
     "WallStreetBets": "TRADESTIE:wallstreetbets:{t}:sentiment_score",
 }
+# Feeds whose rows describe an earlier day than the fetch, and the payload key
+# that names it. Tradestie publishes finished US/Eastern days.
+_SOCIAL_DAY_KEYS = {"WallStreetBets": "tradestie_date"}
 _SOCIAL_TICKERS = (
     "SPY", "NVDA", "AAPL", "MSFT", "GOOGL", "META", "AMZN", "TSLA", "AMD", "INTC", "AVGO",
 )
@@ -907,21 +910,42 @@ def _utc_today() -> date:
     return datetime.now(timezone.utc).date()
 
 
-def _social_tone(conn: Any, pattern: str, today: date) -> tuple[float, int, date] | None:
-    """(mean tone, tickers, date) of the newest day in one feed, or None.
+def _described_day(conn: Any, row_id: int | None, key: str) -> date | None:
+    """The day a stored row describes, from its own payload; None when it does not say."""
+    payload = conn.execute(
+        text("SELECT raw_payload FROM raw_series WHERE id = :id AND pull_status = 'SUCCESS'"), {"id": row_id},
+    ).scalar()
+    try:
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        return date.fromisoformat(payload[key])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _social_tone(conn: Any, pattern: str, day_key: str | None, today: date) -> tuple[float, int, date] | None:
+    """(mean tone, tickers, day described) of the newest day in one feed, or None.
 
     One day only, so tickers read on different days are never averaged together.
+    Freshness is judged on the day described, which can be earlier than the
+    fetch day in ``obs_date``. A row that should name its day and does not is
+    left out.
     """
-    newest = [
-        obs for t in _SOCIAL_TICKERS
-        if (obs := read_latest(conn, pattern.format(t=t), source=_SOCIAL_SOURCE, as_of=today)) is not None
-        and (today - obs.obs_date).days <= _SOCIAL_MAX_AGE_DAYS
-        and -1.0 <= obs.value <= 1.0
-    ]
+    newest: list[tuple[date, float]] = []
+    for t in _SOCIAL_TICKERS:
+        rows = read_window_known_at(
+            conn, pattern.format(t=t), source=_SOCIAL_SOURCE, as_of=today, lag=None,
+            start=today - timedelta(days=_SOCIAL_MAX_AGE_DAYS), id_tiebreak=True,
+        )
+        if not rows or not -1.0 <= rows[-1].value <= 1.0:
+            continue
+        described = rows[-1].obs_date if day_key is None else _described_day(conn, rows[-1].row_id, day_key)
+        if described is not None and 0 <= (today - described).days <= _SOCIAL_MAX_AGE_DAYS:
+            newest.append((described, rows[-1].value))
     if not newest:
         return None
-    day = max(o.obs_date for o in newest)
-    tones = [o.value for o in newest if o.obs_date == day]
+    day = max(d for d, _ in newest)
+    tones = [v for d, v in newest if d == day]
     if len(tones) < _SOCIAL_MIN_TICKERS:
         return None
     return sum(tones) / len(tones), len(tones), day
@@ -973,7 +997,7 @@ def _score_social_sentiment(engine: Engine) -> SentimentComponent:
 
     def tone_reader(feed: str, pattern: str) -> Any:
         def read(conn: Any) -> tuple[float, str, date] | None:
-            tone = _social_tone(conn, pattern, today)
+            tone = _social_tone(conn, pattern, _SOCIAL_DAY_KEYS.get(feed), today)
             return None if tone is None else (tone[0], f"{feed} tone={tone[0]:+.2f} over {tone[1]} tickers", tone[2])
         return read
 

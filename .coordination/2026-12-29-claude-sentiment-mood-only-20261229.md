@@ -5,4 +5,5 @@
   - Effect: the sentiment score moves, because the VIX-only fear and greed weight is gone. In a made-up example it goes from +0.272 to +0.248 at VIX 16.3 and from +0.041 to +0.098 at VIX 35. The live move was not measured.
   - Mood details say they are not part of the score. The briefing prompt prints details as they are, so `ollama/market_briefing.py`, whose hash CI pins, is unchanged.
   - Review of f469472a: Reddit records are counted and named as author-ticker-days, not posts, and limited to platform reddit; a malformed payload is skipped; each feed is read on its own, and a failed one is named while the others still count. The output carries `composite_policy`, separate from the learned weight version.
+  - Codex finding: WallStreetBets rows are stored under the fetch day but describe the day before. Freshness and the shown date now use the payload's `tradestie_date`; a row without it is left out.
   - Left: Codex review, Anik's word to merge. `analysis/thesis_scorer.py` has its own social and fear/greed scorers, which were not changed.

@@ -8,7 +8,7 @@ composite with no forward test behind them.
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import text
@@ -80,6 +80,29 @@ def test_social_abstains_without_a_recent_reading(engine, seed):
     comp = ss._score_social_sentiment(engine)
     assert comp.abstain_reason == "no_recent_social_reading"
     assert ss._is_unavailable_component(comp)
+
+
+def _wsb(engine, value, described, fetched=TODAY):
+    for t in ("SPY", "NVDA", "AAPL"):
+        _insert_raw(engine, f"TRADESTIE:wallstreetbets:{t}:sentiment_score", fetched, value,
+                    source_id=SOCIAL, payload={"tradestie_date": described} if described else {})
+
+
+def test_wallstreetbets_is_dated_by_the_day_it_describes(engine):
+    yesterday = TODAY - timedelta(days=1)
+    _wsb(engine, 0.3, yesterday.isoformat())
+    comp = ss._score_social_sentiment(engine)
+    assert comp.score == pytest.approx(0.3)
+    assert comp.obs_date == yesterday.isoformat() and str(TODAY) not in comp.detail
+
+
+@pytest.mark.parametrize("described", [
+    (TODAY - timedelta(days=3)).isoformat(),  # old mood, fetched inside the limit
+    None, "not a date",
+])
+def test_wallstreetbets_abstains_when_its_day_is_old_or_unknown(engine, described):
+    _wsb(engine, 0.3, described, fetched=TODAY - timedelta(days=2))
+    assert ss._score_social_sentiment(engine).abstain_reason == "no_recent_social_reading"
 
 
 def test_a_malformed_payload_does_not_hide_the_valid_rows(engine):
