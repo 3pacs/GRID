@@ -727,14 +727,20 @@ def test_a_stop_is_put_off_until_the_child_is_known(monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.unit
 def test_a_stopped_call_that_may_still_run_backs_off(tmp_path: Path) -> None:
-    def stopped(spec, prompt):
-        raise SystemExit(143)
+    def go(where: str, stoppable: bool, child_ended: bool | None) -> str:
+        def stopped(spec, prompt):
+            stop = SystemExit(143)
+            if child_ended is not None:  # None: stopped before any child started
+                stop.child_ended = child_ended
+            raise stop
 
-    clock = _Clock()
-    with pytest.raises(SystemExit):
-        _run(tmp_path, clock, stopped, _spec(stoppable=False))
-    assert R.read_ledger(tmp_path)[-1]["status"] == "timeout"
-    assert "backoff" in _run(tmp_path, clock, _caller()).reason
+        with pytest.raises(SystemExit):
+            _run(tmp_path / where, _Clock(), stopped, _spec(stoppable=stoppable))
+        return R.read_ledger(tmp_path / where)[-1]["status"]
+
+    assert [go("a", True, True), go("b", True, None), go("c", False, None)] == ["interrupted"] * 3
+    assert [go("d", True, False), go("e", False, True)] == ["timeout"] * 2
+    assert "backoff" in _run(tmp_path / "e", _Clock(), _caller()).reason
 
 
 @pytest.mark.unit
@@ -780,7 +786,118 @@ def test_a_dead_login_waits_briefly_and_keeps_an_earlier_limit_backoff() -> None
 
 
 @pytest.mark.unit
+def test_a_refused_token_file_is_a_sign_in_failure_for_pacing() -> None:
+    spec = _spec(min_interval_s=0.0, max_calls=99, signin_retry_s=300.0)
+    limited = {"agent": "haiku", "status": "limited", "ts": 1000.0}
+    refused = {"agent": "haiku", "status": "failed", "reason": f"{R.TOKEN_REFUSED} is open to other users", "ts": 1100.0}
+    assert R.pacing_wait(spec, [refused], 1100.0) == (300.0, "sign-in failed")
+    assert R.pacing_wait(spec, [limited, refused], 1100.0) == (500.0, "backoff x1")
+
+
+@pytest.mark.unit
+def test_a_cli_that_always_hangs_backs_off_for_hurried_callers_too() -> None:
+    spec = _spec(min_interval_s=0.0, max_calls=99)
+
+    def wait(*statuses: str) -> tuple[float, str]:
+        rows = [{"agent": "haiku", "status": s, "ts": 1000.0 + i} for i, s in enumerate(statuses)]
+        return R.pacing_wait(spec, rows, rows[-1]["ts"])
+
+    late = "deadline"
+    assert wait(late, late) == (0.0, "")
+    assert wait(late, late, late) == (600.0, "backoff x1")
+    assert wait(late, "interrupted", late, late) == (600.0, "backoff x1")
+    assert wait(*[late] * 6) == (1200.0, "backoff x2")
+    assert wait("timeout", late, late, late) == (1200.0, "backoff x2")
+    assert wait("timeout", late) == (599.0, "backoff x1")
+    assert wait(late, late, "ok", late) == (0.0, "")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("where", ["started row", "Popen", "classify", "outcome row"])
+def test_a_stop_at_any_point_leaves_a_receipt_and_no_child(tmp_path: Path, where: str) -> None:
+    import subprocess
+    import sys
+    import time
+    marker = tmp_path / "survived"
+    slow = "sleep 2; " if where in ("started row", "Popen") else ""
+    env = _fake_claude(tmp_path, f"""{slow}touch "{marker}"
+echo '{{"type":"result","is_error":true,"api_error_status":429,"result":"x"}}'
+""")
+    script = f"""
+import os, signal, sys
+from pathlib import Path
+from intelligence.setup_agents import runner as R
+where, stop = {where!r}, lambda: os.kill(os.getpid(), signal.SIGTERM)
+R.install_stop_handlers()
+def after(real, when=lambda *a: True):
+    def wrapped(*a, **k):
+        out = real(*a, **k)
+        if when(*a):
+            stop()
+        return out
+    return wrapped
+if where == "Popen":
+    R.subprocess.Popen = after(R.subprocess.Popen)
+elif where == "classify":
+    R.classify = after(R.classify)
+else:
+    R._append_ledger = after(R._append_ledger, lambda d, row: (row["status"] == "started") == (where == "started row"))
+R.run("haiku", "p", task="t", data_dir=Path({str(tmp_path / "data")!r}))
+"""
+    proc = subprocess.run([sys.executable, "-c", script], env=env, cwd=ROOT, capture_output=True, timeout=60)
+    assert proc.returncode == 143, proc.stderr[-500:]
+    want = "interrupted" if slow else "limited"
+    assert [r["status"] for r in R.read_ledger(tmp_path / "data")] == ["started", want]
+    if slow:
+        time.sleep(2.2)
+        assert not marker.exists()
+
+
+@pytest.mark.unit
+def test_a_stop_with_a_descendant_still_alive_is_not_called_clean(tmp_path: Path) -> None:
+    import signal
+    import subprocess
+    import time
+    env = _fake_claude(tmp_path, f'setsid sleep 9 & touch "{tmp_path}/started"; sleep 9\n')
+    proc = subprocess.Popen(_ask_argv(tmp_path), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, env=env, cwd=ROOT)
+    proc.stdin.write(b"p")
+    proc.stdin.close()
+    for _ in range(400):
+        if (tmp_path / "started").exists():
+            break
+        time.sleep(0.05)
+    time.sleep(0.3)
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(timeout=20) == 143
+    last = R.read_ledger(tmp_path / "data")[-1]
+    assert last["status"] == "timeout" and "may still be running" in last["reason"]
+
+
+@pytest.mark.unit
+def test_a_deadline_with_a_descendant_still_alive_backs_off(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    env = _fake_claude(tmp_path, "setsid sleep 9 & sleep 9\n")
+    out = subprocess.run(_ask_argv(tmp_path, "--timeout-s", "1"), input=b"p", capture_output=True,
+                         env=env, cwd=ROOT, timeout=60)
+    doc = json.loads(out.stdout)
+    assert doc["status"] == "timeout" and "may still be running" in doc["reason"]
+
+
+@pytest.mark.unit
+def test_an_inherited_ignored_signal_stays_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    import signal
+    taken = []
+    monkeypatch.setattr(R.signal, "getsignal", lambda s: signal.SIG_IGN if s == signal.SIGHUP else signal.SIG_DFL)
+    monkeypatch.setattr(R.signal, "signal", lambda s, h: taken.append(s))
+    R.install_stop_handlers()
+    assert taken == [s for s in R.STOP_SIGNALS if s != signal.SIGHUP]
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(("status", "text", "want"), [
+    (None, "usage limit reached; please run /login to switch", "limited"),
     (None, "Failed to authenticate, try again later", "failed"),
     (429, "Not logged in", "limited"),
     (403, "usage limit reached", "limited"),

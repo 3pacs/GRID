@@ -21,3 +21,6 @@
     flat without clearing an earlier limit backoff;
   - the child's PATH includes the directory the CLI was found in; relative PATH entries are ignored;
   - tests for each guarantee the reviewer could break without a failing test.
+- Recheck at 109cb24e (accepted with eight notes), all taken: repeated deadlines back off, a named usage cap wins over
+  "run /login", every stop leaves an outcome row, an escaped descendant is not a clean stop, a refused token file keeps
+  an earlier backoff, and the untested guarantees have tests.

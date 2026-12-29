@@ -116,10 +116,12 @@ python -m intelligence.setup_agents ask --agent haiku --task <name> --data-dir <
 - Exit 0 means `ok`; 1 means any other status. Only a wrong command line (exit 2) and a stop signal
   (128 + the signal) print nothing.
 - `--timeout-s` can only shorten the agent's own limit. A call it cuts off is `deadline`, which does
-  not back the agent off for other callers. Gemini refuses it: its child belongs to another user, so
+  not back the agent off for other callers, except that three in a row with no answer between them
+  count as one timeout. Gemini refuses it: its child belongs to another user, so
   this process cannot end it early.
 - SIGTERM, SIGINT, SIGHUP and SIGQUIT end the CLI and leave an `interrupted` row. SIGKILL cannot be
-  caught and leaves the CLI running, so use `--timeout-s` rather than killing the runner.
+  caught and leaves the CLI running, so use `--timeout-s` rather than killing the runner. A program that calls `run()` itself gets this
+  only after `install_stop_handlers()`.
 
 Soak commands:
 
