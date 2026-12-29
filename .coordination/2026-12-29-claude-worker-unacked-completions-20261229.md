@@ -1,0 +1,22 @@
+- 2026-12-29 claude, branch `claude/worker-unacked-completions-20261229`, base origin/main 0c3a599ce. Closes the gap Codex left open on #1935: a finished job whose completion the coordinator never acknowledged counted as drained. Anik chose to build it as a PR (2026-12-29); the merge needs his own word. Nothing run on any server.
+  - Seen live on 2026-12-29: jobs 29143212 (08:53Z) and 29149238 (10:04Z), both BACKTEST, each ran twice across a deploy. The deploy restarts the coordinator before it drains the worker. `/start` failed once and was not retried, the job ran while DISPATCHED, every `/complete` got a 400 (DISPATCHED -> COMPLETED is not a transition), and `drain_finished_futures` ignored the `False`. The drain read "drained", the worker restarted, and the reaper requeued the job.
+  - `scripts/worker.py`:
+    - `start_claimed_job`: retries `/start` and runs nothing until the coordinator has the start. It gives up after 600 s; the job has not run, so the reaper's retry repeats nothing. A claim that is no longer this worker's is not run.
+    - `report_result`: retries until the result is recorded or the claim is lost. The job's future stays active meanwhile, so the drain and the heartbeat both count it and no new status field or protocol version is needed. A result that cannot be encoded (NaN), gets a 413/422, or is refused 20 times by a coordinator that answers is recorded as FAILED, so it neither runs again nor holds its slot. Unanswered attempts never count as refusals.
+    - `claim_status`: replaces `job_already_recorded`. It tells this claim from a later one of the same job by `assigned_worker` and `dispatched_at`.
+    - A handler that raises `SystemExit` or returns something other than a dict is reported as failed.
+  - `scripts/worker_drain_receipt.py`, `deploy.yml`, `docs/DEPLOY.md`: wording only.
+  - Verified: `tests/test_worker_unacknowledged_jobs.py` replays both outages through the real main loop under a real SIGUSR1; `tests/test_worker_unacknowledged_jobs_pg.py` (in the CI manifest) runs the worker's code against the real coordinator app, 8 passed on PostgreSQL 14 and on 15. Both fail on the old worker. 17 mutants, all caught. Related tests and guards pass.
+  - Left: independent review, CI, Anik's word for the merge. The first deploy after the merge still drains the old worker code, so it can still hit the old gap once.
+- 2026-12-29 claude, same branch, after the independent review (ACCEPT_WITH_NOTES at 65cfc08a), Codex's three findings and Dot's four at the same head. This replaces the entry above where they differ.
+  - Claim check is atomic: the worker sends its claim's `dispatched_at` as `claimed_at` on `/start` and `/complete`; the coordinator's `enforce_claim` compares worker and instant under the row lock, in every sign-in mode, and answers 409. Optional, so older workers are served as before.
+  - Only 400, 413 and 422 turn a result into a recorded failure. No answer, 5xx, 429, 401/403 and 409 keep the result; the count of 20 refusals is gone. The coordinator now answers 422, not 500, for data PostgreSQL cannot store.
+  - The retry wait's exponent is bounded (it raised after about four hours of outage and dropped the result).
+  - `metrics` that is not a dict, NaN, and any exception from the handler (`CancelledError` included) come back as a failure payload. `dispatched_at` is compared as an instant.
+  - A finished claim that is not this one reads as lost, not as this worker's recorded result.
+  - Not changed: the reaper can still requeue a job when the worker's heartbeats fail for longer than the job's timeout plus grace. The late result is now refused instead of landing on the new claim.
+  - Verified: see the pull request.
+- 2026-12-29 claude, same branch, after the reviews of 0c36c6c9 (independent: ACCEPT_WITH_NOTES; Codex hosted: clean; Dot: one change before clearance).
+  - A claim without a readable `dispatched_at` is not sent or run. A status answer that does not say whose claim it is reads as unknown, not as good news. A terminal state is not taken as "recorded": `/complete` is sent again and its acknowledgment decides.
+  - A result that arrives while the job is DISPATCHED (the coordinator lost the start) records the start again instead of a failure.
+  - `/complete` also answers 422 for a value over PostgreSQL's limits (class 54). A full disk or a read-only database stays a 500 and keeps the result.
