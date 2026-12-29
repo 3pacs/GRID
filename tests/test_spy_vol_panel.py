@@ -22,6 +22,7 @@ RATE = 0.04
 SPOT = 600.0
 DAY = date(2026, 12, 7)                      # a Monday; the next sessions run to an early close on 12-24
 AS_OF = datetime(2027, 2, 1, tzinfo=timezone.utc)
+KNOWN = "2026-10-02T12:00:00+00:00"
 
 
 def days_from(day: date, count: int) -> list[date]:
@@ -60,7 +61,9 @@ def capture(day: date, *, lead: int = 360, ordinal: int = 1, batch: str = "b1", 
             "started_at": (done - timedelta(seconds=10)).isoformat(), "completed_at": done.isoformat(),
             "registered_at": (done + timedelta(seconds=1)).isoformat(), "row_count": len(contracts),
             "spot": kw.get("spot", SPOT), "spot_at": (done - timedelta(seconds=3)).isoformat(), "provider": "cboe",
-            "backfilled": False, "contracts": contracts}
+            "backfilled": False, "contracts": contracts,
+            "rate": {"series": "DTB3", "day": (day - timedelta(days=3)).isoformat(), "percent": RATE * 100,
+                     "received_at": (done - timedelta(days=2)).isoformat()}}
 
 
 def bars(start: date, end: date, *, up: float = 0.01) -> dict:
@@ -70,8 +73,9 @@ def bars(start: date, end: date, *, up: float = 0.01) -> dict:
         step = up / 2 if i % 2 else -up / 2
         opened = close * math.exp(step)
         close = opened * math.exp(step)
-        out[day.isoformat()] = {"open": opened, "close": close, "source": "tiingo",
-                                "received_at": (CAL.for_date(day).closes + timedelta(hours=3)).isoformat()}
+        evening = (CAL.for_date(day).closes + timedelta(hours=3)).isoformat()
+        out[day.isoformat()] = {"open": opened, "close": close, "source": "tiingo", "open_received_at": evening,
+                                "close_received_at": evening}
     return out
 
 
@@ -79,8 +83,7 @@ def inputs(*, start: date = DAY, end: date = DAY, captures: list[dict] | None = 
     base = {"schema": svp.INPUTS_SCHEMA, "ticker": "SPY", "start": start.isoformat(), "end": end.isoformat(),
             "as_of": AS_OF.isoformat(), "captures": [capture(DAY)] if captures is None else captures,
             "bars": bars(date(2026, 10, 1), date(2027, 1, 29)),
-            "rates": [{"day": "2026-10-01", "percent": RATE * 100, "received_at": "2026-10-02T12:00:00+00:00"}],
-            "actions": {"splits": {}, "dividends": {"2026-12-18": 0.0}}}
+            "actions": {"splits": {}, "dividends": {"2026-12-18": {"amount": 0.0, "received_at": KNOWN}}}}
     base.update(over)
     return base
 
@@ -158,10 +161,9 @@ def test_a_capture_after_the_close_is_never_used():
 
 
 def test_a_later_row_changes_nothing_known_earlier():
-    """A corrected bar, a new rate and a new capture that arrive later leave the earlier implied values alone."""
+    """A corrected bar that arrives later leaves the earlier implied values alone."""
     before = only_row(inputs())
     changed = inputs()
-    changed["rates"].append({"day": "2026-12-08", "percent": 9.0, "received_at": "2026-12-09T12:00:00+00:00"})
     changed["bars"][days_from(DAY, 2)[1].isoformat()]["close"] *= 1.05
     after = only_row(changed)
     assert after["implied"] == before["implied"]
@@ -179,13 +181,72 @@ def test_an_unfinished_window_has_no_target():
 
 @pytest.mark.parametrize("received,reason", [
     (timedelta(minutes=-30), "bar_received_before_close"),       # an intraday bar is not the day's close
-    (timedelta(days=90), "bar_received_after_as_of"),
+    (timedelta(days=90), "input_received_after_as_of"),
 ])
-def test_bar_receipts(received, reason):
+@pytest.mark.parametrize("which", [0, 1])                        # the window's starting close, and its last one
+def test_close_receipts(received, reason, which):
+    data = inputs()
+    day = days_from(DAY, 2)[which]
+    data["bars"][day.isoformat()]["close_received_at"] = (CAL.for_date(day).closes + received).isoformat()
+    target = only_row(data)["horizons"]["1"]["realized"]
+    assert (target["variance"], target["reason"]) == (None, reason)
+
+
+def test_a_late_open_receipt_does_not_hide_a_close_taken_before_the_close():
     data = inputs()
     day = days_from(DAY, 2)[1]
-    data["bars"][day.isoformat()]["received_at"] = (CAL.for_date(day).closes + received).isoformat()
-    assert only_row(data)["horizons"]["1"]["realized"]["reason"] == reason
+    bar, closes = data["bars"][day.isoformat()], CAL.for_date(day).closes
+    bar.update(close_received_at=(closes - timedelta(minutes=30)).isoformat(),
+               open_received_at=(closes + timedelta(hours=5)).isoformat())
+    assert only_row(data)["horizons"]["1"]["realized"]["reason"] == "bar_received_before_close"
+
+
+def test_the_open_has_its_own_receipt_rule():
+    data = inputs()
+    day = days_from(DAY, 2)[1]
+    bar, opens = data["bars"][day.isoformat()], CAL.for_date(day).opens
+    bar["open_received_at"] = (opens + timedelta(minutes=1)).isoformat()
+    assert only_row(data)["horizons"]["1"]["realized"]["reason"] is None
+    bar["open_received_at"] = (opens - timedelta(minutes=1)).isoformat()
+    assert only_row(data)["horizons"]["1"]["realized"]["reason"] == "bar_received_before_open"
+
+
+def test_a_starting_close_received_after_the_window_moves_the_availability():
+    data = inputs()
+    before = only_row(data)["horizons"]["5"]["realized"]
+    late = CAL.for_date(days_from(DAY, 6)[5]).closes + timedelta(days=4)
+    data["bars"][DAY.isoformat()]["close_received_at"] = late.isoformat()
+    after = only_row(data)["horizons"]["5"]["realized"]
+    assert datetime.fromisoformat(before["available_at"]) < late == datetime.fromisoformat(after["available_at"])
+    assert after["variance"] == before["variance"]
+
+
+@pytest.mark.parametrize("which,field", [(0, "close"), (1, "open"), (1, "close")])
+@pytest.mark.parametrize("clock", [None, "2026-12-09T01:00:00"])
+def test_an_unknown_price_clock_is_named_not_invented(which, field, clock):
+    data = inputs()
+    day = days_from(DAY, 2)[which].isoformat()
+    data["bars"][day][f"{field}_received_at"] = clock
+    target = only_row(data)["horizons"]["1"]["realized"]
+    assert (target["reason"], target["reason_day"], target["available_at"]) == ("bar_clock_missing", day, None)
+
+
+def test_the_row_states_which_rate_it_used():
+    rate = only_row(inputs())["implied"]["rate"]
+    assert (rate["value"], rate["series"], rate["day"], rate["age_days"], rate["stale"]) == (RATE, "DTB3", "2026-12-04", 3, False)
+    assert rate["received_at"] < only_row(inputs())["features_known_at"]
+
+
+def test_an_old_rate_is_labelled_and_an_unknowable_one_is_refused():
+    def with_rate(**change):
+        held = capture(DAY)
+        held["rate"].update(change)
+        return svp.build_panel(inputs(captures=[held]), CAL)
+    old = with_rate(day="2026-11-27")
+    assert old["rows"][0]["implied"]["rate"]["stale"] is True and old["manifest"]["stale_rates"] == 1
+    for change in ({"received_at": "2026-12-08T12:00:00+00:00"}, {"received_at": None}, {"percent": None},
+                   {"day": "2026-12-08"}, {"day": None}):
+        assert with_rate(**change)["rows"][0]["reason"] == "rate_not_available"
 
 
 # ── Replay examples named in #1132 ───────────────────────────────────────────
@@ -299,7 +360,7 @@ def test_a_split_is_not_a_move():
             bar["open"] /= 2
             bar["close"] /= 2
     assert only_row(data)["horizons"]["1"]["realized"]["reason"] == "unexplained_price_jump"
-    data["actions"]["splits"] = {day: 2.0}
+    data["actions"]["splits"] = {day: {"ratio": 2.0, "received_at": KNOWN}}
     assert only_row(data)["horizons"]["1"]["realized"]["variance"] == pytest.approx(0.01 ** 2)
 
 
@@ -310,9 +371,13 @@ def test_an_ex_dividend_window_waits_for_the_amount():
     assert (target["reason"], target["reason_day"]) == ("dividend_amount_not_recorded", "2026-12-18")
     bar = data["bars"]["2026-12-18"]
     bar["open"] -= 2.0
-    data["actions"]["dividends"] = {"2026-12-18": 2.0}
+    late = "2027-01-10T12:00:00+00:00"
+    data["actions"]["dividends"] = {"2026-12-18": {"amount": 2.0, "received_at": late}}
     kept = only_row(data)["horizons"]["1"]["realized"]
     assert kept["overnight"] == pytest.approx(0.005 ** 2)
+    assert kept["available_at"] == late                         # the amount is a price input like any other
+    data["actions"]["dividends"]["2026-12-18"]["received_at"] = None
+    assert only_row(data)["horizons"]["1"]["realized"]["reason"] == "action_clock_missing"
 
 
 def test_scheduled_ex_dividend_sessions():
@@ -374,7 +439,7 @@ def test_inputs_outside_the_contract_are_refused(over):
 
 def test_definitions_are_pinned_to_the_version():
     """Changing a definition changes what every row means: raise VERSION and this hash together."""
-    assert (svp.VERSION, svp.digest(svp.DEFINITIONS)) == ("spy-vol-panel/1", PINNED)
+    assert (svp.VERSION, svp.digest(svp.DEFINITIONS)) == ("spy-vol-panel/2", PINNED)
 
 
-PINNED = "b27018589fe1b9d658a7cbf7e81f240f4381f22d6be3962ddc7f4821bbc8943b"
+PINNED = "7f9cdc8b21e6ac380d3923fc2667a3c4527a696355b46eefc908851ce4779755"

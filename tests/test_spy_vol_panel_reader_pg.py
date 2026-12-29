@@ -23,8 +23,9 @@ from tests.test_options_provenance_pg import DDL
 
 UTC = timezone.utc
 CAL = SessionManifest((LIVE_XNYS,))
-PUBLIC, PRIVATE = date(2026, 11, 19), date(2026, 11, 23)
+PUBLIC, PRIVATE, NEXT = date(2026, 11, 19), date(2026, 11, 23), date(2026, 11, 24)
 AS_OF = datetime(2026, 12, 1, tzinfo=UTC)
+REVISED = datetime(2026, 11, 24, 12, tzinfo=UTC)
 RAW_DDL = (
     "CREATE TABLE source_catalog (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
     """CREATE TABLE raw_series (id BIGSERIAL PRIMARY KEY, series_id TEXT NOT NULL, source_id INTEGER NOT NULL,
@@ -77,6 +78,7 @@ def pg():
         _batch(conn, "last", PUBLIC, 2, "cboe", 300)
         _batch(conn, "after", PUBLIC, 3, "cboe", -600)
         _batch(conn, "owner", PRIVATE, 1, "schwab", 300)
+        _batch(conn, "next", NEXT, 1, "schwab", 300)
         for day in (PUBLIC, PRIVATE):
             evening = CAL.for_date(day).closes + timedelta(hours=3)
             _raw(conn, "YF:SPY:open", 3, day, 600.0, evening)
@@ -85,6 +87,7 @@ def pg():
             _raw(conn, "YF:SPY:close", 3, day, 777.0, AS_OF + timedelta(days=1))    # a correction after the cutoff
         _raw(conn, "DTB3", 1, date(2026, 11, 17), 4.0, datetime(2026, 11, 18, 22, tzinfo=UTC))
         _raw(conn, "DTB3", 1, date(2026, 11, 18), 0.0, datetime(2026, 11, 18, 22, tzinfo=UTC), "FAILED")
+        _raw(conn, "DTB3", 1, date(2026, 11, 17), 5.0, REVISED)     # the same day revised between the two captures
     yield engine
     engine.dispose()
     with admin.begin() as conn:
@@ -94,7 +97,7 @@ def pg():
 
 def read(pg, **kw):
     with pg.connect() as conn:
-        return cli.read_inputs(conn, PUBLIC, date(2026, 11, 24), AS_OF, CAL, **kw)
+        return cli.read_inputs(conn, PUBLIC, NEXT, AS_OF, CAL, **kw)
 
 
 def test_the_public_read_holds_no_private_capture(pg):
@@ -106,15 +109,41 @@ def test_the_public_read_holds_no_private_capture(pg):
 
 def test_only_the_capture_a_session_uses_has_its_contracts_read(pg):
     held = {c["batch_id"]: len(c["contracts"]) for c in read(pg, include_schwab=True)["captures"]}
-    assert held == {"early": 0, "last": 1, "after": 0, "owner": 1}
+    assert held == {"early": 0, "last": 1, "after": 0, "owner": 1, "next": 1}
 
 
-def test_prices_and_rates_are_what_was_held_at_the_cutoff(pg):
+def test_prices_are_what_was_held_at_the_cutoff_each_with_its_own_receipt(pg):
     held = read(pg)
     bar = held["bars"][PUBLIC.isoformat()]
     assert (bar["open"], bar["close"], bar["source"]) == (600.0, 601.0, "tiingo")
-    assert datetime.fromisoformat(bar["received_at"]) == CAL.for_date(PUBLIC).closes + timedelta(hours=3, minutes=1)
-    assert [(r["day"], r["percent"]) for r in held["rates"]] == [("2026-11-17", 4.0)]
+    evening = CAL.for_date(PUBLIC).closes + timedelta(hours=3)
+    assert datetime.fromisoformat(bar["open_received_at"]) == evening
+    assert datetime.fromisoformat(bar["close_received_at"]) == evening + timedelta(minutes=1)
+
+
+def test_each_capture_gets_the_rate_as_it_stood_then(pg):
+    """A revision between two captures: the earlier one keeps the first value, the later one takes the revised one."""
+    held = {c["batch_id"]: c["rate"] for c in read(pg, include_schwab=True)["captures"]}
+    assert [(held[b]["day"], held[b]["percent"]) for b in ("owner", "next")] == [("2026-11-17", 4.0), ("2026-11-17", 5.0)]
+    assert datetime.fromisoformat(held["next"]["received_at"]) == REVISED
+    assert held["last"] is None                          # a refused capture needs no rate
+
+
+@pytest.mark.parametrize("raw", [None, "", "0", "-5", "x", "1e12", "1.5", "\u00b2", "9" * 18, "9" * 400, "9" * 5000])
+def test_an_impossible_quote_time_is_missing_not_a_crash(raw):
+    assert cli._quote_at(raw) is None
+
+
+def test_one_malformed_quote_time_costs_one_contract(pg):
+    with pg.connect() as conn, conn.begin() as change:
+        conn.execute(text(
+            "INSERT INTO options_snapshots_all (ticker, snap_date, expiry, opt_type, strike, bid, ask, open_interest,"
+            " capture_batch_id, capture_ordinal, clock_metadata) VALUES ('SPY', :d, '2026-12-04', 'put', 600, 5, 5.1, 7,"
+            " 'owner', 1, CAST(:m AS JSONB))"), {"d": PRIVATE, "m": json.dumps({"contract_quote_time_ms": "9" * 30})})
+        held = cli.read_inputs(conn, PRIVATE, PRIVATE, AS_OF, CAL, include_schwab=True)
+        change.rollback()
+    quotes = {c["right"]: c["quote_at"] for c in held["captures"][0]["contracts"]}
+    assert quotes["put"] is None and quotes["call"] is not None
 
 
 def test_a_capture_without_quote_clocks_is_named_as_such(pg):

@@ -26,7 +26,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import text  # noqa: E402
 
-from analysis.spy_vol_panel import INPUTS_SCHEMA, SYMBOL, build_panel, canonical, select_capture  # noqa: E402
+from analysis.spy_vol_panel import (  # noqa: E402
+    INPUTS_SCHEMA, SYMBOL, build_panel, canonical, capture_problem, select_capture,
+)
 from ingestion.market_calendar import LIVE_XNYS, SessionManifest  # noqa: E402
 from store.observations import read_splits, read_window_known_at  # noqa: E402
 from store.options_provenance import VISIBLE_CAPTURE_BATCH_DAYS, VISIBLE_SNAPSHOTS_ALL, visible_sql  # noqa: E402
@@ -58,10 +60,28 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def _quote_at(raw: str | None) -> str | None:
-    """The provider's epoch-millisecond quote time as an ISO instant; None when it is absent or not a number."""
-    if raw is None or not raw.isdigit() or int(raw) <= 0:
+    """The provider's epoch-millisecond quote time as an ISO instant; None when it is absent or no possible time, so one
+    bad value costs its own contract and not the whole read."""
+    if raw is None or not (raw.isascii() and raw.isdigit()):
         return None
-    return datetime.fromtimestamp(int(raw) / 1000, timezone.utc).isoformat()
+    try:
+        millis = int(raw)
+        return datetime.fromtimestamp(millis / 1000, timezone.utc).isoformat() if millis > 0 else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _rate_held(conn: Any, registered_at: str) -> dict[str, Any] | None:
+    """The newest bill rate in the version GRID held at ``registered_at``. One read per capture: a single read at the
+    panel's cutoff returns each day's latest revision and hides the one a capture could have used."""
+    at = datetime.fromisoformat(registered_at)
+    held = read_window_known_at(conn, RATE_SERIES, as_of=at.date(), as_of_ts=at, lag=None, source=RATE_SOURCE,
+                                start=at.date() - timedelta(days=RATE_LOOKBACK_DAYS), id_tiebreak=True)
+    if not held:
+        return None
+    newest = max(held, key=lambda o: o.obs_date)
+    return {"series": RATE_SERIES, "day": newest.obs_date.isoformat(), "percent": newest.value,
+            "received_at": _iso(newest.pull_timestamp)}
 
 
 def read_inputs(conn: Any, start: date, end: date, as_of: datetime, calendar: Any, *,
@@ -77,7 +97,7 @@ def read_inputs(conn: Any, start: date, end: date, as_of: datetime, calendar: An
             "ordinal": int(b["capture_ordinal"]), "started_at": _iso(b["capture_started_at"]),
             "completed_at": _iso(b["capture_completed_at"]), "registered_at": _iso(b["registered_at"]),
             "row_count": b["row_count"], "spot": b["spot_price"], "spot_at": _iso(b["provider_regular_market_at"]),
-            "provider": b["spot_provider"], "backfilled": b["backfilled"], "contracts": []})
+            "provider": b["spot_provider"], "backfilled": b["backfilled"], "rate": None, "contracts": []})
     for day, held in by_day.items():
         session = calendar.for_date(day)
         chosen = select_capture(held, session.closes) if session is not None else None
@@ -88,22 +108,20 @@ def read_inputs(conn: Any, start: date, end: date, as_of: datetime, calendar: An
                  "quote_at": _quote_at(c["quote_ms"])}
                 for c in conn.execute(visible_sql(_CONTRACTS, include_schwab),
                                       {"ticker": SYMBOL, "day": day, "batch": chosen["batch_id"]}).mappings()]
+            if capture_problem(chosen, session.closes, as_of) is None:
+                chosen["rate"] = _rate_held(conn, chosen["registered_at"])
         captures.extend(held)
 
     bars: dict[str, dict[str, Any]] = {}
     for field in ("open", "close"):
         for o in read_window_known_at(conn, f"YF:{SYMBOL}:{field}", as_of=as_of.date(), as_of_ts=as_of, lag=None,
-                                      source=PRICE_SOURCE, start=start):
-            bar = bars.setdefault(o.obs_date.isoformat(), {"source": PRICE_SOURCE, "received_at": None})
-            bar[field] = o.value
-            received = _iso(o.pull_timestamp)
-            bar["received_at"] = max(filter(None, (bar["received_at"], received)), default=None)
-    rates = [{"day": o.obs_date.isoformat(), "percent": o.value, "received_at": _iso(o.pull_timestamp)}
-             for o in read_window_known_at(conn, RATE_SERIES, as_of=as_of.date(), as_of_ts=as_of, lag=None,
-                                           source=RATE_SOURCE, start=start - timedelta(days=RATE_LOOKBACK_DAYS))]
-    splits = {s.effective_date.isoformat(): s.ratio for s in read_splits(conn, SYMBOL, start=start, as_of_ts=as_of)}
+                                      source=PRICE_SOURCE, start=start, id_tiebreak=True):
+            bar = bars.setdefault(o.obs_date.isoformat(), {"source": PRICE_SOURCE})
+            bar[field], bar[f"{field}_received_at"] = o.value, _iso(o.pull_timestamp)
+    splits = {s.effective_date.isoformat(): {"ratio": s.ratio, "received_at": _iso(s.pull_timestamp)}
+              for s in read_splits(conn, SYMBOL, start=start, as_of_ts=as_of)}
     return {"schema": INPUTS_SCHEMA, "ticker": SYMBOL, "start": start.isoformat(), "end": end.isoformat(),
-            "as_of": _iso(as_of), "rate_series": RATE_SERIES, "captures": captures, "bars": bars, "rates": rates,
+            "as_of": _iso(as_of), "captures": captures, "bars": bars,
             # GRID stores no SPY cash dividend (measured 2026-12-29), so none is given here and a window that holds a
             # scheduled ex-dividend session is withheld by the builder.
             "actions": {"splits": splits, "dividends": {}}}

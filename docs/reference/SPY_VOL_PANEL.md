@@ -1,4 +1,4 @@
-# SPY volatility panel (`spy-vol-panel/1`)
+# SPY volatility panel (`spy-vol-panel/2`)
 
 One row per NYSE session: what SPY options implied at that close, and what SPY then did. Issue #1132, milestone D2.
 It is a measurement for diagnostics. It holds no fills, no strategy returns, no forecast and no dealer positions.
@@ -41,12 +41,19 @@ The other sessions are listed by day and reason in the manifest. Eleven sessions
 ## Rules, and why
 
 - **One capture per session**: the last one completed at or before the cash close, at most 10 minutes before it. The
-  choice looks at clocks only. The implied side runs from the capture and the realized side from the close, so this
-  bounds the mismatch at 10 minutes; `lead_seconds` records it.
+  choice looks at clocks only.
 - **Clocks**: features are known at the capture's `registered_at`, which must be at or before the close. The target
-  window opens at the close. A bar counts only when received after its own close and by `as_of`.
+  window opens at the close.
+- **Price receipts**: each open and close keeps its own. A close counts only when received at or after its session's
+  close, an open at or after its open. The target is available at the latest receipt of anything it uses: the starting
+  close, every later open and close, and any split or dividend. A price or action without a receipt is refused, and the
+  reason says so.
+- **Rate**: read once per capture, as GRID held it at `registered_at`, so a later revision neither replaces nor hides
+  the value a capture could have used. The row states the rate's day, receipt and age. Over 7 days old it is still used,
+  labelled `stale`, and counted in the manifest.
 - **Quotes**: a bid above zero, an ask at or above it, a spread of at most 50 % of the mid (or five cents), and a
   provider quote time within 60 seconds of the capture. A capture without quote times is excluded, not assumed fresh.
+  An unreadable or impossible quote time drops that contract only.
 - **Expiry**: ends at the cash close of its session, 13:00 on an early close. The forward comes from put-call parity at
   the strikes nearest the money. It must agree across strikes (0.2 %) and with the spot (1 %), which catches a chain
   and a spot from different moments, or an unadjusted split.
@@ -56,8 +63,9 @@ The other sessions are listed by day and reason in the manifest. Eleven sessions
   uses each strike's own volatility. Between expiries, total variance is linear in time. Nothing is extrapolated.
 - **Realized**: squared close-to-close log returns, dividends and splits included, with overnight and intraday parts
   apart. The two parts differ from the total by the cross term. Annualized with 252 sessions.
-- **Comparing them**: implied and realized *total* variance over the same window, neither annualized. This avoids
-  mixing the 365-day and 252-session conventions.
+- **Comparing them**: implied and realized *total* variance, neither annualized, which avoids mixing the 365-day and
+  252-session conventions. The windows are near-matched, not the same: both end at the same close, but the implied side
+  starts at the capture, up to 10 minutes before the close where the realized side starts. `lead_seconds` states the gap.
 - **Dividends**: SPY goes ex on the third Friday of March, June, September and December (the session before when that
   Friday is closed). A window holding that session is withheld until the amount is given.
 - **Only SPY**: SPX, SPXW, XSP and QQQ are refused by name.

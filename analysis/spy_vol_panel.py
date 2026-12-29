@@ -9,6 +9,7 @@ What a row holds
   25-delta skew per expiry and at fixed tenors, and the total implied variance to the end of each target window.
 * **Realized side**, for each horizon ``h``: the sum of squared log returns of the next ``h`` sessions, with the
   overnight and intraday parts apart. The window opens at this session's close, after every implied value was known.
+  It is available once every price it uses was received, this session's own close included.
 * **Reasons** for anything not measured. A missing value is ``None`` with a reason, never zero and never carried over.
 
 What it is not: no fills, no strategy returns, no forecast, no dealer positions. Rules and their reasons:
@@ -32,8 +33,8 @@ from scipy.special import ndtr
 from analysis.factory_options import implied_vols
 from analysis.options_eod_greeks import implied_forward
 
-VERSION = "spy-vol-panel/1"
-INPUTS_SCHEMA = "spy-vol-panel-inputs/1"
+VERSION = "spy-vol-panel/2"
+INPUTS_SCHEMA = "spy-vol-panel-inputs/2"
 SYMBOL = "SPY"
 
 DEFINITIONS: dict[str, Any] = {
@@ -57,6 +58,10 @@ DEFINITIONS: dict[str, Any] = {
         "year_seconds": 365 * 86400, "min_pairs": 3, "max_forward_range": 0.002, "max_forward_spot_gap": 0.01,
         "min_strikes_each_side": 3,
     },
+    "rate": {
+        "rule": "the newest day's rate in the version GRID held at the capture's registered_at; later revisions unused",
+        "stale_after_days": 7, "when_stale": "used and labelled stale; the row states the rate's day and receipt",
+    },
     "implied": {
         "price": "mid of out-of-the-money quotes",
         "forward": "put-call parity at the strikes nearest the money (analysis.options_eod_greeks.implied_forward)",
@@ -75,8 +80,11 @@ DEFINITIONS: dict[str, Any] = {
         "variance": "sum of squared close-to-close log returns; not de-meaned",
         "parts": "overnight and intraday squared sums; they differ from the total by the cross term",
         "annualization": "252 sessions", "max_unexplained_jump": 0.25,
+        "receipts": "each open and close carries its own; a close counts only when received at or after its session's"
+                    " close, an open at or after its session's open; the starting close is included",
     },
-    "comparison": "implied total variance to the window's end against realized total variance, both not annualized",
+    "comparison": "implied total variance from the capture to the window's end against realized total variance from the"
+                  " close to the window's end, both not annualized; near-matched, the starts differ by lead_seconds",
     "open_interest": "the previous session's figure; its publication time is not stored, so none is stated",
     "use": "diagnostic measurement only: no executable fills and no strategy returns",
 }
@@ -100,7 +108,10 @@ def _instant(value: Any) -> datetime | None:
             return None
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
         return None
-    return value.astimezone(timezone.utc)
+    try:
+        return value.astimezone(timezone.utc)
+    except OverflowError:
+        return None
 
 
 def _number(value: Any) -> float | None:
@@ -349,16 +360,30 @@ def session_returns(day: date, previous: date, bars: Mapping[str, Mapping[str, A
     if bar.get("source") != before.get("source"):
         return {"reason": "mixed_price_sources"}
     key = day.isoformat()
-    dividend = _number((actions.get("dividends") or {}).get(key))
-    if dividend is None:
-        if scheduled_ex_dividend(day, calendar):
-            return {"reason": "dividend_amount_not_recorded"}
-        dividend = 0.0
-    split = _positive((actions.get("splits") or {}).get(key)) or 1.0
+    paid, parted = (actions.get("dividends") or {}).get(key), (actions.get("splits") or {}).get(key)
+    if paid is None and scheduled_ex_dividend(day, calendar):
+        return {"reason": "dividend_amount_not_recorded"}
+    dividend = 0.0 if paid is None else _number(paid.get("amount"))
+    split = 1.0 if parted is None else _positive(parted.get("ratio"))
+    if dividend is None or dividend < 0 or split is None:
+        return {"reason": "action_invalid"}
+    receipts = [_instant(action.get("received_at")) for action in (paid, parted) if action is not None]
+    if None in receipts:
+        return {"reason": "action_clock_missing"}
     overnight, intraday = math.log((opened + dividend) * split / prior), math.log(closed / opened)
     if max(abs(overnight), abs(intraday)) > DEFINITIONS["realized"]["max_unexplained_jump"]:
         return {"reason": "unexplained_price_jump"}
-    return {"reason": None, "overnight": overnight, "intraday": intraday}
+    return {"reason": None, "overnight": overnight, "intraday": intraday, "receipts": receipts}
+
+
+def _receipt(bars: Mapping[str, Mapping[str, Any]], session: Any, field: str) -> tuple[datetime | None, str | None]:
+    """When GRID received the ``field`` ("open" or "close") price of ``session``, or why that receipt can't be used."""
+    received = _instant(bars[_session_day(session).isoformat()].get(f"{field}_received_at"))
+    if received is None:
+        return None, "bar_clock_missing"
+    if received < (session.opens if field == "open" else session.closes):
+        return None, f"bar_received_before_{field}"
+    return received, None
 
 
 def realized_target(index: int, horizon: int, sessions: Sequence[Any], bars: Mapping[str, Mapping[str, Any]],
@@ -379,16 +404,20 @@ def realized_target(index: int, horizon: int, sessions: Sequence[Any], bars: Map
         part = session_returns(day, _session_day(before), bars, actions, calendar)
         if part["reason"]:
             return {**out, "reason": part["reason"], "reason_day": day.isoformat()}
-        received = _instant(bars[day.isoformat()].get("received_at"))
-        if received is None or received < session.closes:
-            return {**out, "reason": "bar_received_before_close", "reason_day": day.isoformat()}
-        receipts.append(received)
+        # The window starts at a close, so that price counts too: a late or revised one moves the availability.
+        used = [(session, "open"), (session, "close")]
+        for held, field in [(before, "close"), *used] if session is window[1] else used:
+            received, problem = _receipt(bars, held, field)
+            if problem:
+                return {**out, "reason": problem, "reason_day": _session_day(held).isoformat()}
+            receipts.append(received)
+        receipts.extend(part["receipts"])
         total += (part["overnight"] + part["intraday"]) ** 2
         overnight += part["overnight"] ** 2
         intraday += part["intraday"] ** 2
     available = max(receipts)
     if available > as_of:
-        return {**out, "reason": "bar_received_after_as_of"}
+        return {**out, "reason": "input_received_after_as_of"}
     return {**out, "variance": total, "overnight": overnight, "intraday": intraday,
             "annualized_vol": math.sqrt(total * 252 / horizon), "available_at": available.isoformat()}
 
@@ -400,13 +429,20 @@ def _session_day(session: Any) -> date:
     return date.fromisoformat(session.key.split(":")[1])
 
 
-def _rate_at(rates: Sequence[Mapping[str, Any]], known_by: datetime) -> float | None:
-    """The newest rate GRID had received by ``known_by``, as a decimal."""
-    held = [r for r in rates if (at := _instant(r.get("received_at"))) is not None and at <= known_by]
-    if not held:
+def capture_rate(capture: Mapping[str, Any], day: date) -> dict[str, Any] | None:
+    """The rate saved with a capture, with its own clocks, or None when it is absent or was received after the capture."""
+    held = capture.get("rate") or {}
+    percent, received = _number(held.get("percent")), _instant(held.get("received_at"))
+    try:
+        rate_day = date.fromisoformat(held["day"])
+    except (KeyError, TypeError, ValueError):
         return None
-    value = _number(max(held, key=lambda r: (r["day"], r["received_at"]))["percent"])
-    return None if value is None else value / 100.0
+    if percent is None or received is None or received > _instant(capture["registered_at"]) or rate_day > day:
+        return None
+    age = (day - rate_day).days
+    return {"value": percent / 100.0, "series": held.get("series"), "day": rate_day.isoformat(),
+            "received_at": received.isoformat(), "age_days": age,
+            "stale": age > DEFINITIONS["rate"]["stale_after_days"]}
 
 
 def build_panel(inputs: Mapping[str, Any], calendar: Any) -> dict[str, Any]:
@@ -441,12 +477,12 @@ def build_panel(inputs: Mapping[str, Any], calendar: Any) -> dict[str, Any]:
             row["reason"] = capture_problem(chosen, session.closes, as_of)
         rate = None
         if row["reason"] is None:
-            rate = _rate_at(inputs["rates"], _instant(chosen["registered_at"]))
+            rate = capture_rate(chosen, day)
             if rate is None:
                 row["reason"] = "rate_not_available"
         curve: list[tuple[datetime, float]] = []
         if row["reason"] is None:
-            implied = measure_capture(chosen, rate, calendar)
+            implied = measure_capture(chosen, rate["value"], calendar)
             curve = implied.pop("curve")
             row.update(implied={**implied, "rate": rate}, features_known_at=_instant(chosen["registered_at"]).isoformat())
             if not curve:
@@ -501,6 +537,7 @@ def manifest(panel: Mapping[str, Any], inputs: Mapping[str, Any], calendar: Any)
         "providers": _tally(r["provider"] for r in rows),
         "contracts_read": sum(r["implied"]["contracts"] for r in measured),
         "dropped_quotes": dict(sorted(dropped.items())), "refused_expiries": dict(sorted(refused.items())),
+        "stale_rates": sum(r["implied"]["rate"]["stale"] for r in measured),
         "tenors_measured": tenors, "horizons": horizons,
         "executable_quotes": False, "use": DEFINITIONS["use"],
     }
