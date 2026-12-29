@@ -36,13 +36,14 @@ def _tone(engine, value, day=TODAY, tickers=("SPY", "NVDA", "AAPL"), status="SUC
         _insert_raw(engine, f"BSKY:{t}:finbert_compound", day, value, source_id=SOCIAL, status=status)
 
 
-def _posts(engine, directions, day=TODAY, signal_type="HEAT_SPIKE"):
+def _posts(engine, directions, day=TODAY, platform="reddit"):
     with engine.begin() as conn:
         for i, d in enumerate(directions):
             conn.execute(text(
                 "INSERT INTO signal_sources (source_type, source_id, ticker, signal_date, signal_type, signal_value) "
-                "VALUES ('social', :sid, 'SPY', :day, :st, :val)"
-            ), {"sid": f"reddit:{i}", "day": day, "st": signal_type, "val": json.dumps({"direction": d})})
+                "VALUES ('social', :sid, 'SPY', :day, 'HEAT_SPIKE', :val)"
+            ), {"sid": f"{platform}:{i}", "day": day,
+                "val": json.dumps(d if not isinstance(d, str) else {"platform": platform, "direction": d})})
 
 
 # ── social ────────────────────────────────────────────────────────────────
@@ -60,7 +61,7 @@ def test_social_averages_the_feeds_that_have_a_reading(engine):
     _posts(engine, ["BEARISH"] * 5)
     comp = ss._score_social_sentiment(engine)
     assert comp.score == pytest.approx((0.2 - 1.0) / 2)
-    assert "Bluesky" in comp.detail and "Reddit posts" in comp.detail
+    assert "Bluesky" in comp.detail and "tracked Reddit author-ticker-days" in comp.detail
 
 
 @pytest.mark.parametrize("seed", [
@@ -71,6 +72,7 @@ def test_social_averages_the_feeds_that_have_a_reading(engine):
     lambda e: _tone(e, 0.4, day=TODAY + timedelta(days=1)),       # not known yet
     lambda e: _posts(e, ["BULLISH"] * 4),                         # too few posts
     lambda e: _posts(e, ["NEUTRAL"] * 20),
+    lambda e: _posts(e, ["BULLISH"] * 9, platform="twitter"),
     lambda e: _posts(e, ["BULLISH"] * 9, day=TODAY - timedelta(days=4)),
 ])
 def test_social_abstains_without_a_recent_reading(engine, seed):
@@ -78,6 +80,29 @@ def test_social_abstains_without_a_recent_reading(engine, seed):
     comp = ss._score_social_sentiment(engine)
     assert comp.abstain_reason == "no_recent_social_reading"
     assert ss._is_unavailable_component(comp)
+
+
+def test_a_malformed_payload_does_not_hide_the_valid_rows(engine):
+    _posts(engine, ["BULLISH"] * 5 + [7, ["BEARISH"], None, True])
+    comp = ss._score_social_sentiment(engine)
+    assert comp.score == 1.0 and "5 bullish, 0 bearish" in comp.detail
+
+
+def test_one_failed_feed_is_named_and_the_others_still_count(engine):
+    _tone(engine, 0.2)
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE signal_sources"))
+    comp = ss._score_social_sentiment(engine)
+    assert comp.abstain_reason is None and comp.score == pytest.approx(0.2)
+    assert "read failed for Reddit" in comp.detail
+
+
+def test_every_feed_failing_is_not_reported_as_no_data(engine):
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE signal_sources"))
+        conn.execute(text("DROP TABLE raw_series"))
+    comp = ss._score_social_sentiment(engine)
+    assert comp.abstain_reason == "read_failed" and ss._is_unavailable_component(comp)
 
 
 def test_social_never_averages_tickers_from_different_days(engine):
@@ -153,6 +178,7 @@ def test_mood_never_moves_the_score_even_with_stored_weights(engine, monkeypatch
     assert all(c.score < 0 and c.weight == 0.0 for c in mood.values())
     assert result.score == pytest.approx(0.4)
     assert "momentum" in result.context
+    assert result.to_dict()["composite_policy"] == ss.COMPOSITE_POLICY
 
 
 def test_weight_learning_cannot_bring_mood_back():

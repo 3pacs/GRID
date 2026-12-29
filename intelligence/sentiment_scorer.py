@@ -129,6 +129,10 @@ DEFAULT_WEIGHTS = {
 # still carries weights for social_sentiment and fear_greed.
 MOOD_ONLY_COMPONENTS = frozenset({"social_sentiment", "fear_greed", "news_tone"})
 
+# Which components may enter the score. Separate from weights_version, which only
+# counts learned weights: scores made under different policies are not comparable.
+COMPOSITE_POLICY = "mood-excluded-20261229"
+
 # Average text tone per ticker, each already in [-1, 1], one row per UTC day,
 # written by ingestion/social_sentiment.py. Stocks and SPY only: crypto posts
 # are not stock-market mood.
@@ -141,9 +145,9 @@ _SOCIAL_TICKERS = (
     "SPY", "NVDA", "AAPL", "MSFT", "GOOGL", "META", "AMZN", "TSLA", "AMD", "INTC", "AVGO",
 )
 _SOCIAL_MIN_TICKERS = 3
-_SOCIAL_MIN_POSTS = 5
 _SOCIAL_MAX_AGE_DAYS = 2
-_POST_DIRECTION_DAYS = 3
+_REDDIT_DIRECTION_DAYS = 3
+_REDDIT_MIN_RECORDS = 5
 _FEAR_GREED_MAX_AGE_DAYS = 5   # covers a long weekend
 _NEWS_TONE_MAX_AGE_DAYS = 14   # the index is published weekly
 
@@ -213,6 +217,7 @@ class SentimentResult:
             "context": self.context,
             "timestamp": self.timestamp,
             "weights_version": self.weights_version,
+            "composite_policy": COMPOSITE_POLICY,
         }
 
 
@@ -919,62 +924,82 @@ def _social_tone(conn: Any, pattern: str, today: date) -> tuple[float, int, date
     return sum(tones) / len(tones), len(tones), day
 
 
-def _post_direction(conn: Any, today: date) -> tuple[float, int, int, date] | None:
-    """(net direction, bullish, bearish, newest date) of tracked Reddit posts, or None.
+def _reddit_direction(conn: Any, today: date) -> tuple[float, str, date] | None:
+    """(net direction, detail, newest date) of tracked Reddit calls, or None.
 
-    ingestion/altdata/smart_money.py stores these as signal_type HEAT_SPIKE
-    with the direction inside signal_value.
+    ingestion/altdata/smart_money.py stores these as signal_type HEAT_SPIKE with
+    the direction inside signal_value. Its unique key keeps one row per author,
+    ticker and day, so this counts those records, not distinct posts.
     """
     rows = conn.execute(text(
         "SELECT signal_value, signal_date FROM signal_sources "
         "WHERE source_type = 'social' AND signal_type = 'HEAT_SPIKE' "
         "AND signal_date >= :cutoff AND signal_date <= :today"
-    ), {"cutoff": today - timedelta(days=_POST_DIRECTION_DAYS), "today": today}).fetchall()
+    ), {"cutoff": today - timedelta(days=_REDDIT_DIRECTION_DAYS), "today": today}).fetchall()
     bull = bear = 0
     newest: date | None = None
     for value, signal_date in rows:
-        payload = value if isinstance(value, dict) else json.loads(value or "{}")
-        direction = str(payload.get("direction", "")).upper()
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                continue
+        if not isinstance(value, dict) or value.get("platform") != "reddit":
+            continue
+        direction = value.get("direction")
         if direction not in ("BULLISH", "BEARISH"):
             continue
         bull += direction == "BULLISH"
         bear += direction == "BEARISH"
         day = signal_date if isinstance(signal_date, date) else date.fromisoformat(str(signal_date)[:10])
         newest = day if newest is None else max(newest, day)
-    if newest is None or bull + bear < _SOCIAL_MIN_POSTS:
+    if newest is None or bull + bear < _REDDIT_MIN_RECORDS:
         return None
-    return (bull - bear) / (bull + bear), bull, bear, newest
+    detail = f"tracked Reddit author-ticker-days: {bull} bullish, {bear} bearish"
+    return (bull - bear) / (bull + bear), detail, newest
 
 
 def _score_social_sentiment(engine: Engine) -> SentimentComponent:
-    """Mood of public posts: the plain mean of every social feed with a recent reading."""
+    """Mood of public posts: the plain mean of every social feed with a recent reading.
+
+    Each feed is read on its own connection, so one that fails is named in the
+    detail and the others still count.
+    """
     name = "social_sentiment"
-    readings: list[float] = []
-    parts: list[str] = []
-    days: list[date] = []
-    try:
-        today = _utc_today()
-        with engine.connect() as conn:
-            for feed, pattern in _SOCIAL_TONE_SERIES.items():
-                tone = _social_tone(conn, pattern, today)
-                if tone is not None:
-                    readings.append(tone[0])
-                    days.append(tone[2])
-                    parts.append(f"{feed} tone={tone[0]:+.2f} over {tone[1]} tickers ({tone[2]})")
-            posts = _post_direction(conn, today)
-            if posts is not None:
-                readings.append(posts[0])
-                days.append(posts[3])
-                parts.append(f"Reddit posts: {posts[1]} bullish, {posts[2]} bearish ({posts[3]})")
-    except Exception as e:
-        log.warning("Social mood read failed: {e}", e=e)
-        return _abstain(name, "read_failed", "Social mood could not be read; no reading available")
+    today = _utc_today()
+
+    def tone_reader(feed: str, pattern: str) -> Any:
+        def read(conn: Any) -> tuple[float, str, date] | None:
+            tone = _social_tone(conn, pattern, today)
+            return None if tone is None else (tone[0], f"{feed} tone={tone[0]:+.2f} over {tone[1]} tickers", tone[2])
+        return read
+
+    readers = {feed: tone_reader(feed, pattern) for feed, pattern in _SOCIAL_TONE_SERIES.items()}
+    readers["Reddit"] = lambda conn: _reddit_direction(conn, today)
+
+    readings: list[tuple[float, str, date]] = []
+    failed: list[str] = []
+    for feed, read in readers.items():
+        try:
+            with engine.connect() as conn:
+                reading = read(conn)
+        except Exception as e:
+            log.warning("Social mood: {f} read failed: {e}", f=feed, e=e)
+            failed.append(feed)
+            continue
+        if reading is not None:
+            readings.append(reading)
     if not readings:
+        if failed:
+            return _abstain(name, "read_failed", f"Read failed for {', '.join(failed)}; no social reading available")
         return _abstain(name, "no_recent_social_reading", "No recent social reading available")
-    mean = sum(readings) / len(readings)
+    mean = sum(r[0] for r in readings) / len(readings)
+    detail = "; ".join(f"{r[1]} ({r[2]})" for r in readings)
+    if failed:
+        detail += f"; read failed for {', '.join(failed)}"
     return SentimentComponent(
         name=name, raw_value=mean, score=mean, weight=0.0,
-        detail="; ".join(parts), obs_date=min(days).isoformat(),
+        detail=detail, obs_date=min(r[2] for r in readings).isoformat(),
     )
 
 

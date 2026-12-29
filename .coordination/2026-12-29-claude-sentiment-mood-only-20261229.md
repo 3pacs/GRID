@@ -2,6 +2,7 @@
   - `intelligence/sentiment_scorer.py`: `social_sentiment` looked for BUY/SELL signal types, but its writer (`ingestion/altdata/smart_money.py`) stores `HEAT_SPIKE` with the direction inside `signal_value`, so it could never give a reading. It now reads that direction, plus the stored Bluesky and WallStreetBets tone series. It abstains with a reason when nothing is recent.
   - `fear_greed` was computed from VIX alone and labelled as CNN, so VIX counted twice. It now reads the stored CNN value (`feargreed.cnn_value`) and is unknown when that is missing, stale or out of range.
   - Both, and a new `news_tone` (San Francisco Fed index, unknown until its puller lands), are in `MOOD_ONLY_COMPONENTS`: shown, weight 0 whatever `sentiment_weights` holds, and outside weight learning. No forward test supports weighting them.
-  - Effect: the sentiment score moves, because the VIX-only fear and greed weight is gone. The size of the move was not measured.
+  - Effect: the sentiment score moves, because the VIX-only fear and greed weight is gone. In a made-up example it goes from +0.272 to +0.248 at VIX 16.3 and from +0.041 to +0.098 at VIX 35. The live move was not measured.
   - `ollama/market_briefing.py`: mood readings reach the prompt marked as not part of the score.
+  - Review of f469472a: Reddit records are counted and named as author-ticker-days, not posts, and limited to platform reddit; a malformed payload is skipped; each feed is read on its own, and a failed one is named while the others still count. The output carries `composite_policy`, separate from the learned weight version.
   - Left: Codex review, Anik's word to merge. `analysis/thesis_scorer.py` has its own social and fear/greed scorers, which were not changed.
