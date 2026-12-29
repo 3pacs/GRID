@@ -10,6 +10,7 @@ Architecture:
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -18,6 +19,8 @@ from hyperliquid.exchange import Exchange
 from hyperliquid.info import Info
 from hyperliquid.utils import constants
 from loguru import logger as log
+
+from trading.order_gate import order_block_reason, report_realized_pnl
 
 
 class HyperliquidTrader:
@@ -262,6 +265,9 @@ class HyperliquidTrader:
             dir=direction, coin=coin, usd=size_usd, sz=sz, px=mid_price,
         )
 
+        blocked = order_block_reason("hyperliquid", notional_usd=size_usd)
+        if blocked:
+            return {"error": blocked, "status": "blocked"}
         try:
             result = self.exchange.market_open(
                 name=coin,
@@ -282,6 +288,7 @@ class HyperliquidTrader:
             statuses = data.get("statuses", [])
             filled = statuses[0] if statuses else {}
             log.info("Order filled: {r}", r=filled)
+            self._report_result(filled, closing=None)
             return {
                 "status": "filled",
                 "coin": coin,
@@ -324,6 +331,8 @@ class HyperliquidTrader:
             dir=pos["direction"], coin=coin, sz=pos["size"],
         )
 
+        # The SDK sends market_close as reduce-only.
+        order_block_reason("hyperliquid", notional_usd=pos["size_usd"], reduces_exposure=True)
         try:
             result = self.exchange.market_close(coin=coin)
         except Exception as e:
@@ -338,6 +347,7 @@ class HyperliquidTrader:
             statuses = data.get("statuses", [])
             filled = statuses[0] if statuses else {}
             log.info("Position closed: {r}", r=filled)
+            self._report_result(filled, closing=pos)
             return {
                 "status": "closed",
                 "coin": coin,
@@ -353,6 +363,39 @@ class HyperliquidTrader:
                 "coin": coin,
                 "raw_response": result,
             }
+
+    def _report_result(self, status: dict[str, Any], closing: dict[str, Any] | None) -> None:
+        """Tell the overall kill switch what a mainnet order realized.
+
+        The venue's own fills say it exactly (closed P&L less fees), also for
+        an opening order that cut an opposite position. They can lag the order
+        by a moment. When they do not show up, a close is worked out from its
+        entry and average price; an open is logged as uncounted.
+        """
+        fill = status.get("filled") if isinstance(status, dict) else None
+        if self.testnet or not fill:
+            return
+        for wait in (0.0, 0.5, 1.0):
+            time.sleep(wait)
+            try:
+                rows = [f for f in self.info.user_fills(self.address) if f.get("oid") == fill.get("oid")]
+                filled = sum(float(f["sz"]) for f in rows)
+                if rows and filled >= float(fill["totalSz"]) * 0.999:
+                    report_realized_pnl(
+                        "hyperliquid", sum(float(f["closedPnl"]) - float(f.get("fee", 0)) for f in rows)
+                    )
+                    return
+            except Exception as e:  # noqa: BLE001 — the order is done; fall through to the estimate
+                log.warning("Hyperliquid fills lookup failed: {e}", e=e)
+        if closing is None:
+            log.error("Hyperliquid order {o}: realized result unknown, not counted", o=fill.get("oid"))
+            return
+        try:
+            move = float(fill["avgPx"]) - closing["entry_price"]
+            pnl = move * float(fill["totalSz"]) * (1 if closing["direction"] == "LONG" else -1)
+        except (KeyError, TypeError, ValueError):
+            pnl = float("nan")  # a close with no readable result: the switch turns itself on
+        report_realized_pnl("hyperliquid", pnl)
 
     # ------------------------------------------------------------------
     # Risk management

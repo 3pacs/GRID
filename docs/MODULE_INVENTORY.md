@@ -3598,6 +3598,12 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `datetime`, `json`, `llm`, `loguru`, `sqlalchemy`, `typing`, `yfinance`
 **Imported by:** `alerts/hundredx_digest.py`, `api/routers/trading.py`, `intelligence/scheduler.py`
 
+#### `trading/order_gate.py` — 72 LOC
+**Docstring:** The one stop between GRID and a venue: the overall kill switch, asked right before every order.
+**Functions:** `OrderBlocked`, `order_block_reason`, `report_realized_pnl`, `report_spend`
+**Reads:** `oracle.breaker_store`, `oracle.risk`
+**Imported by:** `trading/hyperliquid.py`, `trading/paper_engine.py`, `trading/prediction_markets.py`, `trading/prediction_pmxt.py`, `trading/robinhood.py`, `trading/signal_executor.py`, `trading/solana/executor.py`, `trading/solana/jupiter_client.py`
+
 #### `trading/paper_engine.py` — 375 LOC
 **Docstring:** GRID Paper Trading Engine.
 **Functions:** `PaperTradingEngine`

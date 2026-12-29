@@ -83,6 +83,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import requests
 from loguru import logger as log
 
+from trading.order_gate import order_block_reason, report_realized_pnl
 from trading.robinhood_risk_store import InMemoryRiskStore, RiskStore, utc_today
 
 ROBINHOOD_BASE_URL: str = "https://trading.robinhood.com"
@@ -705,7 +706,8 @@ class RobinhoodCryptoTrader:
     def _settle_wallet_pnl(self, wallet: dict[str, Any] | None, symbol: str,
                            qty: Decimal, fill_price: float) -> None:
         """Best-effort realized P&L on a REAL (``submitted``) SELL fill, fed
-        to ``WalletManager.update_pnl`` via ``self.wallet_pnl_fn``.
+        to the overall kill switch (``trading/order_gate.py``) and to
+        ``WalletManager.update_pnl`` via ``self.wallet_pnl_fn``.
 
         NEVER called for a dry-run: ``update_pnl`` mutates the wallet's
         current_capital / total_pnl / win-loss / max_drawdown and runs its
@@ -720,22 +722,25 @@ class RobinhoodCryptoTrader:
         estimates cost basis as the volume-weighted average of GRID's own
         prior BUY fills for (venue, symbol) in the persisted order log since
         the last SELL. That is an ESTIMATE from GRID's own history, not
-        Robinhood's authoritative basis, and is skipped (no call at all) when
-        there is no ACTIVE wallet, no ``wallet_pnl_fn`` wired, or no cost
-        history to compute from (e.g. a position that predates this
-        connector's order log). BUY fills never call this — there is no
+        Robinhood's authoritative basis, and is skipped (logged as an error)
+        when there is no cost history to compute from (e.g. a position that
+        predates this connector's order log). The wallet part is also skipped
+        with no ACTIVE wallet or no ``wallet_pnl_fn`` wired. BUY fills never call this — there is no
         realized P&L to record until a sale closes some of the position.
         """
-        if wallet is None or self.wallet_pnl_fn is None or fill_price <= 0:
-            return
-        try:
-            avg_cost = self.risk_store.average_cost(self.venue, symbol, include_simulated=False)
-        except Exception as exc:  # noqa: BLE001 — a P&L estimate must never block a settled order
-            log.warning("Robinhood avg-cost lookup failed for {s}: {e}", s=symbol, e=str(exc))
-            return
+        avg_cost = None
+        if fill_price > 0:
+            try:
+                avg_cost = self.risk_store.average_cost(self.venue, symbol, include_simulated=False)
+            except Exception as exc:  # noqa: BLE001 — a P&L estimate must never block a settled order
+                log.warning("Robinhood avg-cost lookup failed for {s}: {e}", s=symbol, e=str(exc))
         if not avg_cost or avg_cost <= 0:
+            log.error("Robinhood sell of {s}: no cost basis, its result is not counted in the loss limits", s=symbol)
             return
         pnl = (float(fill_price) - avg_cost) * float(qty)
+        report_realized_pnl("robinhood", pnl)
+        if wallet is None or self.wallet_pnl_fn is None:
+            return
         try:
             self.wallet_pnl_fn(wallet["id"], pnl, pnl > 0)
             log.info("Robinhood wallet {w} P&L settled: {p:+.2f}", w=wallet["id"], p=pnl)
@@ -872,6 +877,13 @@ class RobinhoodCryptoTrader:
         :meth:`simulate_close` guarantee no network side effect regardless
         of the connector's configured mode.
         """
+        # A sell here is always cut to the quantity held (open_position and
+        # close_position), so it can only make a position smaller.
+        blocked = order_block_reason(
+            "robinhood", notional_usd=float(context["size_usd"]), reduces_exposure=order["side"] == "sell",
+        )
+        if blocked:
+            return {"status": "blocked", "guard": "kill_switch", "order": order, **context, "error": blocked}
         if not self.live or force_dry_run:
             log.info("DRY RUN Robinhood order (ROBINHOOD_LIVE_TRADING=false): {o}", o=order)
             return {"status": "dry_run", "order": order, **context,

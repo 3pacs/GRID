@@ -19,6 +19,7 @@ from typing import Any
 from loguru import logger as log
 
 from config import settings
+from trading.order_gate import order_block_reason, report_spend
 
 # ── Graceful import of pmxt SDK ──────────────────────────────────────────
 
@@ -313,6 +314,9 @@ class PmxtTrader:
             }
 
         try:
+            blocked = order_block_reason("pmxt", notional_usd=amount_usd)
+            if blocked:
+                return {"error": blocked, "status": "blocked"}
             order = pmxt.create_order(
                 event_id=event_id,
                 outcome=outcome,
@@ -320,6 +324,7 @@ class PmxtTrader:
                 amount=amount_usd,
                 platform=platform,
             )
+            report_spend("pmxt", amount_usd)
 
             log.info(
                 "PmxtTrader BUY: {outcome} on {eid} — ${amt:.2f}",
@@ -375,6 +380,10 @@ class PmxtTrader:
             }
 
         try:
+            # Kalshi is one of the platforms, where a sell can open the other side.
+            blocked = order_block_reason("pmxt", notional_usd=amount_usd)
+            if blocked:
+                return {"error": blocked, "status": "blocked"}
             order = pmxt.create_order(
                 event_id=event_id,
                 outcome=outcome,

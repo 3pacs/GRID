@@ -30,6 +30,8 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
+from trading.order_gate import order_block_reason
+
 
 #: Minimum closed trades required before sizing via Kelly criterion
 #: (matches the auto-kill threshold in PaperTradingEngine._check_kill).
@@ -225,8 +227,12 @@ class PaperTradingEngine:
         serialized exposure reservation) and leaves the commit to the caller.
         Without it the trade gets a transaction of its own.
 
-        Returns trade_id, or -1 when the strategy is not ACTIVE.
+        Returns trade_id, or -1 when the strategy is not ACTIVE or the overall
+        kill switch is on. Closing a trade is never blocked. Paper results are
+        not reported to the switch: its limits count real money.
         """
+        if order_block_reason("paper", notional_usd=0.0):
+            return -1
         with (self.engine.begin() if conn is None else nullcontext(conn)) as conn:
             # Check strategy is active
             strat = conn.execute(text(

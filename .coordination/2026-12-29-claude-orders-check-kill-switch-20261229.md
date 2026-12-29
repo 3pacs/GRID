@@ -1,0 +1,10 @@
+- 2026-12-29 claude, branch `claude/orders-check-kill-switch-20261229`, stacked on #1978 (`claude/kill-switch-survives-restart-20261229`), base origin/main 8380e358. Source and tests only. No order was placed, no switch or trading setting was touched.
+  - Why: only trade tickets checked the overall kill switch, and nothing reported a loss to it, so a stop did not stop orders and its loss limits could not trip.
+  - Change: `trading/order_gate.py`. Every function that sends an order asks the switch right before sending: Hyperliquid, Polymarket, Kalshi, pmxt, Robinhood, Jupiter (Solana) and the paper engine. An unreadable switch blocks.
+  - Exits go out while the switch is on where the order can only shrink a position: Hyperliquid close (reduce-only), Polymarket sell, Robinhood sell (cut to the holding), Solana sell to USDC. Kalshi and pmxt sells are blocked, because overselling there opens the other side.
+  - Losses: Hyperliquid mainnet from the venue's fills less fees; Robinhood from GRID's average cost at the submitted price, also without a wallet. Polymarket, Kalshi, pmxt and Solana never tell GRID the result, so money spent counts as lost at purchase and sells credit nothing. Paper, dry-run and testnet results are not counted.
+  - `tests/test_order_paths_check_kill_switch.py` reads every source file and fails on an order call, endpoint or paper insert without the check above it in the same function, and on a broker SDK imported in a new file. Removing any one of the 11 checks makes it fail. `tests/test_order_gate.py` drives each venue with fake brokers.
+  - Limits kept: $5,000 a day, $10,000 kill threshold, $50,000 exposure, 10 positions. Whether they are still the right values is a question for Anik in the pull request.
+  - Not done: exposure is not tracked across venues, so the $50,000 cap sees one order at a time. An order whose send times out is not counted. `trading/contagion_to_ticket.py` makes tickets, not orders, and is unchanged.
+  - Merge order: after #1978. This needs its table; without it every new position is blocked, paper trades included.
+  - Left: Codex's accept, the coordinator's ACK and Anik's yes.

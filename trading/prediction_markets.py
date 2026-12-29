@@ -19,6 +19,7 @@ import httpx
 from loguru import logger as log
 
 from config import settings
+from trading.order_gate import order_block_reason, report_spend
 
 
 # ---------------------------------------------------------------------------
@@ -248,7 +249,11 @@ class PolymarketTrader:
                 token_id=condition_id,
             )
             signed_order = client.create_order(order_args)
+            blocked = order_block_reason("polymarket", notional_usd=amount_usd)
+            if blocked:
+                return {"error": blocked, "status": "blocked"}
             result = client.post_order(signed_order, OrderType.GTC)
+            report_spend("polymarket", amount_usd)
 
             log.info(
                 "Polymarket BUY: {outcome} on {cid} — ${amt} ({sz} shares @ {p})",
@@ -303,6 +308,8 @@ class PolymarketTrader:
                 token_id=condition_id,
             )
             signed_order = client.create_order(order_args)
+            # Polymarket only takes a sell of shares the account holds.
+            order_block_reason("polymarket", notional_usd=amount * price, reduces_exposure=True)
             result = client.post_order(signed_order, OrderType.GTC)
 
             log.info(
@@ -545,10 +552,13 @@ class KalshiTrader:
             # Remove None values
             body = {k: v for k, v in body.items() if v is not None}
 
-            resp = self._http.post(
-                "/portfolio/orders", headers=self._headers(), json=body,
-            )
+            headers = self._headers()  # may log in, so the check comes after it
+            blocked = order_block_reason("kalshi", notional_usd=cost_usd)
+            if blocked:
+                return {"error": blocked, "status": "blocked"}
+            resp = self._http.post("/portfolio/orders", headers=headers, json=body)
             resp.raise_for_status()
+            report_spend("kalshi", cost_usd)
             data = resp.json()
 
             log.info(
@@ -597,9 +607,13 @@ class KalshiTrader:
                 "yes_price": price_cents,
             }
 
-            resp = self._http.post(
-                "/portfolio/orders", headers=self._headers(), json=body,
-            )
+            headers = self._headers()
+            # Selling more than is held opens the other side on Kalshi, and what
+            # is held is not checked here, so this counts as a new position.
+            blocked = order_block_reason("kalshi", notional_usd=contracts * price_cents / 100)
+            if blocked:
+                return {"error": blocked, "status": "blocked"}
+            resp = self._http.post("/portfolio/orders", headers=headers, json=body)
             resp.raise_for_status()
             data = resp.json()
 

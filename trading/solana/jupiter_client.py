@@ -26,10 +26,14 @@ from typing import Any, Callable
 import httpx
 from loguru import logger as log
 
+from trading.order_gate import OrderBlocked, order_block_reason, report_spend
+
 # Canonical mint addresses — exposed for convenience so callers don't
 # hard-code them.
 SOL_MINT = "So11111111111111111111111111111111111111112"
 USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+
+_USDC_DECIMALS = 6
 
 _PRICE_URL = "https://api.jup.ag/price/v3"
 _ULTRA_ORDER_URL = "https://api.jup.ag/ultra/v1/order"
@@ -237,6 +241,7 @@ class JupiterClient:
         Raises:
             WalletUnavailableError: if the Solana SDK is not installed.
             JupiterError: on any HTTP failure.
+            OrderBlocked: if the overall kill switch refuses the order.
             PresignCheckFailed: if ``verify`` refuses the order, or no
                 ``verify`` was supplied.
         """
@@ -257,6 +262,17 @@ class JupiterClient:
 
         signed_tx = wallet.sign_base64_transaction(order.transaction)
 
+        # Selling a token for USDC can only spend tokens the wallet holds. A swap
+        # that does not start from USDC has no size GRID can price: the check then
+        # covers the stop and the loss limits, not the exposure cap.
+        spends_usdc = order.input_mint == USDC_MINT
+        spent_usd = order.in_amount / 10**_USDC_DECIMALS if spends_usdc else 0.0
+        blocked = order_block_reason(
+            "solana", notional_usd=spent_usd, reduces_exposure=order.output_mint == USDC_MINT,
+        )
+        if blocked:
+            raise OrderBlocked(blocked)
+
         payload = {
             "signedTransaction": signed_tx,
             "requestId": order.request_id,
@@ -266,6 +282,8 @@ class JupiterClient:
                 _ULTRA_EXECUTE_URL, json=payload, headers=self._headers()
             )
             resp.raise_for_status()
+            if spends_usdc:
+                report_spend("solana", spent_usd)
             return resp.json()
         except httpx.HTTPError as exc:
             log.error("Jupiter ultra execute error: {e}", e=str(exc))

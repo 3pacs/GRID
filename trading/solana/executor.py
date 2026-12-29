@@ -25,6 +25,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from trading.order_gate import OrderBlocked
 from trading.paper_engine import PaperTradingEngine
 from trading.solana.jupiter_client import JupiterClient, USDC_MINT
 from trading.solana.limits import DailyLimits, LimitConfig, LimitDecision
@@ -439,7 +440,13 @@ class PaperSolanaExecutor:
             max_input_atoms=input_atoms,
             min_output_atoms=min_output_atoms,
         )
-        raw = self.jupiter.execute_swap(order, self.wallet, verify=verify)
+        try:
+            raw = self.jupiter.execute_swap(order, self.wallet, verify=verify)
+        except OrderBlocked as exc:
+            return self._skip(
+                decision, str(exc), entry_price=entry_price,
+                safety_report=safety_report, limit_decision=limit_decision,
+            )
 
         log.info(
             "Solana live swap submitted — {sym} {action} req={r}",
