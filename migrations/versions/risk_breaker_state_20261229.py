@@ -1,0 +1,69 @@
+"""Create ``risk_breaker_state``: the overall kill switch, kept across restarts.
+
+Revision ID: risk_breaker_state_20261229
+Revises: holdings_replace_20261228
+
+Why
+---
+``oracle.risk.get_global_circuit_breaker`` kept the kill switch, its cooldown
+and the day's losses in process memory. Every deploy restarts grid-api and
+grid-hermes, so every deploy cleared them.
+
+What upgrade() does
+-------------------
+Creates a one-row table and puts that row in, switched off. Off is what every
+process has now, so applying this changes no behaviour. The row has to exist:
+``oracle.breaker_store`` treats a missing row as stopped, so a row that is lost
+later stops new tickets. A re-run never touches a row that is there.
+
+downgrade() keeps the table. Dropping it would forget a stop.
+"""
+
+from alembic import op
+
+revision = "risk_breaker_state_20261229"
+down_revision = "holdings_replace_20261228"
+branch_labels = None
+depends_on = None
+
+TABLE = """
+CREATE TABLE IF NOT EXISTS risk_breaker_state (
+    id            SMALLINT PRIMARY KEY CHECK (id = 1),
+    halted        BOOLEAN NOT NULL,
+    halt_reason   TEXT NOT NULL DEFAULT '',
+    last_halt_at  TIMESTAMPTZ,
+    pnl_day       DATE,
+    daily_pnl     DOUBLE PRECISION NOT NULL DEFAULT 0,
+    total_pnl     DOUBLE PRECISION NOT NULL DEFAULT 0,
+    positions     JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(positions) = 'object'),
+    changed_by    TEXT NOT NULL DEFAULT '',
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)
+"""
+
+FIRST_ROW = """
+INSERT INTO risk_breaker_state (id, halted, changed_by)
+VALUES (1, FALSE, 'risk_breaker_state_20261229')
+ON CONFLICT (id) DO NOTHING
+"""
+
+GRANTS = """
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'grid') THEN
+        EXECUTE 'GRANT SELECT, INSERT, UPDATE ON risk_breaker_state TO grid';
+    END IF;
+END
+$$
+"""
+
+
+def upgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '5s'")
+    op.execute("SET LOCAL statement_timeout = '60s'")
+    for statement in (TABLE, FIRST_ROW, GRANTS):
+        op.execute(statement)
+
+
+def downgrade() -> None:
+    pass

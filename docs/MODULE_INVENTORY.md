@@ -3938,11 +3938,18 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `alerts`, `asyncio`, `config`, `datetime`, `html`, `loguru`, `math`, `re`, `typing`, `verification`
 **Imported by:** `oracle/run_cycle.py`
 
-#### `oracle/risk.py` — 446 LOC
+#### `oracle/breaker_store.py` — 137 LOC
+**Docstring:** Where the overall kill switch keeps its state, so a restart or a deploy cannot clear it.
+**Functions:** `BreakerState`, `BreakerStateUnavailable`, `BreakerStore`
+**Reads:** `risk_breaker_state`
+**Writes:** `risk_breaker_state`
+**Imported by:** `oracle/risk.py`, `scripts/kill_switch.py`
+
+#### `oracle/risk.py` — 694 LOC
 **Docstring:** GRID pre-trade risk gate (circuit breaker / kill switch).
 **Functions:** `RiskCheckResult`, `CircuitBreakerConfig`, `RiskEvent`, `CircuitBreaker`, `get_global_circuit_breaker`, `reset_global_circuit_breaker`
 **Reads:** `__future__`, `dataclasses`, `datetime`, `loguru`, `typing`
-**Imported by:** `trading/trade_ticket_generator.py`
+**Imported by:** `scripts/kill_switch.py`, `trading/trade_ticket_generator.py`
 
 #### `oracle/run_cycle.py` — 62 LOC
 **Docstring:** Run one Oracle cycle: score → evolve → predict → report.

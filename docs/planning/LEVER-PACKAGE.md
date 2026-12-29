@@ -612,9 +612,10 @@ agent wave.
   one genuinely new build in this plan — an Alpaca/IBKR adapter behind the existing
   `circuit_breaker`, `wallet_manager`, and 5% Kelly cap. `pre_create_check` will confirm
   nothing exists.
-- **Persist the global circuit breaker.** `oracle/risk.py:426 get_global_circuit_breaker`
-  is a process singleton; an API restart clears the kill switch and cooldowns. Back it with
-  a table before any live capital.
+- **Global circuit breaker: saved since 2026-12-29** (`oracle/breaker_store.py`, table
+  `risk_breaker_state`). Still open before any live capital: only trade tickets check it.
+  The venue connectors, the paper engine and `trading/contagion_to_ticket.py` do not, and
+  nothing calls `record_outcome`, so the loss limits never see a loss.
 - **One model lifecycle.** Either route `model_evolver`/`trace_evolver` changes through
   `governance/registry.transition` + `validation/gates.py`, or retire the registry. Today
   the governed path is manual and the ungoverned path runs every 6 h.

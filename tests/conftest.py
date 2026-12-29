@@ -258,6 +258,15 @@ def _isolated_scheduler_run_dates(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _kill_switch_in_memory(monkeypatch):
+    """The overall kill switch reads no database in a test. tests/test_kill_switch_state*.py put a store back."""
+    from oracle import risk
+
+    monkeypatch.setattr(risk, "_default_store", lambda: None)
+    monkeypatch.setattr(risk, "_GLOBAL_BREAKER", None)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_gdelt_doc_gate(tmp_path, monkeypatch):
     """Give each test its own GDELT DOC gate file (ingestion/altdata/gdelt_doc.py).
 

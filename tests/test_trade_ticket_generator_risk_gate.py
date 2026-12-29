@@ -8,9 +8,9 @@ risk-salvage work — the gate must:
   - Let a happy-path ticket through when the breaker passes.
   - Return None when the global singleton is halted.
   - Return None when record_outcome has crossed the kill threshold.
-  - Still generate a ticket when the breaker raises an exception (the
-    try/except in the gate must fail open on broken risk modules so
-    otherwise-valid trades are not blocked by infrastructure bugs).
+  - Return None when the breaker raises an exception (fail closed).
+  - Return None after a restart, when the stop or the day's losses were saved
+    before it, and when the saved state cannot be read.
 
 HOLD actions are NOT tested here because ``generate_ticket`` only ever
 emits tickets for bullish/bearish directions — it does not produce a
@@ -41,6 +41,7 @@ from oracle.risk import (
     get_global_circuit_breaker,
     reset_global_circuit_breaker,
 )
+from tests.kill_switch_fakes import FakeStore
 from trading.trade_ticket_generator import (
     TradeTicket,
     generate_ticket,
@@ -382,3 +383,33 @@ def test_fixture_report_clears_the_floor_so_refusals_here_are_the_gates() -> Non
     # in this file comes from the circuit breaker, not from the floor.
     for direction in ("bullish", "bearish"):
         assert actionable_refusal_reason(_make_report(direction=direction)) is None
+
+
+# ── After a restart ───────────────────────────────────────────────────
+
+
+def _ticket() -> TradeTicket | None:
+    return generate_ticket(_make_report(), account_size_usd=100_000.0, current_price=250.0, vol_30d=0.30)
+
+
+@pytest.mark.parametrize("stop", [
+    lambda b: b.activate_kill_switch("manual"),
+    lambda b: b.record_outcome(regime="GROWTH", pnl=-15_000.0),  # past the kill threshold
+    lambda b: b.record_outcome(regime="GROWTH", pnl=-6_000.0),   # past the daily loss limit only
+])
+def test_a_stop_still_blocks_tickets_after_a_restart(monkeypatch, stop):
+    monkeypatch.setattr("alerts.email.send_alert", lambda *a: True)
+    store = FakeStore()
+    monkeypatch.setattr("oracle.risk._default_store", lambda: store)
+    assert _ticket() is not None
+
+    stop(get_global_circuit_breaker())
+    reset_global_circuit_breaker()  # a new process: nothing is left but the saved state
+
+    assert _ticket() is None
+
+
+def test_unreadable_state_blocks_tickets(monkeypatch):
+    monkeypatch.setattr("alerts.email.send_alert", lambda *a: True)
+    monkeypatch.setattr("oracle.risk._default_store", lambda: FakeStore(down=True))
+    assert _ticket() is None
