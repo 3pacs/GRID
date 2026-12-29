@@ -6,3 +6,10 @@
   - Not an admitted D1 input: it is built with later renames. Contract: `docs/reference/COMPANY_LIST.md`.
   - Verified: the three new test files; `verify` guards. Results are in the pull request.
   - Left: review, CI, Anik's word for the merge. The build with all sector months. Earnings filings of 2026.
+- 2026-12-29 claude, same branch, after the source review of a897e7fb (three areas). This replaces the entry above where they differ.
+  - A rename counts only when it joins two stays in the index, both ways; all 183 in the real log do. A reused ticker gets nothing from its next user: no file, filer, sector or filing.
+  - The file's owner outweighs SEC data only if it held the member's ticker while it was the member's; when SEC data names another company with its own file the row says `INDEX_OVER_SEC` and keeps that filer in `sec_cik`. Two ids count as one company only under one owner.
+  - A refused id is kept in `refused`, and no other member gets that file on SEC data alone (GOOG would have had the class A file).
+  - `RESOLVED` now says it covers the file's interval, not a bar that day. The list ends with the earlier of the member history and the price files.
+  - `earnings` returns only filings made while a member, by the filer of that day, with the days no source covers. `company_filings` returns all.
+  - Verified: 39 tests, one comparing the rows with the answer asked day by day; on the real files the same comparison over 3,101,444 member-days has 0 mismatches and no file shared on a day.
