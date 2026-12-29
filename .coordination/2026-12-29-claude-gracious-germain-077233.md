@@ -1,4 +1,5 @@
-- 2026-12-29 — claude — branch `claude/gracious-germain-077233`, base `84cfa9b6` (origin/main)
+- 2026-12-29 — claude — branch `claude/gracious-germain-077233`, base `84cfa9b6` (origin/main); main `ca456d47`
+  merged in before the third push (no shared files)
   - What changed (#1311: a daily refresh of the S&P 500 member list, so breadth does not go stale):
     - `ingestion/sp500_membership.py` (new): which member file a live reader opens. The runtime file named by
       `GRID_SP500_MEMBERSHIP_PATH` when it is there, passes its checks, extends the committed file's history and is
