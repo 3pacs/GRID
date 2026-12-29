@@ -111,9 +111,12 @@ details.
 
 ## Deployment and handoff
 
-- Merges to main need Codex's accept at the exact head, green CI, the merge
-  coordinator's ACK and Anik's own typed word. Releases, shared-service
-  restarts, migrations and activations are Anik's alone.
+- Merges to main need an independent accept at the exact head (Codex's, or
+  another reviewer's when Codex wrote the change), green CI and the merge
+  coordinator's ACK. They do not need Anik's word for each pull request (the
+  owner, 2026-12-29). A new push voids the accept and the ACK, and an open HOLD
+  blocks the merge. Releases, shared-service restarts, migrations and
+  activations are still Anik's alone.
 - One automatic activation is approved (the owner, 2026-12-17): weekly, Sunday
   02:00 UTC, `grid-scheduler` onto the live release, in
   `.github/workflows/scheduler-weekly-activation.yml`. That workflow is

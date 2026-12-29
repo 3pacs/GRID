@@ -1,0 +1,5 @@
+- 2026-12-29 claude, branch `claude/merge-rule-accept-plus-ci-20261229`, base origin/main a02ee0428. The owner ruled on 2026-12-29 that an independent accept plus green CI is enough to merge, without the owner's word on each pull request.
+  - `AGENTS.md`, "Deployment and handoff": the per-merge word is removed. The accept may come from another reviewer when Codex wrote the change. A new push voids the accept and the ACK, and an open HOLD blocks; both were already practice.
+  - Unchanged: the merge coordinator's ACK, and the owner's sole say over releases, shared-service restarts, migrations and activations.
+  - Verified: `tests/test_coordination_entries.py`. Documentation only; nothing run on any server.
+  - Left: independent review and CI.
