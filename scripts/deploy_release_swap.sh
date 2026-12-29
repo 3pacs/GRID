@@ -423,6 +423,39 @@ protect_runtime_cgroup() {
     done <<< "$members"
   done <<< "$files"
 }
+# grid-gamma-time and grid-spy-band-flags exit on purpose once a swap repoints
+# the live path, and systemd starts them again five seconds later. In between,
+# systemd reports activating with the auto-restart substate (or, from 254,
+# auto-restart-queued), no main PID and no process. Reading that as ambiguous
+# stopped 93 of the 96 prunes of 2026-12-19..29, so old releases piled up.
+# The gap is safe only when the next run is known not to need an old release:
+# one of these two units, configured to start in the live path itself, with the
+# loaded command of its shipped template, no other command around it, and no
+# environment entry that names the release root. Anything else, and any query
+# that fails, keeps the old answer: ambiguous.
+UNIT_TEMPLATE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/deploy/systemd"
+watcher_restart_gap_is_known() {
+  local unit="$1" workdir="$2" template expected loaded line starts=0
+  case "$unit" in
+    grid-gamma-time.service | grid-spy-band-flags.service) ;;
+    *) return 1 ;;
+  esac
+  [ "$workdir" = "$LIVE_PATH" ] || return 1
+  template="$UNIT_TEMPLATE_DIR/$unit.template"
+  [ -f "$template" ] || return 1
+  expected="$(sed -n 's/^ExecStart=//p' "$template")" || return 1
+  [ -n "$expected" ] && [[ "$expected" != *$'\n'* && "$expected" != *"$RELEASES_DIR"* ]] || return 1
+  loaded="$(systemctl show --property=ExecCondition,ExecStartPre,ExecStart,ExecStartPost,ExecStop,ExecStopPost,Environment -- "$unit")" || return 1
+  [[ "$loaded" != *"$RELEASES_DIR"* ]] || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      "ExecStart={ path=${expected%% *} ; argv[]=$expected ; "*) starts=$((starts + 1)) ;;
+      Environment=* | ExecCondition= | ExecStartPre= | ExecStartPost= | ExecStop= | ExecStopPost= | '') ;;
+      *) return 1 ;;
+    esac
+  done <<< "$loaded"
+  [ "$starts" = 1 ]
+}
 refresh_runtime_release_dirs() {
   [ "${test_only_skip_preservation:-0}" != 1 ] || return 0
   local installed loaded units unit details key value load pid workdir workdir_seen
@@ -506,14 +539,10 @@ refresh_runtime_release_dirs() {
     if [ -n "$cgroup" ] && [ "$cgroup" != "$actual_cgroup" ]; then
       protect_runtime_cgroup "$cgroup" "$unit declared" "$pid"
     fi
-    # Between two runs of a Restart= unit systemd reports activating with the
-    # auto-restart substate (auto-restart-queued on 254 and later): no main PID,
-    # no process, and the next run starts in the WorkingDirectory protected
-    # above. The gamma time and SPY band watchers exit on purpose once a swap
-    # repoints the live path, so they are in this gap exactly while the prune
-    # below runs; it stopped 93 of the 96 prunes of 2026-12-19..29.
+    # The two watchers that restart themselves after a swap are between two runs
+    # exactly while the prune below runs. See watcher_restart_gap_is_known.
     if [ "$runtime_member_count" = 0 ] && [ "$pid" = 0 ] && [ "$state" = activating ] &&
-       [[ "$substate" =~ ^auto-restart(-queued)?$ ]]; then
+       [[ "$substate" =~ ^auto-restart(-queued)?$ ]] && watcher_restart_gap_is_known "$unit" "$workdir"; then
       continue
     fi
     if [ "$runtime_member_count" = 0 ] && [ "$state" != inactive ] && [ "$state" != failed ]; then

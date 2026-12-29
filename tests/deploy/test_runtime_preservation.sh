@@ -9,11 +9,14 @@ live="$box/grid_release"
 root="${live}.releases"
 mkdir -p "$box/cgroup/scheduler" "$box/cgroup/realtime/workers" "$box/proc"
 touch "$box/cgroup/cgroup.controllers" "$box/cgroup/realtime/cgroup.procs"
-# Only cgroup membership roots are substituted in this test copy. Process cwd
+# Only cgroup membership roots and the place of the shipped unit templates are
+# substituted in this test copy. Process cwd
 # and start-time identity inspection still use real /proc.
 swap="$box/swap.sh"
 sed -e "s|^CGROUP_ROOT=/sys/fs/cgroup$|CGROUP_ROOT=$box/cgroup|" \
-    -e "s|^PROC_CGROUP_ROOT=/proc$|PROC_CGROUP_ROOT=$box/proc|" "$source_swap" > "$swap"
+    -e "s|^PROC_CGROUP_ROOT=/proc$|PROC_CGROUP_ROOT=$box/proc|" \
+    -e "s|^UNIT_TEMPLATE_DIR=.*|UNIT_TEMPLATE_DIR=$repo/deploy/systemd|" "$source_swap" > "$swap"
+grep -q "^UNIT_TEMPLATE_DIR=$repo/deploy/systemd$" "$swap"
 mkdir -p "$root/scheduler-old" "$root/recovery-old" "$root/current" "$box/bin" \
   "$root/realtime-old/subdir" "$root/realtime-restart"
 printf 'retained\n' > "$root/realtime-old/subdir/module.txt"
@@ -37,7 +40,18 @@ cat > "$box/bin/systemctl" <<'SH'
 case "$*" in
   'list-unit-files --no-legend --no-pager grid-*.service'|'list-units --all --plain --no-legend --no-pager grid-*.service')
     [ "${TEST_INVENTORY_FAIL:-0}" != 1 ] || exit 1
-    printf '%s\n' grid-scheduler.service grid-realtime.service grid-db.service grid-worker@.service grid-retired.service ;;
+    printf '%s\n' grid-scheduler.service grid-realtime.service grid-db.service grid-worker@.service grid-retired.service ${TEST_WATCHER_UNIT:+"$TEST_WATCHER_UNIT"} ;;
+  'show --property=LoadState,MainPID,WorkingDirectory,ActiveState,ControlGroup,SubState,Type,RemainAfterExit,ExecMainPID -- '"${TEST_WATCHER_UNIT:-none}")
+    # The unit has just exited: its last PID stays in ExecMainPID.
+    printf 'LoadState=loaded\nMainPID=0\nWorkingDirectory=%s\nActiveState=%s\nControlGroup=%s\nSubState=%s\nType=simple\nRemainAfterExit=no\nExecMainPID=4242\n' \
+      "$TEST_WATCHER_WORKDIR" "${TEST_WATCHER_STATE-activating}" "${TEST_WATCHER_CGROUP-}" "${TEST_WATCHER_SUBSTATE-auto-restart}" ;;
+  'show --property=ExecCondition,ExecStartPre,ExecStart,ExecStartPost,ExecStop,ExecStopPost,Environment -- '"${TEST_WATCHER_UNIT:-none}")
+    [ "${TEST_WATCHER_QUERY_FAIL:-0}" != 1 ] || exit 1
+    # systemd leaves out command properties that are not set.
+    printf 'ExecStart={ path=%s ; argv[]=%s ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=4242 ; code=exited ; status=0 }\n' \
+      "${TEST_WATCHER_COMMAND%% *}" "$TEST_WATCHER_COMMAND"
+    [ -z "${TEST_WATCHER_EXTRA:-}" ] || printf '%s\n' "$TEST_WATCHER_EXTRA"
+    printf 'Environment=%s\n' "${TEST_WATCHER_ENV-SCHWAB_PRIVATE_GEX_BOARD_ENABLED=true}" ;;
   'show --property=LoadState,MainPID,WorkingDirectory,ActiveState,ControlGroup,SubState,Type,RemainAfterExit,ExecMainPID -- grid-scheduler.service')
     printf 'LoadState=loaded\nMainPID=%s\nWorkingDirectory=%s\nActiveState=active\nControlGroup=/scheduler\nSubState=running\nType=simple\nRemainAfterExit=no\nExecMainPID=%s\n' "$TEST_SCHEDULER_PID" "$TEST_SCHEDULER_WORKDIR" "$TEST_SCHEDULER_PID" ;;
   'show --property=LoadState,MainPID,WorkingDirectory,ActiveState,ControlGroup,SubState,Type,RemainAfterExit,ExecMainPID -- grid-realtime.service')
@@ -190,13 +204,6 @@ TEST_REALTIME_CGROUP=/linked fail_without_swap "$root/current" linked-cgroup
 mkdir "$box/cgroup/empty"
 touch "$box/cgroup/empty/cgroup.procs"
 TEST_REALTIME_PID=0 TEST_REALTIME_CGROUP=/empty fail_without_swap "$root/current" empty-active-cgroup
-# Only the planned gap between two runs is understood. A start still in
-# progress, a stopping unit and an active one without a process stay ambiguous.
-for shape in activating:start-pre activating:start activating:auto-restart-other \
-             deactivating:stop-sigterm deactivating:auto-restart active:auto-restart; do
-  TEST_REALTIME_PID=0 TEST_REALTIME_CGROUP=/empty TEST_REALTIME_STATE="${shape%%:*}" \
-    TEST_REALTIME_SUBSTATE="${shape#*:}" fail_without_swap "$root/current" "empty-${shape/:/-}"
-done
 
 # A not-found unit is skipped only with no runtime at all; every other shape stays ambiguous.
 TEST_RETIRED_STATE=active TEST_RETIRED_SUBSTATE=running fail_without_swap "$root/current" retired-still-active
@@ -319,35 +326,79 @@ kill "$activated_pid"
 wait "$activated_pid" 2>/dev/null || true
 activated_pid=
 
-# A watcher that exits on purpose after a swap is between two runs while the
-# prune runs. Every unprotected release goes, not only the newest ones, and its
-# configured restart tree survives. The unit's group is gone or left empty.
-for gap in auto-restart: auto-restart:/empty auto-restart-queued:; do
-  label="gap-${gap/:/-}"; label="${label//\//}"
-  mkdir "$root/stale-a" "$root/stale-b"
+# The two watchers exit on purpose after a swap and are between two runs while
+# the prune runs. With the shipped command every unprotected release goes, not
+# only the newest ones. The unit's group is gone or left empty.
+shipped_command() { sed -n 's/^ExecStart=//p' "$repo/deploy/systemd/$1.template"; }
+stale_releases() {
+  mkdir -p "$root/stale-a" "$root/stale-b"
   touch -d '2018-01-01 UTC' "$root/stale-a" "$root/stale-b"
-  TEST_REALTIME_STATE=activating TEST_REALTIME_SUBSTATE="${gap%%:*}" TEST_REALTIME_CGROUP="${gap#*:}" \
-    TEST_REALTIME_EXEC_PID=4242 bash "$swap" "$live" "$label" "$box/build" "$label" > "$box/$label.log" 2>&1
+}
+export TEST_WATCHER_WORKDIR="$live"
+n=0
+for gap in grid-gamma-time.service:auto-restart: grid-spy-band-flags.service:auto-restart: \
+           grid-spy-band-flags.service:auto-restart:/empty grid-gamma-time.service:auto-restart-queued:; do
+  IFS=: read -r unit substate cgroup <<< "$gap"
+  n=$((n + 1)); label="gap-$n"
+  stale_releases
+  TEST_WATCHER_UNIT="$unit" TEST_WATCHER_SUBSTATE="$substate" TEST_WATCHER_CGROUP="$cgroup" \
+    TEST_WATCHER_COMMAND="$(shipped_command "$unit")" \
+    bash "$swap" "$live" "$label" "$box/build" "$label" > "$box/$label.log" 2>&1
   test "$(readlink -f "$live")" = "$root/$label"
   test ! -d "$root/stale-a" && test ! -d "$root/stale-b"
   test -d "$root/realtime-restart" && test -d "$root/scheduler-old" && test -d "$root/recovery-old"
   if grep -q 'pruning stopped' "$box/$label.log"; then cat "$box/$label.log" >&2; exit 1; fi
 done
 
-# A process still left in the unit's group keeps its release through the gap.
+# A process still left in a watcher's group keeps its release through the gap.
 mkdir "$root/gap-worker"
 echo retained > "$root/gap-worker/module.txt"
 touch -d '2018-01-01 UTC' "$root/gap-worker"
 ( cd "$root/gap-worker" && exec sleep 300 ) &
 activated_pid=$!
 printf '%s\n' "$activated_pid" > "$box/cgroup/empty/cgroup.procs"
-TEST_REALTIME_STATE=activating TEST_REALTIME_SUBSTATE=auto-restart TEST_REALTIME_CGROUP=/empty \
+stale_releases
+TEST_WATCHER_UNIT=grid-gamma-time.service TEST_WATCHER_CGROUP=/empty \
+  TEST_WATCHER_COMMAND="$(shipped_command grid-gamma-time.service)" \
   bash "$swap" "$live" gap-with-worker "$box/build" worker > "$box/gap-worker.log" 2>&1
 test "$(cat "/proc/$activated_pid/cwd/module.txt")" = retained
+test ! -d "$root/stale-a"
 : > "$box/cgroup/empty/cgroup.procs"
 kill "$activated_pid"
 wait "$activated_pid" 2>/dev/null || true
 activated_pid=
+
+# Every other gap keeps the old answer and deletes nothing: another unit, a
+# command or environment pinned to an old release, a different command, a
+# command added around it, another working directory, a failed query, and a unit
+# that is starting, stopping or active without a process.
+stale_releases
+refused_gap() {
+  local why="$1" before
+  shift
+  before="$(readlink -f "$live")"
+  export TEST_WATCHER_UNIT=grid-spy-band-flags.service
+  TEST_WATCHER_COMMAND="$(shipped_command grid-spy-band-flags.service)"; export TEST_WATCHER_COMMAND
+  (
+    for pair in "$@"; do export "${pair?}"; done
+    fail_without_swap "$before" "gap-$why"
+  )
+  unset TEST_WATCHER_UNIT TEST_WATCHER_COMMAND
+  test -d "$root/stale-a" && test -d "$root/stale-b"
+}
+refused_gap other-unit TEST_WATCHER_UNIT=grid-other.service
+refused_gap pinned-command "TEST_WATCHER_COMMAND=$root/stale-a/scripts/run.sh"
+refused_gap other-command "TEST_WATCHER_COMMAND=/usr/bin/python3 -m scripts.watch_spy_bands"
+refused_gap extra-argument "TEST_WATCHER_COMMAND=$(shipped_command grid-spy-band-flags.service) --once"
+refused_gap start-pre 'TEST_WATCHER_EXTRA=ExecStartPre={ path=/bin/true ; argv[]=/bin/true ; ignore_errors=no }'
+refused_gap stop-post 'TEST_WATCHER_EXTRA=ExecStopPost={ path=/bin/true ; argv[]=/bin/true ; ignore_errors=no }'
+refused_gap pinned-environment "TEST_WATCHER_ENV=PYTHONPATH=$root/stale-a"
+refused_gap other-workdir "TEST_WATCHER_WORKDIR=$root/realtime-restart"
+refused_gap query-failure TEST_WATCHER_QUERY_FAIL=1
+refused_gap starting TEST_WATCHER_SUBSTATE=start-pre
+refused_gap stopping TEST_WATCHER_STATE=deactivating TEST_WATCHER_SUBSTATE=stop-sigterm
+refused_gap active TEST_WATCHER_STATE=active
+rm -rf "$root/stale-a" "$root/stale-b"
 
 # Post-swap churn cannot turn success into a failed workflow build step. No
 # deletion occurs, the new pointer/marker remain, and activation may continue.
