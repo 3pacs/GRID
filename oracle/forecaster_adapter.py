@@ -21,6 +21,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from intelligence.raw_confidence import RAW_KEY
 from oracle.engine import (
     AntiSignal,
     OraclePrediction,
@@ -247,10 +248,8 @@ def forecast_to_prediction(
     from intelligence.confidence_calibration import calibrate_confidence_default
     avg_std = np.mean(forecast_result.forecast_std) if forecast_result.forecast_std else 1.0
     interval_pct = avg_std / current_price * 100 if current_price > 0 else 50
-    confidence = calibrate_confidence_default(
-        max(0.1, min(0.95, 1.0 - interval_pct / 10.0)),
-        "forecaster_adapter",
-    )
+    raw_confidence = float(max(0.1, min(0.95, 1.0 - interval_pct / 10.0)))
+    confidence = calibrate_confidence_default(raw_confidence, "forecaster_adapter")
 
     # Use one UTC decision clock for the day, expiry and stored timestamp.
     # A same-day direction or model-version change is a different natural
@@ -297,6 +296,7 @@ def forecast_to_prediction(
         model_name="timeseries_enhanced",
         model_version=forecast_result.model_version,
         flow_context={
+            RAW_KEY: raw_confidence,  # before any curve
             "forecast_horizon": forecast_result.horizon,
             "forecast_lower": forecast_result.lower_bound[-1] if forecast_result.lower_bound else None,
             "forecast_upper": forecast_result.upper_bound[-1] if forecast_result.upper_bound else None,
