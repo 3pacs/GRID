@@ -196,11 +196,16 @@ Every step that changes a running service is Anik's (`AGENTS.md`).
 
 0. **Merge.** Nothing changes: the mode is `off`, and callers without a key
    send unsigned requests exactly as before.
-1. **Finish the callers.** `scripts/assimilator.py` and `scripts/edge_ui.py` do
-   not sign yet. Leaving them out kept this PR clear of #1826, which also edits
-   the assimilator. A follow-up adds `**COORDINATOR_AUTH` to their calls, as
-   this PR does for the worker, producer, cancel CLI and fleet audit.
-2. **Issue keys.** Write the keyring on the coordinator host and set
+1. **Finish the callers.** Done 2026-12-28: `scripts/edge_ui.py` signs every
+   call, like the worker, producer, cancel CLI and fleet audit.
+   `scripts/assimilator.py` does not sign: its service was retired on
+   2026-11-19. Anyone who brings it back must add `**COORDINATOR_AUTH` to its
+   calls first, or `enforce` refuses them. A caller signs only once it runs a
+   release that has the signing code (#1868), so check each host's release
+   before issuing its key. The CPU nodes run the tree that
+   `scripts/fleet/cpu_worker/install_release.sh` installed, not the deployed one.
+2. **Issue keys.** `scripts/coordinator_keys.py` does this without showing a
+   secret, and sets the mode in steps 3 and 4. By hand: write the keyring on the coordinator host and set
    `COMPUTE_COORDINATOR_KEYRING` in its `.env`. Put each caller's key in its
    environment: the coordinator host's `.env`, the GPU node's worker
    environment, `/etc/grid/grid-worker.env` (root 0600) on CPU nodes, and the
@@ -258,8 +263,12 @@ database).
   comma). With no key configured, no auth is added; a half-set key fails at
   start.
 
-Still to add with the follow-ups: signing tests for the assimilator and
-edge_ui, and a PostgreSQL-backed binding test against real `compute_workers` /
+- edge_ui (`tests/test_edge_ui_signing.py`): every call it makes verifies
+  against a real keyring, and a refused result is not shown as submitted.
+- A retry of a result already recorded for another worker gets 409 in
+  `enforce`, not `already_recorded`. The job's own worker still gets the ack.
+
+Still to add: a PostgreSQL-backed binding test against real `compute_workers` /
 `compute_jobs` rows in the PostgreSQL CI job.
 
 ## 7. Known limits and follow-ups

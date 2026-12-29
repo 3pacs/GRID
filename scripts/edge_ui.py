@@ -37,6 +37,32 @@ except ImportError:
 import secrets
 import hmac
 import hashlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+
+def _coordinator_auth_kwargs() -> dict:
+    """``{"auth": signer}`` when this process has a coordinator key, else ``{}``.
+
+    A copy of this file without the rest of the repo cannot sign. It still runs
+    unsigned, as before, unless a key is set: then it stops, because requests
+    the operator expects to be signed would not be.
+    """
+    try:
+        from utils.coordinator_auth import request_kwargs
+    except ImportError:
+        if os.environ.get("COMPUTE_COORDINATOR_KEY_ID") or os.environ.get("COMPUTE_COORDINATOR_SECRET"):
+            print("ERROR: a coordinator key is set, but utils/coordinator_auth.py is missing. "
+                  "Run scripts/edge_ui.py from a GRID checkout.")
+            sys.exit(1)
+        return {}
+    return request_kwargs()
+
+
+#: Added to every coordinator request (docs/security/compute-coordinator-auth.md).
+#: Built once: a half-set key fails at start.
+COORDINATOR_AUTH = _coordinator_auth_kwargs()
 
 DEFAULT_COORDINATOR = "http://100.75.185.36:8100"
 DEFAULT_PORT = 3200
@@ -440,7 +466,14 @@ class EdgeHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
 
-            submit_response(job_id, response_text, model_used)
+            if not submit_response(job_id, response_text, model_used):
+                message = ("The coordinator did not accept this response, so the job is still open. "
+                           "Go back in your browser to get your text, and check this program's log.")
+                self.send_response(502)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(message.encode())
+                return
 
             # Redirect back
             self.send_response(303)
@@ -454,8 +487,8 @@ class EdgeHandler(BaseHTTPRequestHandler):
         pass  # Suppress default logging
 
 
-def submit_response(job_id: int, response_text: str, model_used: str) -> None:
-    """Submit the human-provided LLM response back to the coordinator."""
+def submit_response(job_id: int, response_text: str, model_used: str) -> bool:
+    """Submit the human-provided LLM response; ``True`` once the coordinator took it."""
     global pending_jobs
 
     try:
@@ -464,11 +497,13 @@ def submit_response(job_id: int, response_text: str, model_used: str) -> None:
             f"{coordinator_url}/jobs/{job_id}/start",
             params={"worker_id": worker_id},
             timeout=10,
-        )
+            **COORDINATOR_AUTH,
+        ).raise_for_status()
     except Exception as exc:
         log.warning("Failed to mark job #{j} as started: {e}", j=job_id, e=exc)
 
-    # Submit the result
+    # Submit the result. A refused one (sign-in, or the job moved on) must not be
+    # shown as submitted: the pasted answer would be lost without a trace.
     try:
         requests.post(
             f"{coordinator_url}/jobs/{job_id}/complete",
@@ -488,7 +523,8 @@ def submit_response(job_id: int, response_text: str, model_used: str) -> None:
                 "error": None,
             },
             timeout=30,
-        )
+            **COORDINATOR_AUTH,
+        ).raise_for_status()
 
         with _lock:
             pending_jobs = [j for j in pending_jobs if j["id"] != job_id]
@@ -499,9 +535,11 @@ def submit_response(job_id: int, response_text: str, model_used: str) -> None:
             })
 
         log.info("Submitted response for job #{} ({})", job_id, model_used)
+        return True
 
     except Exception as e:
         log.error("ERROR submitting job #{}: {}", job_id, e)
+        return False
 
 
 # ── Background Poller ──────────────────────────────────────────
@@ -519,7 +557,8 @@ def poll_loop():
                     requests.post(
                         f"{coordinator_url}/workers/{worker_id}/heartbeat",
                         timeout=5,
-                    )
+                        **COORDINATOR_AUTH,
+                    ).raise_for_status()
                     last_heartbeat = time.time()
                 except Exception as exc:
                     log.warning("Worker heartbeat failed: {e}", e=exc)
@@ -530,6 +569,7 @@ def poll_loop():
                     f"{coordinator_url}/jobs",
                     params={"state": "QUEUED", "job_type": "HUMAN_LLM_QUERY", "limit": 10},
                     timeout=10,
+                    **COORDINATOR_AUTH,
                 )
                 r.raise_for_status()
                 queued = r.json()
@@ -553,6 +593,7 @@ def poll_loop():
                                 "job_type": "HUMAN_LLM_QUERY",
                             },
                             timeout=10,
+                            **COORDINATOR_AUTH,
                         )
                         r.raise_for_status()
                         claimed = r.json()
@@ -600,6 +641,7 @@ def register_worker(coord_url: str, name: str) -> int:
                 "max_concurrent": 5,  # humans can handle multiple queries
             },
             timeout=10,
+            **COORDINATOR_AUTH,
         )
         r.raise_for_status()
         return r.json()["id"]
