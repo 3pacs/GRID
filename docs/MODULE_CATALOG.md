@@ -80,6 +80,7 @@ High-value alternative data sources in `ingestion/altdata/`:
 
 **Economic Indicators:**
 - `ads_index.py` — Aruoba-Diebold-Scotti Business Conditions Index (daily)
+- `sffed_news_sentiment.py` — San Francisco Fed Daily News Sentiment Index (newspaper tone, published weekly)
 - `baltic_dry.py` — [[Baltic Dry Index|Baltic Dry]] Index + shipping costs
 - `cboe_indices.py` — CBOE VIX, put/call ratios, skew indices
 - `cftc_cot.py` — [[CFTC COT|CFTC]] [[CFTC COT|Commitments of Traders]] (weekly positioning)

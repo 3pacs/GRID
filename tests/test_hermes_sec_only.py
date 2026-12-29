@@ -901,7 +901,11 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # step's schedule, order, timeout or gate changes, and no SEC, FINRA
         # or dispatch-prefix change. Needs reviewer acceptance like the prior
         # pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','1ac895ccfc3742497eb901ad8d9e8ec26f2d01fda95c82ebda7b34bb249c03a3'),(SCHED,'\nimport calendar\n','ee965eb8a636ab556138c132a6972d1bec485e471d7423e538086027c581fde0')]:
+        # SCHED re-pinned ee965eb8 -> 84a64897 (2026-12-29,
+        # claude/sffed-news-sentiment-20261229): one new PULLER_REGISTRY entry,
+        # sf_fed_news_sentiment (daily, 300 s), and its comment line. No other
+        # scheduler change. Needs reviewer acceptance like the prior pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','1ac895ccfc3742497eb901ad8d9e8ec26f2d01fda95c82ebda7b34bb249c03a3'),(SCHED,'\nimport calendar\n','84a6489707d780be25059c3c99ccc06c1a59d55a5c3e742c7a90cb355c237ab4')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)
