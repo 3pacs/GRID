@@ -1,0 +1,5 @@
+- 2026-12-29 claude, branch `claude/usaspending-fiscal-year-20261229`, base origin/main. One puller and its tests. Year-boundary follow-up from the GRID #1929 review.
+  - Why: `USASpendingPuller.pull` stamped every row `fy: "2026"`, from a default nobody passes. The endpoint takes no year, so the label would have stayed 2026 after USASpending moves on.
+  - The row now stores the `active_fy` and `active_fq` its own agency entry came with; missing means unknown. A year worked out from the calendar would be wrong too: a copy of the API's answer fetched 2026-12-28 still gave 2026, quarter 4, well after fiscal 2027 began.
+  - Not changed: series names, values, dates, the weekly dedup, and rows already stored (their 2026 label is right).
+  - Seen and left: the series are named `_obligations` but store `budget_authority_amount` first. Renaming or switching the value would break the stored history, so it needs its own decision.
