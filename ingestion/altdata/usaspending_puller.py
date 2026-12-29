@@ -49,16 +49,21 @@ class USASpendingPuller(BasePuller):
         max_attempts=3, backoff=2.0,
         retryable_exceptions=(ConnectionError, TimeoutError, OSError, requests.RequestException),
     )
-    def _fetch_spending(self, fy: str = "") -> list[dict[str, Any]]:
-        """GET toptier agencies with budget authority amounts."""
+    def _fetch_spending(self) -> list[dict[str, Any]]:
+        """GET toptier agencies with budget authority amounts for their active fiscal year."""
         resp = requests.get(_API_URL, timeout=_REQUEST_TIMEOUT)
         resp.raise_for_status()
         return resp.json().get("results", [])
 
-    def pull(self, fiscal_year: str = "2026") -> dict[str, Any]:
-        """Pull agency spending data for a fiscal year."""
+    def pull(self) -> dict[str, Any]:
+        """Pull each agency's figure for the fiscal year USASpending reports as active.
+
+        The endpoint takes no year. It moves to a new one when that year's first
+        filings are published, months after October 1, so the year stored with
+        a row is the ``active_fy`` it came with and never one worked out here.
+        """
         try:
-            results = self._fetch_spending(fiscal_year)
+            results = self._fetch_spending()
         except Exception as exc:
             log.error("USASpending pull failed: {e}", e=str(exc))
             return {"status": "FAILED", "rows_inserted": 0, "error": str(exc)}
@@ -82,7 +87,11 @@ class USASpendingPuller(BasePuller):
                     continue
                 if not self._row_exists(sid, obs_date, conn, dedup_hours=168):
                     self._insert_raw(conn=conn, series_id=sid, obs_date=obs_date,
-                                     value=fv, raw_payload={"agency": name, "fy": fiscal_year})
+                                     value=fv, raw_payload={
+                                         "agency": name,
+                                         "fy": item.get("active_fy"),
+                                         "fq": item.get("active_fq"),
+                                     })
                     total += 1
 
         log.info("USASpending: {n} rows inserted", n=total)
