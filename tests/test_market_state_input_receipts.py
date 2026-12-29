@@ -69,8 +69,8 @@ def test_a_record_receipts_the_news_vintages_and_dealer_rows_it_read(engine):
     lineage = _lineage(engine)
     news, gex = lineage["fred_vintages"][NEWS], lineage["dealer_gex_daily"]
     assert (news["status"], news["rows"], news["written_after_as_of"]) == ("read", 1, 0)
-    assert news["latest_row"] == {"obs_date": "2026-11-18", "realtime_start": "2026-11-19", "value": 100.0,
-                                  "fetched_at": "2026-11-19T23:15:00+00:00"}
+    assert news["latest_row"] == {"obs_date": "2026-11-18", "realtime_start": "2026-11-19", "realtime_end": "9999-12-31",
+                                  "value": 100.0, "fetched_at": "2026-11-19T23:15:00+00:00"}
     assert (gex["status"], gex["rows"], gex["newest_clock"]) == ("read", 1, "2026-11-19T22:02:00+00:00")
     assert gex["latest_row"]["obs_date"] == "2026-11-19" and gex["latest_row"]["net_gex_usd_m"] == -500.0
     assert news["pit_qualified"] is gex["pit_qualified"] is False
@@ -100,7 +100,7 @@ def test_rows_written_after_the_records_day_are_counted(engine):
 def test_a_missing_clock_is_counted_not_filled(engine):
     _gex(engine, DAY, 900.0, None)
     gex = _lineage(engine)["dealer_gex_daily"]
-    assert (gex["rows"], gex["missing_clocks"], gex["latest_row"]["created_at"]) == (2, 1, None)
+    assert (gex["rows"], gex["unknown_clocks"], gex["latest_row"]["created_at"]) == (2, 1, None)
     assert _lineage(engine, CLOSE)["dealer_gex_daily"]["rows"] == 1      # not known at a cutoff
 
 
@@ -114,18 +114,58 @@ def test_the_dealer_fingerprint_tracks_values_and_clocks(engine, column, value):
     assert _lineage(engine)["dealer_gex_daily"]["selected_rows_sha256"] != before
 
 
-def test_extending_a_vintages_end_in_place_does_not_change_its_fingerprint(engine):
-    before = _lineage(engine)["fred_vintages"][NEWS]["selected_rows_sha256"]
+def _news_history(eng, days=60):
+    """One version per weekday observation, live from the next day, each ended by hand below."""
+    for i in range(days):
+        obs = PREV - timedelta(days=i)
+        if obs.weekday() < 5 and obs != date(2026, 11, 18):
+            _news(eng, obs, obs + timedelta(days=1), 200.0 + i, "2026-11-19 23:15:00")
+
+
+def test_an_end_that_changes_the_reading_changes_the_read_fingerprint(engine):
+    """The decision read uses the stored realtime_end, so the read hash must move with it; the version hash must not."""
+    _news_history(engine)
+
+    def read():
+        st = M.compute_market_state(engine, DAY, calendar={}, desk_state_db=None).to_dict()
+        return st["variables"]["news_first_print"], st["source_lineage"]["fred_vintages"][NEWS]
+
+    value, receipt = read()
+    with engine.begin() as c:                                  # the newest version stops being live before DAY
+        c.execute(text("UPDATE fred_vintages SET realtime_end = '2026-11-19' WHERE obs_date = '2026-11-19'"))
+    changed_value, changed = read()
+    assert changed_value["value"] != value["value"]
+    assert changed["selected_rows_sha256"] != receipt["selected_rows_sha256"]
+    assert changed["stable_rows_sha256"] == receipt["stable_rows_sha256"]
+    assert changed["mutable_fields"] == ["realtime_end"]
+
+
+def test_under_a_cutoff_a_stored_end_moved_later_changes_neither_fingerprint(engine):
+    before = _lineage(engine, CLOSE)["fred_vintages"][NEWS]
     with engine.begin() as c:
         c.execute(text("UPDATE fred_vintages SET realtime_end = '2026-12-31'"))
-    assert _lineage(engine)["fred_vintages"][NEWS]["selected_rows_sha256"] == before
+    assert _lineage(engine, CLOSE)["fred_vintages"][NEWS] == before
+
+
+def test_a_malformed_clock_is_unknown_and_keeps_the_value(engine):
+    clean = M.compute_market_state(engine, DAY, calendar={}, desk_state_db=None).to_dict()
+    with engine.begin() as c:
+        c.execute(text("UPDATE dealer_gex_daily SET created_at = 'not a clock'"))
+        c.execute(text("UPDATE fred_vintages SET fetched_at = 'not a clock'"))
+    st = M.compute_market_state(engine, DAY, calendar={}, desk_state_db=None).to_dict()
+    assert (st["variables"], st["gamma_state"]) == (clean["variables"], clean["gamma_state"])
+    gex, news = st["source_lineage"]["dealer_gex_daily"], st["source_lineage"]["fred_vintages"][NEWS]
+    assert (gex["rows"], gex["unknown_clocks"], news["rows"], news["unknown_clocks"]) == (1, 1, 1, 1)
+    cut = _lineage(engine, CLOSE)
+    assert cut["dealer_gex_daily"]["rows"] == cut["fred_vintages"][NEWS]["rows"] == 0
 
 
 def test_raw_spy_closes_keep_their_pull_clock_and_policy(engine):
     _spy(engine)
     spy = _lineage(engine, CLOSE)["spy_closes"]
     assert spy["basis"] == "YF:SPY:close"
-    assert spy["closes_known"] == {"spy_full": None, "YF:SPY:close": 3}
+    assert spy["candidates"] == {"spy_full": {"status": "not_read", "closes": None},
+                                 "YF:SPY:close": {"status": "read", "closes": 3}}
     sel = spy["selection"]
     assert (sel["rows"], sel["source_filter"], sel["as_of_ts"]) == (3, "yfinance", CLOSE.isoformat())
     assert sel["publication_policy"]["days"] == SV.SPY_CLOSE_LAG.days
@@ -136,8 +176,10 @@ def test_resolved_spy_says_its_write_clock_is_unknown(engine, monkeypatch):
     closes = pd.Series([600.0, 601.0], index=[date(2026, 11, 18), PREV])
     monkeypatch.setattr(SV, "_fetch_resolved_spy_full", lambda *a, **kw: closes)
     spy = _lineage(engine)["spy_closes"]
-    assert spy["basis"] == "spy_full" and spy["closes_known"] == {"spy_full": 2, "YF:SPY:close": 0}
-    assert (spy["selection"]["rows"], spy["selection"]["missing_clocks"]) == (2, 2)
+    assert spy["basis"] == "spy_full"
+    assert spy["candidates"] == {"spy_full": {"status": "read", "closes": 2},
+                                 "YF:SPY:close": {"status": "read", "closes": 0}}
+    assert (spy["selection"]["rows"], spy["selection"]["unknown_clocks"]) == (2, 2)
     assert spy["selection"]["newest_clock"] is None
 
 
@@ -145,8 +187,17 @@ def test_an_unreadable_table_is_not_reported_as_an_empty_read():
     lineage = _lineage(create_engine("sqlite://"))
     assert lineage["dealer_gex_daily"]["status"] == "unreadable"
     assert lineage["fred_vintages"][NEWS]["status"] == "unreadable"
-    assert lineage["spy_closes"]["basis"] is None and lineage["spy_closes"]["selection"]["status"] == "unreadable"
-    assert lineage["spy_closes"]["closes_known"]["YF:SPY:close"] is None
+    spy = lineage["spy_closes"]
+    assert spy["basis"] is None and spy["selection"] is None
+    assert spy["candidates"]["YF:SPY:close"]["status"] == "unreadable"
+
+
+def test_a_resolved_read_that_gives_nothing_is_never_counted_as_zero(engine):
+    """The resolved reader answers None for a failed read and for no closes alike; the raw fallback still serves."""
+    _spy(engine)
+    spy = _lineage(engine)["spy_closes"]
+    assert spy["candidates"]["spy_full"] == {"status": "unreadable_or_empty", "closes": None}
+    assert spy["basis"] == "YF:SPY:close" and spy["selection"]["rows"] == 3
 
 
 def test_a_failed_receipt_never_changes_the_values(engine, monkeypatch):

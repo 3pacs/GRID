@@ -99,6 +99,14 @@ def _fetched_instant(raw: Any) -> datetime | None:
     return ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts.astimezone(timezone.utc)
 
 
+def _clock_or_none(raw: Any) -> datetime | None:
+    """``fetched_at`` as an instant; None when absent or malformed, so a bad clock never costs the row its value."""
+    try:
+        return _fetched_instant(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 def _day(x: Any) -> date:
     return x if isinstance(x, date) else date.fromisoformat(str(x)[:10])
 
@@ -132,7 +140,7 @@ def load(engine: Engine, series_id: str, obs_start: date, obs_end: date, rt_unti
     which a later refresh extends in place. So a refresh after the instant cannot change the read. Without
     ``fetched_by`` the read is unchanged and uses the stored ends.
 
-    ``with_fetched_at`` adds each version's own ``fetched_at`` (an aware UTC instant, or None) from the same read, for
+    ``with_fetched_at`` adds each version's own ``fetched_at`` (an aware UTC instant; None when absent or malformed) from the same read, for
     a reader that records which versions it used.
     """
     if fetched_by is not None and fetched_by.utcoffset() is None:
@@ -142,19 +150,20 @@ def load(engine: Engine, series_id: str, obs_start: date, obs_end: date, rt_unti
         if fetched_by is None:
             read = conn.execute(_READ_SQL, params).fetchall()
             rows = [r[:4] for r in read]
-            fetched = {(_day(r[0]), _day(r[1])): _fetched_instant(r[4]) for r in read}
+            clocks = [(r[0], r[1], r[4]) for r in read]
         else:
             cut = fetched_by.astimezone(timezone.utc)
             read = [r for r in conn.execute(_READ_FETCHED_SQL, params).fetchall()
-                    if (t := _fetched_instant(r[3])) is not None and t <= cut]
+                    if (t := _clock_or_none(r[3])) is not None and t <= cut]
             rows = intervals_known_at(r[:3] for r in read)
-            fetched = {(_day(r[0]), _day(r[1])): _fetched_instant(r[3]) for r in read}
+            clocks = [(r[0], r[1], r[3]) for r in read]
     df = pd.DataFrame(rows, columns=["obs_date", "realtime_start", "realtime_end", "value"])
     for c in ("obs_date", "realtime_start", "realtime_end"):
         # Plain dates: the open end 9999-12-31 is past pandas' nanosecond Timestamp range.
         df[c] = [x if isinstance(x, date) else date.fromisoformat(str(x)[:10]) for x in df[c]]
     if with_fetched_at:
-        df["fetched_at"] = pd.Series([fetched[k] for k in zip(df["obs_date"], df["realtime_start"])],
+        fetched = {(_day(o), _day(start)): _clock_or_none(t) for o, start, t in clocks}
+        df["fetched_at"] = pd.Series([fetched.get(k) for k in zip(df["obs_date"], df["realtime_start"])],
                                      index=df.index, dtype=object)
     return df
 

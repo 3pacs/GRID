@@ -220,25 +220,35 @@ def _plain(x: Any) -> Any:
 
 
 def table_selection_receipt(rows: list[dict[str, Any]], *, schema: str, clock: str, as_of: date,
-                            known_by: datetime | None, limitation: str) -> dict[str, Any]:
+                            known_by: datetime | None, limitation: str,
+                            mutable: tuple[str, ...] = ()) -> dict[str, Any]:
     """Fingerprint of the rows one table read used, with the write clock its table keeps (``clock``) (#1191).
 
     ``rows`` are in the read's own order, oldest first; the last is reported in full. ``written_after_as_of`` counts
     rows whose clock is past the end of ``as_of``'s UTC day: a record computed later than that day used them, so
-    they are not evidence of what GRID held then. Like :func:`raw_selection_receipt` it is a fingerprint, not custody.
+    they are not evidence of what GRID held then. A clock that is absent or malformed is None and counts in
+    ``unknown_clocks``. ``selected_rows_sha256`` covers every field the read used. ``mutable`` names fields the store
+    changes in place; ``stable_rows_sha256`` leaves them out, so the same versions can be recognized later.
+    Like :func:`raw_selection_receipt` it is a fingerprint, not custody.
     """
     end = datetime.combine(as_of + timedelta(days=1), time(0), tzinfo=timezone.utc)
     clocks = [r[clock] for r in rows]
     plain = [{k: _plain(v) for k, v in r.items()} for r in rows]
-    encoded = json.dumps(plain, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+    def sha(items: list[dict[str, Any]]) -> str:
+        encoded = json.dumps(items, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        return hashlib.sha256(encoded).hexdigest()
+
+    stable = {"stable_rows_sha256": sha([{k: v for k, v in r.items() if k not in mutable} for r in plain]),
+              "mutable_fields": list(mutable)} if mutable else {}
     known = [c for c in clocks if c is not None]
     return {"schema": schema, "status": "read", "as_of": as_of.isoformat(),
             **({"known_by": known_by.isoformat()} if known_by is not None else {}),
-            "rows": len(rows), "selected_rows_sha256": hashlib.sha256(encoded).hexdigest(),
+            "rows": len(rows), "selected_rows_sha256": sha(plain), **stable,
             "row_hash_fields": sorted(plain[0]) if plain else [], "clock": clock,
             "latest_row": plain[-1] if plain else None,
             "newest_clock": max(known).isoformat() if known else None,
-            "missing_clocks": len(clocks) - len(known), "written_after_as_of": sum(c >= end for c in known),
+            "unknown_clocks": len(clocks) - len(known), "written_after_as_of": sum(c >= end for c in known),
             "pit_qualified": False, "limitation": limitation}
 
 
@@ -359,13 +369,15 @@ class _Reads:
         return self._memo[key]
 
     def _vintage_receipt(self, df: pd.DataFrame) -> dict[str, Any]:
-        fields = ["obs_date", "realtime_start", "value", "fetched_at"]
+        # realtime_end picks which version was live on a day, so it is part of what this read used.
+        fields = ["obs_date", "realtime_start", "realtime_end", "value", "fetched_at"]
         used = df.sort_values(["obs_date", "realtime_start"])
         rows = [dict(zip(fields, r)) for r in zip(*(used[f].tolist() for f in fields))]
         return table_selection_receipt(
             rows, schema="market-state-vintage-selection/1", clock="fetched_at", as_of=self.as_of,
-            known_by=self.known_by,
-            limitation="realtime_end is not hashed: a later refresh extends it in place. Fingerprint only")
+            known_by=self.known_by, mutable=("realtime_end",),
+            limitation="realtime_end is the stored end, which a refresh extends in place, or under a cutoff the end "
+                       "rebuilt from the versions known then. Fingerprint only")
 
     def gex_rows(self) -> pd.DataFrame:
         """``dealer_gex_daily`` SPY rows up to as_of. A row for day d comes from a capture completed by the end of d
@@ -374,7 +386,7 @@ class _Reads:
             params = {"t": "SPY", "a": self.as_of - timedelta(days=self.lookback_days), "b": self.as_of}
             try:
                 with self.engine.connect() as conn:
-                    stored = [(r[:6], _instant(r[6])) for r in conn.execute(_GEX_SQL, params).fetchall()]
+                    stored = [(r[:6], _clock_or_none(r[6])) for r in conn.execute(_GEX_SQL, params).fetchall()]
                 if self.known_by is not None:
                     # A row without a creation clock is not known at the cutoff.
                     stored = [(r, t) for r, t in stored if t is not None and t <= self.known_by]
@@ -544,10 +556,13 @@ class _Reads:
             resolved = None if self.known_by is not None else _fetch_resolved_spy_full(self.engine, self.as_of, start)
             resolved = resolved if resolved is not None else pd.Series(dtype=float)
             prices, basis = resolved, ("spy_full" if len(resolved) else None)
-            held = {"spy_full": len(resolved) if self.known_by is None else None, "YF:SPY:close": None}
-            selection = {"status": "read" if len(resolved) else "empty", "rows": int(len(resolved))}
-            if len(resolved):
-                selection = _receipt_or_reason(lambda: self._resolved_spy_receipt(resolved), "spy_full")
+            # _fetch_resolved_spy_full answers None both for a failed read and for no closes, so neither is claimed.
+            spy_full = ({"status": "not_read", "closes": None} if self.known_by is not None else
+                        {"status": "read", "closes": len(resolved)} if len(resolved) else
+                        {"status": "unreadable_or_empty", "closes": None})
+            yf_close: dict[str, Any] = {"status": "not_read", "closes": None}
+            selection = (_receipt_or_reason(lambda: self._resolved_spy_receipt(resolved), "spy_full")
+                         if len(resolved) else None)
             if len(resolved) < SPY_NEED_OBS:
                 try:
                     with self.engine.connect() as conn:
@@ -557,18 +572,17 @@ class _Reads:
                 except Exception as exc:
                     log.debug("market_state: raw SPY read failed: {e}", e=str(exc))
                     obs, raw = [], pd.Series(dtype=float)
-                    if not len(resolved):
-                        selection = {"status": "unreadable", "reason": f"error: {type(exc).__name__}"}
+                    yf_close = {"status": "unreadable", "closes": None, "reason": f"error: {type(exc).__name__}"}
                 else:
-                    held["YF:SPY:close"] = len(raw)
+                    yf_close = {"status": "read", "closes": len(raw)}
                 if len(raw) > len(resolved):
                     prices, basis = raw, "YF:SPY:close"
                     selection = _receipt_or_reason(lambda: raw_selection_receipt(
                         obs, raw, series_id="YF:SPY:close", as_of=self.as_of, start=start, lag=SPY_CLOSE_LAG,
                         source="yfinance", **self._cut_kw()), "YF:SPY:close")
             self._memo["__spy__"], self.spy_basis = prices, basis
-            # Closes held by each candidate; null means that one was not read, or could not be.
-            self.spy_lineage = {"basis": basis, "closes_known": held, "selection": selection}
+            self.spy_lineage = {"basis": basis, "candidates": {"spy_full": spy_full, "YF:SPY:close": yf_close},
+                                "selection": selection}
         return self._memo["__spy__"]
 
     def _resolved_spy_receipt(self, closes: pd.Series) -> dict[str, Any]:
@@ -864,6 +878,14 @@ def _instant(raw: Any) -> datetime | None:
         return None
     ts = raw if isinstance(raw, datetime) else datetime.fromisoformat(str(raw))
     return ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts.astimezone(timezone.utc)
+
+
+def _clock_or_none(raw: Any) -> datetime | None:
+    """:func:`_instant`, or None for a malformed clock: a bad clock is unknown and never costs the row its value."""
+    try:
+        return _instant(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 def _gex_col(col: str) -> Callable[["_Reads"], pd.Series]:

@@ -3,3 +3,4 @@
   - Change: `source_lineage` gains `fred_vintages`, `dealer_gex_daily` and `spy_closes` receipts, built from the same reads the values use. `store.fred_vintages.load` can return `fetched_at`. The dealer read now always selects `created_at`.
   - Values, labels, selection and the record rule are unchanged.
   - Left: the intraday source receipts and the #1160 parity table, both still open on #1191.
+  - Review at fa3440fa, answered: the vintage hash now covers `realtime_end` (a second hash leaves it out); a `spy_full` read that returns nothing is `unreadable_or_empty`, not zero; a malformed clock is unknown and never costs a row its value.
