@@ -477,6 +477,11 @@ SEED_MAPPINGS: dict[str, str] = {
     # ── Philadelphia Fed ADS Index ────────────────────────────────────────
     "ads.business_conditions_index": "ads_business_conditions",
 
+    # ── San Francisco Fed news tone (2026-12-29) ──────────────────────────
+    # NEEDS_REGISTRY: no feature_registry row yet, so nothing is resolved.
+    # Read it from raw_series through store/observations.py.
+    "sffed.news_sentiment": "sffed_news_sentiment",
+
     # ── NY Fed series (prefix: nyfed.) ────────────────────────────────────
     "nyfed.nowcast_gdp_q1": "nyfed_nowcast_gdp_q1",
     "nyfed.nowcast_gdp_q2": "nyfed_nowcast_gdp_q2",
