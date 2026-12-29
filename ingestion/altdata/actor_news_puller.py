@@ -417,10 +417,12 @@ class ActorNewsPuller:
     def _fetch_sec_edgar(self, actor_id: str, query: str) -> list[NewsRow]:
         self._throttle("sec_edgar")
         quoted = '"' + query + '"'
+        # Today's date at request time: a fixed end date silently drops every later filing.
+        end = datetime.now(timezone.utc).date().isoformat()
         url = (
             "https://efts.sec.gov/LATEST/search-index?"
             f"q={quote_plus(quoted)}"
-            "&dateRange=custom&startdt=2025-01-01&enddt=2026-12-31"
+            f"&dateRange=custom&startdt=2025-01-01&enddt={end}"
         )
         try:
             resp = self.session.get(url, timeout=_REQUEST_TIMEOUT)
