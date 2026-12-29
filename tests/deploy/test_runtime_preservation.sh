@@ -9,14 +9,18 @@ live="$box/grid_release"
 root="${live}.releases"
 mkdir -p "$box/cgroup/scheduler" "$box/cgroup/realtime/workers" "$box/proc"
 touch "$box/cgroup/cgroup.controllers" "$box/cgroup/realtime/cgroup.procs"
-# Only cgroup membership roots and the place of the shipped unit templates are
-# substituted in this test copy. Process cwd
+# Only cgroup membership roots, the places of the shipped unit templates and of
+# the saver, and the archive folder are substituted in this test copy. Process cwd
 # and start-time identity inspection still use real /proc.
 swap="$box/swap.sh"
 sed -e "s|^CGROUP_ROOT=/sys/fs/cgroup$|CGROUP_ROOT=$box/cgroup|" \
     -e "s|^PROC_CGROUP_ROOT=/proc$|PROC_CGROUP_ROOT=$box/proc|" \
-    -e "s|^UNIT_TEMPLATE_DIR=.*|UNIT_TEMPLATE_DIR=$repo/deploy/systemd|" "$source_swap" > "$swap"
-grep -q "^UNIT_TEMPLATE_DIR=$repo/deploy/systemd$" "$swap"
+    -e "s|^UNIT_TEMPLATE_DIR=.*|UNIT_TEMPLATE_DIR=$repo/deploy/systemd|" \
+    -e "s|^SAVE_UNIQUE=.*|SAVE_UNIQUE=$repo/scripts/release_save_unique.py|" \
+    -e "s|^RELEASE_ARCHIVE_DIR=.*|RELEASE_ARCHIVE_DIR=$box/archive|" "$source_swap" > "$swap"
+for line in "UNIT_TEMPLATE_DIR=$repo/deploy/systemd" "SAVE_UNIQUE=$repo/scripts/release_save_unique.py" "RELEASE_ARCHIVE_DIR=$box/archive"; do
+  grep -qx "$line" "$swap"
+done
 mkdir -p "$root/scheduler-old" "$root/recovery-old" "$root/current" "$box/bin" \
   "$root/realtime-old/subdir" "$root/realtime-restart"
 printf 'retained\n' > "$root/realtime-old/subdir/module.txt"
@@ -401,6 +405,26 @@ refused_gap active TEST_WATCHER_STATE=active
 # The test-only switch can't be turned on from outside the script.
 refused_gap ambient-switch test_only_skip_preservation=1 TEST_WATCHER_STATE=active
 rm -rf "$root/stale-a" "$root/stale-b"
+
+# What only an old release holds is saved before the release goes. One that
+# can't be saved stays, and the next one still goes.
+stale_releases
+mkdir -p "$root/stale-a/outputs/research" "$root/stale-b/outputs"
+echo '{"day": 1}' > "$root/stale-a/outputs/research/only.json"
+echo mine > "$root/stale-b/outputs/clash.txt"
+mkdir -p "$box/archive/stale-b/files/outputs"
+echo other > "$box/archive/stale-b/files/outputs/clash.txt"
+touch -d '2018-01-01 UTC' "$root/stale-a"
+touch -d '2018-01-02 UTC' "$root/stale-b"
+bash "$swap" "$live" save-first "$box/build" save > "$box/save.log" 2>&1
+test ! -e "$root/stale-a"
+test "$(cat "$box/archive/stale-a/files/outputs/research/only.json")" = '{"day": 1}'
+(cd "$box/archive/stale-a" && cat SHA256SUMS-* | sha256sum --quiet -c -)
+test "$(cat "$root/stale-b/outputs/clash.txt")" = mine
+test "$(cat "$box/archive/stale-b/files/outputs/clash.txt")" = other
+grep -qx "keeping $root/stale-b: what only it holds could not be saved" "$box/save.log"
+if grep -q 'pruning stopped' "$box/save.log"; then cat "$box/save.log" >&2; exit 1; fi
+rm -rf "$root/stale-b"
 
 # Post-swap churn cannot turn success into a failed workflow build step. No
 # deletion occurs, the new pointer/marker remain, and activation may continue.

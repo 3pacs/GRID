@@ -34,7 +34,8 @@
 # touched at all.
 #
 # One previous release is kept (<live_path>.releases/<previous label>) for
-# manual inspection or a manual rollback; older ones are pruned. After every
+# manual inspection or a manual rollback; older ones are pruned, after
+# release_save_unique.py saved what only they hold. After every
 # successful swap the release that WAS live is recorded at
 # <live_path>.releases/.previous-release (one absolute path, plain text) so
 # scripts/deploy_release_rollback.sh can repoint <live_path> back at it
@@ -436,6 +437,8 @@ protect_runtime_cgroup() {
 # environment entry that names the release root. Anything else, and any query
 # that fails, keeps the old answer: ambiguous.
 UNIT_TEMPLATE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/deploy/systemd"
+SAVE_UNIQUE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/release_save_unique.py"
+RELEASE_ARCHIVE_DIR=/data/grid/outputs/archive-old-releases
 watcher_restart_gap_is_known() {
   local unit="$1" workdir="$2" template expected loaded line starts=0
   case "$unit" in
@@ -715,6 +718,19 @@ if [ -n "$previous_target" ]; then
       continue
     fi
     if [ "$kept" -ge "$KEEP_RELEASES" ]; then
+      # A service that ran from this release may have left its only copy of a
+      # result or log line here. Save that first; if it can't be saved, only this
+      # release stays. Saving takes a moment, so check once more for a new user.
+      if [ "${test_only_skip_preservation:-0}" != 1 ]; then
+        if ! timeout 300 python3 -I "$SAVE_UNIQUE" "$rel" "$CANDIDATE_DIR" "$RELEASE_ARCHIVE_DIR"; then
+          echo "keeping $rel: what only it holds could not be saved" >&2
+          continue
+        fi
+        refresh_runtime_release_dirs
+        if [ "${runtime_release_dirs[$rel]:-0}" = 1 ]; then
+          continue
+        fi
+      fi
       echo "pruning old release $rel" >&2
       rm -rf "$rel"
     else
