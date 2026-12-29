@@ -48,7 +48,22 @@ class _NumpyEncoder(json.JSONEncoder):
             return obj.isoformat()
         return super().default(obj)
 
-_CACHE_DIR = Path(__file__).parent.parent / "outputs" / "capital_flow_research"
+# Research files live outside any release checkout on grid-svr, under the shared
+# /data/grid/outputs root that outputs/llm_insights and others already point into.
+# Inside a release they were left behind by the next deploy and lost when that
+# release was cleared. A host without the shared root keeps using its checkout.
+_SHARED_OUTPUTS_ROOT = Path("/data/grid/outputs")
+_CHECKOUT_CACHE_DIR = Path(__file__).resolve().parent.parent / "outputs" / "capital_flow_research"
+
+
+def capital_flow_cache_dir(*, shared_root: Path = _SHARED_OUTPUTS_ROOT) -> Path:
+    """Directory capital flow research runs are written to (see above)."""
+    if shared_root.is_dir():
+        return shared_root / "capital_flow_research"
+    return _CHECKOUT_CACHE_DIR
+
+
+_CACHE_DIR = capital_flow_cache_dir()
 _CACHE_TTL_HOURS = 4  # Reuse a research run within this window
 
 
@@ -94,7 +109,6 @@ class CapitalFlowResearchEngine:
     ) -> None:
         self.engine = db_engine
         self.llm = llm_client
-        _CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
         if self.llm is None:
             try:
@@ -871,6 +885,7 @@ class CapitalFlowResearchEngine:
 
     def _save_cache(self, key: str, result: dict) -> None:
         try:
+            _CACHE_DIR.mkdir(parents=True, exist_ok=True)
             path = _CACHE_DIR / f"{key}.json"
             path.write_text(json.dumps(result, indent=2, cls=_NumpyEncoder))
         except Exception as exc:
