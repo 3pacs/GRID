@@ -14,10 +14,11 @@ confidence layer — robust to model overfitting because the historical
 analogs reflect true empirical frequencies, not learned weights.
 
 Pipeline:
-    build_state_vector(engine, today)
-        -> query_historical_states(engine, lookback_days=1825)
-        -> find_nearest_analogs(query_vec, history, k=50)
-        -> read_forward_returns(engine, ticker, dates, as_of=today)
+    load_state_inputs(engine, now): the market inputs GRID held at ``now``
+        -> build_state_vector(...) for today
+        -> query_historical_states(...) for every session of the last 5 years
+        -> find_nearest_analogs(...) on the inputs that have data
+        -> read_forward_returns(engine, ticker, dates, as_of_ts=now)
         -> compute_base_rate(returns) for each horizon, over every analog
         -> independent_returns(...) for the call's horizon, non-overlapping
            windows only, which is what confidence_signal is computed from
@@ -27,14 +28,17 @@ Pipeline:
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from dataclasses import asdict, dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from itertools import accumulate
 from typing import Any
+from zoneinfo import ZoneInfo
 
-import pandas as pd
 from loguru import logger as log
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
+
+from store.observations import MixedSourceError, PublicationLag, read_window_known_at
 
 
 # ── Constants ─────────────────────────────────────────────────────────────
@@ -56,6 +60,21 @@ _Z_95: float = 1.959964
 # Z-score lookback for normalization (matches cross_reference.py)
 ZSCORE_LOOKBACK_DAYS: int = 504
 MIN_OBSERVATIONS_FOR_ZSCORE: int = 20
+
+# A market input whose newest value is older than this is missing, not current.
+# The slowest one, the Fed's dollar index, is posted a week at a time.
+MAX_STATE_AGE_DAYS: int = 14
+
+# At least this share of the market inputs must have data before history may
+# count against a call. "Similar" judged on a few of the twelve is not what the
+# check claims. The past outcomes are still reported.
+MIN_STATE_COVERAGE: float = 0.5
+
+# A window ends on the first close at or after its horizon. Past this many days
+# there is a hole in the prices and the window is unknown.
+FORWARD_GRACE_DAYS: int = 4
+
+_NEW_YORK = ZoneInfo("America/New_York")
 
 # Liquidity state ordering (ALPHA-5 contract)
 LIQUIDITY_STATE_ORDERING: dict[str, int] = {
@@ -156,6 +175,17 @@ assert len(STATE_VECTOR_FEATURES) == STATE_VECTOR_DIM, (
     "STATE_VECTOR_FEATURES length must equal STATE_VECTOR_DIM"
 )
 
+# When a value that GRID backfilled later was public. Same lags as
+# ``analysis.research_real_panel.PUBLICATIONS`` (reviewer-verified). A series
+# not listed counts only from the day GRID pulled it.
+_NEXT_BUSINESS_DAY = PublicationLag(1, "business", "posted to FRED the next business day")
+STATE_PUBLICATION_LAGS: dict[str, PublicationLag] = {
+    "T10Y2Y": _NEXT_BUSINESS_DAY,
+    "VIXCLS": _NEXT_BUSINESS_DAY,
+    "BAMLC0A4CBBB": _NEXT_BUSINESS_DAY,
+    "DTWEXBGS": PublicationLag(8, "calendar", "H.10: a week of daily rates, posted the next Monday"),
+}
+
 
 # ── Data Classes ──────────────────────────────────────────────────────────
 
@@ -164,9 +194,9 @@ class MarketStateVector:
     """Snapshot of market state encoded as a fixed-length normalized vector."""
 
     as_of: date
-    vector: tuple[float, ...]
+    vector: tuple[float | None, ...]  # None: no data for that input
     feature_names: tuple[str, ...]
-    coverage: float  # fraction of features that successfully loaded
+    coverage: float  # fraction of features that have data
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -238,6 +268,11 @@ class PatternMatchReport:
     horizon_days: int = 7
     # Non-overlapping windows ``confidence_signal`` was computed from.
     independent_windows: int = 0
+    # Market inputs without data, each with why, and the reason there is no
+    # estimate. Not a stage error: the gateway turns those into ``no_trade``,
+    # and this check is optional.
+    missing_inputs: tuple[str, ...] = ()
+    no_estimate_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -252,6 +287,8 @@ class PatternMatchReport:
             "direction": self.direction,
             "horizon_days": self.horizon_days,
             "independent_windows": self.independent_windows,
+            "missing_inputs": list(self.missing_inputs),
+            "no_estimate_reason": self.no_estimate_reason,
         }
 
 
@@ -538,271 +575,224 @@ def independent_returns(
     return returns
 
 
-# ── DB-touching helpers ───────────────────────────────────────────────────
+# ── Market inputs ─────────────────────────────────────────────────────────
 
-def _safe_get_history(
-    engine: Engine,
-    series_id: str,
-    lookback_days: int = ZSCORE_LOOKBACK_DAYS,
-    as_of: date | None = None,
-) -> pd.Series:
-    """Read a raw_series time series, never raising on failure."""
-    if engine is None:
-        return pd.Series(dtype=float)
-    try:
-        end_date = as_of if as_of is not None else date.today()
-        cutoff = end_date - timedelta(days=lookback_days)
-        with engine.connect() as conn:
-            rows = conn.execute(
-                text(
-                    "SELECT obs_date, value FROM raw_series "
-                    "WHERE series_id = :sid AND pull_status = 'SUCCESS' "
-                    "AND obs_date >= :cutoff AND obs_date <= :asof "
-                    "ORDER BY obs_date"
-                ),
-                {"sid": series_id, "cutoff": cutoff, "asof": end_date},
-            ).fetchall()
+@dataclass(frozen=True)
+class StateInput:
+    """One market input as GRID held it at the decision instant, oldest first.
+
+    ``known`` is the day each value was public, never earlier than for the
+    value before it, so a prefix of the lists is what a past day could see.
+    ``missing`` says why there is no data.
+    """
+
+    dates: tuple[date, ...] = ()
+    known: tuple[date, ...] = ()
+    values: tuple[float, ...] = ()
+    missing: str | None = None
+    # Running sums of the values and of their squares, for the z-scores.
+    _sums: tuple[tuple[float, ...], tuple[float, ...]] = ((0.0,), (0.0,))
+
+    @classmethod
+    def of(cls, rows: list[tuple[date, date, float]]) -> StateInput:
+        """From ``(observation date, day it was public, value)`` rows."""
+        rows = sorted(r for r in rows if math.isfinite(r[2]))
         if not rows:
-            return pd.Series(dtype=float)
-        return pd.Series({r[0]: r[1] for r in rows}).sort_index()
-    except Exception as exc:  # noqa: BLE001
-        log.debug(f"pattern_library: history read failed for {series_id}: {exc}")
-        return pd.Series(dtype=float)
+            return cls(missing="no data")
+        dates, known, values = zip(*rows)
+        # Sums are taken around the first value to keep the variance exact.
+        shifted = [v - values[0] for v in values]
+        return cls(
+            dates, tuple(accumulate(known, max)), values, None,
+            (tuple(accumulate(shifted, initial=0.0)),
+             tuple(accumulate((v * v for v in shifted), initial=0.0))),
+        )
+
+    def window_stats(self, lo: int, hi: int) -> tuple[float, float]:
+        """Mean and population standard deviation of ``values[lo:hi]``."""
+        n = hi - lo
+        first, second = self._sums
+        mean = (first[hi] - first[lo]) / n
+        variance = (second[hi] - second[lo]) / n - mean * mean
+        return mean + self.values[0], math.sqrt(max(0.0, variance))
 
 
-def _normalize_feature(spec: dict[str, Any], series: pd.Series) -> tuple[float, bool]:
-    """Apply the spec's normalization to the most recent value of a series.
+def _input_value(spec: dict[str, Any], series: StateInput, day: date, seen: int) -> float | None:
+    """The normalized input on ``day`` from its first ``seen`` values.
 
-    Returns (normalized_value, loaded_flag). loaded_flag is False when the
-    series is empty so we can compute coverage.
+    None when there is nothing to normalize: no value, only a stale one, or too
+    short or flat a history for a z-score. It is never a neutral number.
     """
-    if series is None or series.empty:
-        kind = spec.get("kind")
-        if kind == "minmax":
-            return 0.5, False
-        return 0.0, False
-
+    if seen == 0 or (day - series.dates[seen - 1]).days > MAX_STATE_AGE_DAYS:
+        return None
+    latest = series.values[seen - 1]
     kind = spec.get("kind")
-
     if kind == "zscore":
-        # Numeric values only
-        numeric = pd.to_numeric(series, errors="coerce").dropna()
-        if numeric.empty:
-            return 0.0, False
-        latest_val = float(numeric.iloc[-1])
-        if len(numeric) < MIN_OBSERVATIONS_FOR_ZSCORE:
-            return 0.0, True  # loaded but undefined z; treat as neutral
-        mean = float(numeric.mean())
-        std = float(numeric.std(ddof=0))
-        return normalize_zscore(latest_val, mean, std, clamp=spec.get("clamp", 3.0)), True
-
+        lo = bisect_left(series.dates, day - timedelta(days=ZSCORE_LOOKBACK_DAYS), 0, seen)
+        if seen - lo < MIN_OBSERVATIONS_FOR_ZSCORE:
+            return None
+        mean, std = series.window_stats(lo, seen)
+        if std < 1e-9:
+            return None
+        return normalize_zscore(latest, mean, std, clamp=spec.get("clamp", 3.0))
     if kind == "minmax":
-        numeric = pd.to_numeric(series, errors="coerce").dropna()
-        if numeric.empty:
-            return 0.5, False
-        latest_val = float(numeric.iloc[-1])
-        return normalize_minmax(latest_val, spec["lo"], spec["hi"]), True
-
+        return normalize_minmax(latest, spec["lo"], spec["hi"])
     if kind == "clamp_div":
-        numeric = pd.to_numeric(series, errors="coerce").dropna()
-        if numeric.empty:
-            return 0.0, False
-        latest_val = float(numeric.iloc[-1])
-        return normalize_clamp_div(
-            latest_val,
-            spec["lo"],
-            spec["hi"],
-            spec["scale"],
-        ), True
-
-    if kind == "ordinal":
-        # Series may contain string labels; pick the latest non-null value
-        non_null = series.dropna()
-        if non_null.empty:
-            return 0.0, False
-        latest_label = str(non_null.iloc[-1])
-        return normalize_ordinal(
-            latest_label,
-            spec["ordering"],
-            spec["scale"],
-        ), True
-
-    return 0.0, False
+        return normalize_clamp_div(latest, spec["lo"], spec["hi"], spec["scale"])
+    # An ordinal input is a label, and stored values are numbers.
+    return None
 
 
-def build_state_vector(engine: Engine, as_of: date) -> MarketStateVector:
-    """Read every feature from raw_series and assemble a normalized vector.
+def load_state_inputs(
+    engine: Engine | None, as_of_ts: datetime, lookback_days: int = LOOKBACK_DAYS_DEFAULT,
+) -> tuple[StateInput, ...]:
+    """Every market input as GRID held it at ``as_of_ts``, one per feature.
 
-    Never raises — degrades to all-zero defaults on engine failure.
+    Only values pulled by then count, the newest pull of each date. Never
+    raises: an input that can't be read says why in ``missing``.
     """
-    values: list[float] = []
-    names: list[str] = []
-    loaded_flags: list[bool] = []
-
+    cutoff = as_of_ts.astimezone(timezone.utc)
+    start = cutoff.date() - timedelta(days=lookback_days + ZSCORE_LOOKBACK_DAYS)
+    out: list[StateInput] = []
     for spec in STATE_VECTOR_FEATURES:
-        names.append(spec["name"])
+        sid = spec["series_id"]
+        if engine is None:
+            out.append(StateInput(missing="no database"))
+            continue
         try:
-            series = _safe_get_history(
-                engine,
-                spec["series_id"],
-                lookback_days=ZSCORE_LOOKBACK_DAYS,
-                as_of=as_of,
-            )
-            value, loaded = _normalize_feature(spec, series)
+            with engine.connect() as conn:
+                rows = read_window_known_at(
+                    conn, sid, as_of=cutoff.date(), lag=STATE_PUBLICATION_LAGS.get(sid),
+                    start=start, as_of_ts=cutoff,
+                )
+            out.append(StateInput.of([(o.obs_date, o.known_at, o.value) for o in rows]))
+        except MixedSourceError:
+            out.append(StateInput(missing="stored by more than one source"))
         except Exception as exc:  # noqa: BLE001
-            log.debug(f"pattern_library: feature {spec['name']} failed: {exc}")
-            value, loaded = 0.0, False
-        values.append(value)
-        loaded_flags.append(loaded)
+            log.warning("pattern_library: {s} could not be read: {e}", s=sid, e=str(exc)[:200])
+            out.append(StateInput(missing=f"read failed ({type(exc).__name__})"))
+    return tuple(out)
 
-    coverage = sum(1 for f in loaded_flags if f) / max(1, len(loaded_flags))
 
+def build_state_vector(inputs: tuple[StateInput, ...], as_of: date) -> MarketStateVector:
+    """Today's market state from everything in ``inputs``. Missing is None."""
+    vector = tuple(
+        _input_value(spec, series, as_of, len(series.dates))
+        for spec, series in zip(STATE_VECTOR_FEATURES, inputs)
+    )
     return MarketStateVector(
         as_of=as_of,
-        vector=tuple(values),
-        feature_names=tuple(names),
-        coverage=coverage,
+        vector=vector,
+        feature_names=tuple(s["name"] for s in STATE_VECTOR_FEATURES),
+        coverage=sum(v is not None for v in vector) / STATE_VECTOR_DIM,
     )
 
 
 def query_historical_states(
-    engine: Engine,
+    inputs: tuple[StateInput, ...],
+    as_of: date,
     lookback_days: int = LOOKBACK_DAYS_DEFAULT,
-    as_of: date | None = None,
-) -> list[tuple[date, tuple[float, ...]]]:
-    """Build a daily history of state vectors over the lookback window.
+) -> list[tuple[date, tuple[float | None, ...]]]:
+    """The market state on each past trading session, from what was public then.
 
-    Reads each feature once, aligns by date, then assembles one vector per
-    business day. Idempotent — pure read, no writes.
+    A session sees only values public before it, and its z-scores use the same
+    trailing window as today's. Values revised since then are the revised ones.
     """
-    if engine is None:
-        return []
+    from ingestion.market_calendar import trading_days_between
 
-    end_date = as_of if as_of is not None else date.today()
-    start_date = end_date - timedelta(days=lookback_days)
+    sessions = trading_days_between(as_of - timedelta(days=lookback_days), as_of - timedelta(days=1))
+    return [
+        (day, tuple(
+            _input_value(spec, series, day, bisect_left(series.known, day))
+            for spec, series in zip(STATE_VECTOR_FEATURES, inputs)
+        ))
+        for day in sessions
+    ]
 
-    feature_series: list[pd.Series] = []
-    for spec in STATE_VECTOR_FEATURES:
-        try:
-            series = _safe_get_history(
-                engine,
-                spec["series_id"],
-                lookback_days=lookback_days,
-                as_of=end_date,
-            )
-        except Exception:  # noqa: BLE001
-            series = pd.Series(dtype=float)
-        feature_series.append(series)
 
-    # Union of all dates seen across features within the window
-    all_dates: set[date] = set()
-    for s in feature_series:
-        for d in s.index:
-            if isinstance(d, date) and start_date <= d <= end_date:
-                all_dates.add(d)
+def comparable_states(
+    query: tuple[float | None, ...],
+    history: list[tuple[date, tuple[float | None, ...]]],
+) -> tuple[tuple[float, ...], list[tuple[date, tuple[float, ...]]]]:
+    """``query`` and ``history`` on the inputs today has data for.
 
-    if not all_dates:
-        return []
+    A past day without one of them is left out: it can't be compared.
+    """
+    dims = [i for i, v in enumerate(query) if v is not None]
+    if not dims:
+        return (), []
+    return tuple(query[i] for i in dims), [
+        (day, tuple(vector[i] for i in dims))
+        for day, vector in history
+        if all(vector[i] is not None for i in dims)
+    ]
 
-    sorted_dates = sorted(all_dates)
 
-    # For each date, take the most-recent-on-or-before value per feature and
-    # normalize via the spec. This gives a forward-fill style state vector.
-    history: list[tuple[date, tuple[float, ...]]] = []
-    for d in sorted_dates:
-        vec: list[float] = []
-        for spec, series in zip(STATE_VECTOR_FEATURES, feature_series):
-            try:
-                truncated = series[series.index <= d]
-                if truncated.empty:
-                    val, _ = _normalize_feature(spec, truncated)
-                else:
-                    # For zscore features we want full-window stats not just
-                    # the truncation, so pass truncated; this avoids
-                    # lookahead by only seeing data up to date d.
-                    val, _ = _normalize_feature(spec, truncated)
-            except Exception:  # noqa: BLE001
-                val = 0.0
-            vec.append(val)
-        history.append((d, tuple(vec)))
+# ── Past prices ───────────────────────────────────────────────────────────
 
-    return history
+class PriceHistoryUnavailable(Exception):
+    """There are no stored closes to measure past outcomes with."""
 
 
 def read_forward_returns(
-    engine: Engine,
+    engine: Engine | None,
     ticker: str | None,
     dates: list[date],
     horizons: tuple[int, ...] = FORWARD_HORIZONS_DAYS,
     *,
-    as_of: date,
+    as_of_ts: datetime,
 ) -> dict[date, dict[int, ForwardWindow]]:
-    """Forward returns at each horizon for a list of base dates, as known
-    before ``as_of``.
+    """Forward returns at each horizon for a list of base dates, as known at
+    ``as_of_ts``.
 
-    Only closes dated before ``as_of`` are read, so today's unfinished session
-    and anything after a historical ``as_of`` stay out. A window with no price,
-    or one that had not closed by then, is absent: it is neither a flat nor a
-    miss.
+    Prices are GRID's stored completed closes, through the reader that grades
+    hypotheses (``intelligence.hypothesis_trials.load_completed_closes``): only
+    closes captured after their session ended and by ``as_of_ts``, all on one
+    share basis, so a split is not a price move. Dividends are not added.
+    Labels the sources disagree on are left out.
 
-    ticker=None falls back to SPY. Never raises — empty dict on failure.
+    Only sessions before ``as_of_ts``'s New York date are read. A window with
+    no price, or one that had not closed by then, is absent: it is neither a
+    flat nor a miss.
+
+    ticker=None falls back to SPY. Raises :class:`PriceHistoryUnavailable` when
+    the prices can't be read or there are none.
+
+    Until 2026-12-29 this read a table named ``ohlcv``, which nothing in GRID
+    creates, and swallowed the error, so every window came back empty.
     """
-    out: dict[date, dict[int, ForwardWindow]] = {}
-    if not dates or engine is None:
-        return out
-    symbol = (ticker or "SPY").upper()
-    try:
-        with engine.connect() as conn:
-            for d in dates:
-                row: dict[int, ForwardWindow] = {}
-                for h in horizons:
-                    try:
-                        window = _read_window(conn, symbol, d, h, as_of)
-                    except Exception:  # noqa: BLE001
-                        window = None
-                    if window is not None:
-                        row[h] = window
-                out[d] = row
-    except Exception as exc:  # noqa: BLE001
-        log.debug(f"pattern_library: forward-return read failed: {exc}")
+    if not dates:
         return {}
+    if engine is None:
+        raise PriceHistoryUnavailable("no database")
+    symbol = (ticker or "SPY").upper()
+    last = as_of_ts.astimezone(_NEW_YORK).date() - timedelta(days=1)
+    try:
+        from intelligence.hypothesis_trials import load_completed_closes
+
+        with engine.connect() as conn:
+            closes = load_completed_closes(conn, symbol, min(dates), last, as_of_ts)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("pattern_library: {t} closes could not be read: {e}", t=symbol, e=str(exc)[:200])
+        raise PriceHistoryUnavailable(
+            f"{symbol} closes could not be read ({type(exc).__name__})") from exc
+    if not closes:
+        raise PriceHistoryUnavailable(f"no usable {symbol} close since {min(dates)}")
+
+    sessions = sorted(closes)
+    out: dict[date, dict[int, ForwardWindow]] = {}
+    for base in dates:
+        row: dict[int, ForwardWindow] = {}
+        if base in closes:
+            for h in horizons:
+                target = base + timedelta(days=h)
+                i = bisect_left(sessions, target)
+                if i == len(sessions) or (sessions[i] - target).days > FORWARD_GRACE_DAYS:
+                    continue
+                move = closes[sessions[i]] / closes[base] - 1.0
+                row[h] = ForwardWindow(move * 100.0, sessions[i])
+        out[base] = row
     return out
-
-
-def _read_window(
-    conn: Any, symbol: str, base: date, horizon: int, as_of: date
-) -> ForwardWindow | None:
-    """The window from ``base`` to the first close at or after ``horizon``
-    days later, or None when that close isn't dated before ``as_of``."""
-    result = conn.execute(
-        text(
-            "SELECT base.close, fwd.close, fwd.obs_date "
-            "FROM ohlcv base "
-            "JOIN ohlcv fwd ON fwd.ticker = base.ticker "
-            "WHERE base.ticker = :tkr AND base.obs_date = :base_d "
-            "AND fwd.obs_date < :as_of "
-            "AND fwd.obs_date = ("
-            "  SELECT MIN(obs_date) FROM ohlcv "
-            "  WHERE ticker = :tkr AND obs_date >= :target_d"
-            ") "
-            "LIMIT 1"
-        ),
-        {
-            "tkr": symbol,
-            "base_d": base,
-            "target_d": base + timedelta(days=horizon),
-            "as_of": as_of,
-        },
-    ).fetchone()
-    if not result or result[0] is None or result[1] is None:
-        return None
-    end = result[2].date() if isinstance(result[2], datetime) else result[2]
-    if not isinstance(end, date):
-        return None
-    base_px, fwd_px = float(result[0]), float(result[1])
-    if not (base_px > 0 and fwd_px > 0 and math.isfinite(base_px) and math.isfinite(fwd_px)):
-        return None
-    return ForwardWindow((fwd_px - base_px) / base_px * 100.0, end)
 
 
 def _classify_outcome(ret_pct: float | None, threshold_pct: float) -> str:
@@ -816,8 +806,25 @@ def _classify_outcome(ret_pct: float | None, threshold_pct: float) -> str:
     return "flat"
 
 
+def _decision_instant(as_of: date | None, as_of_ts: datetime | None) -> tuple[date, datetime]:
+    """The query's New York date and the instant GRID's knowledge is cut at.
+
+    ``as_of`` alone means before that New York day began.
+    """
+    if as_of_ts is not None:
+        if as_of is not None:
+            raise ValueError("pass as_of or as_of_ts, not both")
+        if as_of_ts.utcoffset() is None:
+            raise ValueError("as_of_ts must be timezone-aware")
+    elif as_of is not None:
+        return as_of, datetime.combine(as_of, time.min, _NEW_YORK).astimezone(timezone.utc)
+    else:
+        as_of_ts = datetime.now(timezone.utc)
+    return as_of_ts.astimezone(_NEW_YORK).date(), as_of_ts.astimezone(timezone.utc)
+
+
 def build_pattern_match_report(
-    engine: Engine,
+    engine: Engine | None,
     ticker: str | None = None,
     as_of: date | None = None,
     k: int = DEFAULT_K_NEAREST,
@@ -825,6 +832,7 @@ def build_pattern_match_report(
     *,
     direction: str | None = None,
     horizon_days: int = 7,
+    as_of_ts: datetime | None = None,
 ) -> PatternMatchReport:
     """End-to-end: state vector -> nearest analogs -> base rates -> report.
 
@@ -833,89 +841,85 @@ def build_pattern_match_report(
     them. Without a direction the report has base rates but no
     ``confidence_signal``.
 
-    Never raises. On any failure path returns a degraded report with
-    confidence_signal=0.0 so the oracle can fall back gracefully.
+    ``as_of_ts`` replays the check as GRID could have run it at that instant;
+    ``as_of`` does so for the start of a day. The default is now.
+
+    Data that can't be read never raises. The report then has no estimate
+    (``confidence_signal`` 0.0, which leaves a call alone), and
+    ``no_estimate_reason`` and ``missing_inputs`` say what was missing.
     """
-    query_date = as_of if as_of is not None else date.today()
-    generated_at = datetime.now(timezone.utc).isoformat()
+    query_date, cutoff = _decision_instant(as_of, as_of_ts)
 
-    # 1. Encode current state
-    try:
-        query_state = build_state_vector(engine, query_date)
-    except Exception as exc:  # noqa: BLE001
-        log.warning(f"pattern_library: build_state_vector failed: {exc}")
-        query_state = MarketStateVector(
-            as_of=query_date,
-            vector=tuple([0.0] * STATE_VECTOR_DIM),
-            feature_names=tuple(s["name"] for s in STATE_VECTOR_FEATURES),
-            coverage=0.0,
-        )
-
-    # 2. Build historical library
-    try:
-        history = query_historical_states(
-            engine,
-            lookback_days=LOOKBACK_DAYS_DEFAULT,
-            as_of=query_date,
-        )
-    except Exception as exc:  # noqa: BLE001
-        log.warning(f"pattern_library: query_historical_states failed: {exc}")
-        history = []
-
-    # Exclude the query date itself so we don't pick "today" as its own analog
-    history = [(d, v) for d, v in history if d < query_date]
-
-    # 3. Nearest analogs by cosine similarity
-    nearest = find_nearest_analogs(query_state.vector, history, k=k)
-
-    # 4. Forward returns for those analog dates
-    #    whose window had closed before the query date
-    analog_dates = [d for d, _ in nearest]
-    horizons = tuple(sorted({*FORWARD_HORIZONS_DAYS, int(horizon_days)}))
-    forward_lookup = read_forward_returns(
-        engine, ticker, analog_dates, horizons, as_of=query_date
+    # 1. The market now and on every past session, from one read of the inputs
+    inputs = load_state_inputs(engine, cutoff)
+    query_state = build_state_vector(inputs, query_date)
+    history = query_historical_states(inputs, query_date)
+    missing = tuple(
+        f"{spec['name']}: {series.missing or 'too old, too short or flat'}"
+        for spec, series, value in zip(STATE_VECTOR_FEATURES, inputs, query_state.vector)
+        if value is None
     )
 
-    # 5. Build per-horizon return lists and HistoricalAnalog records
+    # 2. Nearest past days, on the inputs that have data today
+    vector, comparable = comparable_states(query_state.vector, history)
+    nearest = find_nearest_analogs(vector, comparable, k=k)
+
+    # 3. What this ticker did after each of them, where the window had closed
+    own_horizon = int(horizon_days)
+    horizons = tuple(sorted({*FORWARD_HORIZONS_DAYS, own_horizon}))
+    price_problem: str | None = None
+    windows: dict[date, dict[int, ForwardWindow]] = {}
+    try:
+        windows = read_forward_returns(
+            engine, ticker, [d for d, _ in nearest], horizons, as_of_ts=cutoff)
+    except PriceHistoryUnavailable as exc:
+        price_problem = str(exc)
+
+    # 4. Base rates over every analog whose outcome is known. One that is
+    #    unread or unfinished is left out, not counted as flat.
     horizon_returns: dict[int, list[float]] = {h: [] for h in horizons}
     analog_records: list[HistoricalAnalog] = []
-
     for d, sim in nearest:
-        windows = forward_lookup.get(d, {})
-        returns = {h: w.return_pct for h, w in windows.items()}
-        outcomes: dict[int, str] = {}
-        for h in horizons:
-            if h in returns:
-                horizon_returns[h].append(returns[h])
-            outcomes[h] = _classify_outcome(returns.get(h), threshold_pct)
+        returns = {h: w.return_pct for h, w in windows.get(d, {}).items() if h in horizons}
+        for h, r in returns.items():
+            horizon_returns[h].append(r)
         analog_records.append(
             HistoricalAnalog(
                 date=d,
                 similarity=sim,
                 forward_returns=returns,
-                forward_outcomes=outcomes,
+                forward_outcomes={
+                    h: _classify_outcome(returns.get(h), threshold_pct) for h in horizons},
             )
         )
+    base_rates = {
+        h: compute_base_rate(horizon_returns[h], threshold_pct=threshold_pct, horizon_days=h)
+        for h in horizons
+    }
 
-    # 6. Compute per-horizon base rates over every analog whose outcome is
-    #    known. An unread or unfinished one is left out, not counted as flat.
-    base_rates: dict[int, BaseRateDistribution] = {}
-    for h in horizons:
-        base_rates[h] = compute_base_rate(
-            horizon_returns[h],
-            threshold_pct=threshold_pct,
-            horizon_days=h,
-        )
-
-    # 7. What the analogs leave for this call, at its own horizon, counting
+    # 5. What the analogs leave for this call, at its own horizon, counting
     #    only windows that don't overlap
-    own_horizon = int(horizon_days)
-    independent = independent_returns(nearest, forward_lookup, own_horizon)
-    confidence = confidence_signal_from_base_rates(
-        {own_horizon: compute_base_rate(independent, threshold_pct, own_horizon)},
-        horizon=own_horizon,
-        direction=direction,
-    )
+    independent = independent_returns(nearest, windows, own_horizon)
+    confidence = 0.0
+    reason: str | None = None
+    if query_state.coverage < MIN_STATE_COVERAGE:
+        have = STATE_VECTOR_DIM - len(missing)
+        reason = f"only {have} of {STATE_VECTOR_DIM} market inputs have data"
+    elif price_problem is not None:
+        reason = price_problem
+    else:
+        confidence = confidence_signal_from_base_rates(
+            {own_horizon: compute_base_rate(independent, threshold_pct, own_horizon)},
+            horizon=own_horizon,
+            direction=direction,
+        )
+        if confidence == 0.0:
+            reason = (
+                f"{len(independent)} separate past windows, and at least "
+                f"{MIN_ANALOGS_FOR_BASE_RATE} must have moved"
+                if str(direction or "").strip().lower() in ("bullish", "bearish")
+                else "the call has no direction"
+            )
 
     return PatternMatchReport(
         ticker=ticker,
@@ -925,10 +929,12 @@ def build_pattern_match_report(
         top_k_analogs=tuple(analog_records),
         base_rates=base_rates,
         confidence_signal=confidence,
-        generated_at=generated_at,
+        generated_at=datetime.now(timezone.utc).isoformat(),
         direction=direction,
         horizon_days=own_horizon,
         independent_windows=len(independent),
+        missing_inputs=missing,
+        no_estimate_reason=reason,
     )
 
 
@@ -938,6 +944,7 @@ __all__ = [
     "MIN_ANALOGS_FOR_BASE_RATE",
     "LOOKBACK_DAYS_DEFAULT",
     "FORWARD_HORIZONS_DAYS",
+    "MIN_STATE_COVERAGE",
     "DEFAULT_OUTCOME_THRESHOLD_PCT",
     "LIQUIDITY_STATE_ORDERING",
     "STATE_VECTOR_FEATURES",
@@ -946,6 +953,8 @@ __all__ = [
     "BaseRateDistribution",
     "ForwardWindow",
     "PatternMatchReport",
+    "PriceHistoryUnavailable",
+    "StateInput",
     "cosine_similarity",
     "normalize_zscore",
     "normalize_minmax",
@@ -955,6 +964,8 @@ __all__ = [
     "find_nearest_analogs",
     "confidence_signal_from_base_rates",
     "independent_returns",
+    "comparable_states",
+    "load_state_inputs",
     "build_state_vector",
     "query_historical_states",
     "read_forward_returns",
