@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ConvictionCard, summarizeDecision, tickerFromNode } from '../canvas/panels/DetailPanel.jsx';
 
@@ -28,6 +28,20 @@ const DECISION = {
     },
     trade_ticket: { kelly_size_pct: 0.02 },
     stage_errors: { red_team: 'llm unavailable' },
+};
+
+const LEAN = {
+    direction: 'up',
+    status: 'partial',
+    raw_signed_support: 0.84,
+    models: { up: 3, down: 0, neutral: 0, total: 3 },
+    base_probability: null,
+    input_age_hours: null,
+    missing: { checks: [], layers: [], receipts: ['credit'] },
+};
+const NO_TICKET = {
+    ticket_allowed: false,
+    reason: 'No eligible evidence: 1 of 1 inputs have no signed receipt of what they said when GRID read them.',
 };
 
 describe('tickerFromNode', () => {
@@ -78,5 +92,58 @@ describe('ConvictionCard', () => {
         render(<ConvictionCard ticker="NVDA" fetchDecision={fetchDecision} />);
         fireEvent.click(screen.getByText('Run stack'));
         await waitFor(() => expect(screen.getByText('stack down')).toBeTruthy());
+    });
+
+    const runCard = async (extra) => {
+        render(<ConvictionCard ticker="NVDA" fetchDecision={vi.fn().mockResolvedValue({ ...DECISION, ...extra })} />);
+        fireEvent.click(screen.getByText('Run stack'));
+        await waitFor(() => expect(screen.getByTestId('conviction-result')).toBeTruthy());
+    };
+
+    it('shows a bullish lean and the refused ticket as two separate answers', async () => {
+        await runCard({ trade_ticket: null, lean: LEAN, ticket_status: NO_TICKET });
+        const block = within(screen.getByTestId('lean-and-ticket'));
+        expect(block.getByText('Leans up')).toBeTruthy();
+        expect(block.getByText('partial')).toBeTruthy();
+        expect(block.getByText('No ticket')).toBeTruthy();
+        expect(block.getByText(NO_TICKET.reason)).toBeTruthy();
+        expect(block.getByText('+0.84')).toBeTruthy();
+        expect(block.getByText('3 up, 0 down of 3')).toBeTruthy();
+        expect(block.getByText('Missing signed receipts for: credit')).toBeTruthy();
+        // Calibrated probability and input age; the 71% confidence is never put in their place.
+        expect(block.getAllByText('unknown')).toHaveLength(2);
+        expect(block.queryByText('71%')).toBeNull();
+        // The verdict block is still there, unchanged.
+        expect(screen.getByText('LOW')).toBeTruthy();
+    });
+
+    it('reads unknown with no ticket when there is no usable direction', async () => {
+        await runCard({
+            trade_ticket: null,
+            lean: {
+                ...LEAN, direction: 'unknown', status: 'unknown', raw_signed_support: null,
+                models: { up: 0, down: 0, neutral: 0, total: null },
+                missing: { checks: ['prediction'], layers: null, receipts: null },
+            },
+            ticket_status: { ticket_allowed: false, reason: 'GRID has no usable direction for this ticker.' },
+        });
+        const block = within(screen.getByTestId('lean-and-ticket'));
+        expect(block.getByText('Lean unknown')).toBeTruthy();
+        expect(block.getByText('No ticket')).toBeTruthy();
+        expect(block.queryByText('partial')).toBeNull();
+        expect(block.getAllByText('unknown')).toHaveLength(4);
+        expect(block.getByText('Missing checks: prediction')).toBeTruthy();
+    });
+
+    it('says a ticket was issued only when the server says so', async () => {
+        await runCard({ lean: LEAN, ticket_status: { ticket_allowed: true, reason: null } });
+        const block = within(screen.getByTestId('lean-and-ticket'));
+        expect(block.getByText('Ticket issued')).toBeTruthy();
+        expect(block.queryByText('No ticket')).toBeNull();
+    });
+
+    it('shows no lean block for a server that does not send one', async () => {
+        await runCard({});
+        expect(screen.queryByTestId('lean-and-ticket')).toBeNull();
     });
 });

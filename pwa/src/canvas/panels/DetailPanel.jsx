@@ -599,7 +599,67 @@ export function summarizeDecision(decision) {
         kellyPct: ticket?.kelly_size_pct ?? ticket?.kelly_fraction ?? null,
         stageErrors: Object.keys(decision.stage_errors || {}),
         horizonDays: decision.horizon_days ?? null,
+        lean: decision.lean || null,
+        ticketStatus: decision.ticket_status || null,
     };
+}
+
+const LEAN_LABELS = {
+    up: { label: 'Leans up', color: colors.green },
+    down: { label: 'Leans down', color: colors.red },
+    unknown: { label: 'Lean unknown', color: colors.textMuted },
+};
+
+const LEAN_STATUS_LABELS = { partial: 'partial', no_known_gaps: 'no known gaps' };
+
+// Two answers the verdict folds into one: which way GRID leans, and whether
+// it issued a ticket. Whatever the server sends as null reads "unknown".
+export function LeanAndTicket({ lean, ticketStatus }) {
+    if (!lean || !ticketStatus) return null;
+    const { label, color } = LEAN_LABELS[lean.direction] || LEAN_LABELS.unknown;
+    const support = lean.raw_signed_support;
+    const models = lean.models || {};
+    const gaps = [
+        ['checks', lean.missing?.checks],
+        ['layers', lean.missing?.layers],
+        ['signed receipts for', lean.missing?.receipts],
+    ].filter(([, names]) => names?.length);
+    const allowed = ticketStatus.ticket_allowed === true;
+    const rows = [
+        ['Raw support (-1 to 1, not a probability)',
+            support != null ? `${support > 0 ? '+' : ''}${support.toFixed(2)}` : 'unknown'],
+        ['Models', models.total != null ? `${models.up} up, ${models.down} down of ${models.total}` : 'unknown'],
+        ['Calibrated probability',
+            lean.base_probability != null ? `${(lean.base_probability * 100).toFixed(0)}%` : 'unknown'],
+        ['Input age', lean.input_age_hours != null ? `${lean.input_age_hours.toFixed(1)}h` : 'unknown'],
+    ];
+    return (
+        <div data-testid="lean-and-ticket" style={{ marginBottom: '10px' }}>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <span style={{ ...S.badge(color), fontWeight: 700 }}>{label}</span>
+                {LEAN_STATUS_LABELS[lean.status] && (
+                    <span style={S.badge(colors.textMuted)}>{LEAN_STATUS_LABELS[lean.status]}</span>
+                )}
+                <span style={{ ...S.badge(allowed ? colors.green : colors.red), fontWeight: 700 }}>
+                    {allowed ? 'Ticket issued' : 'No ticket'}
+                </span>
+            </div>
+            {!allowed && ticketStatus.reason && (
+                <div style={{ fontSize: '12px', color: colors.text, fontFamily: SANS, marginTop: '6px' }}>
+                    {ticketStatus.reason}
+                </div>
+            )}
+            {rows.map(([name, value]) => (
+                <div key={name} style={S.row}>
+                    <span style={S.label}>{name}</span>
+                    <span style={S.value}>{value}</span>
+                </div>
+            ))}
+            {gaps.map(([name, names]) => (
+                <div key={name} style={S.emptyText}>Missing {name}: {names.join(', ')}</div>
+            ))}
+        </div>
+    );
 }
 
 export function ConvictionCard({ ticker, fetchDecision }) {
@@ -666,6 +726,7 @@ export function ConvictionCard({ ticker, fetchDecision }) {
                 )}
                 {summary && (
                     <div style={{ marginTop: '10px' }} data-testid="conviction-result">
+                        <LeanAndTicket lean={summary.lean} ticketStatus={summary.ticketStatus} />
                         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                             <span style={{ ...S.badge(verdictColor), fontWeight: 700 }}>
                                 {String(summary.verdict).toUpperCase().replace('_', ' ')}
