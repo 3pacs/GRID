@@ -42,12 +42,19 @@ There is no weekday or observed-data fallback.
 
 On shortened sessions the true close is respected. An early-close session
 remains one of the exact prior ten, including when only its first minutes are
-needed. At elapsed minute 210 a 13:00-close session is still comparable; at
-minute 211 it yields `unavailable/incomparable_baseline_session` and an explicit
-`early_close_insufficient_elapsed_minutes` baseline error. No scaling,
-extrapolation, skipping or substitution is authorized. A different post-close
-comparison policy would require an explicit decision and a changed contract.
+needed. At elapsed minute 210 a 13:00-close session is still comparable.
 
+**Changed 2026-12-29.** From minute 211 a 13:00-close session is left out and the
+next older scheduled session takes its place, so ten sessions that ran that long
+are compared. Before this the producer answered
+`unavailable/incomparable_baseline_session` every afternoon for ten sessions
+after an early close. The payload names the difference in `rvol_basis`
+(`RVOL_BASIS_SKIPPED`); a reader that does not know that string refuses it. The
+calendar alone chooses the sessions: one that should have bars and has none still
+withholds the payload, and nothing is scaled or extrapolated. If the calendar
+does not reach back far enough, the old answer stands.
+
+(As first written; the RVOL basis string gained a second value on 2026-12-29.)
 The reader field set, producer identity, VWAP/RVOL basis strings, reconciliation
 band and false `live`, `signal_confirmation`, `cross_source_reconciled`,
 `exact_trade_vwap` and `historical_request` flags are unchanged. Only the
