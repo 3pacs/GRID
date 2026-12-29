@@ -14,7 +14,7 @@ from intelligence.freshness_guard import check_freshness
 )
 def test_advisory_red_team_risk_does_not_veto(risk):
     # LLM red team is advisory only: missing/unusable risk never vetoes a
-    # quantitative verdict (stress and pattern checks still fail closed).
+    # quantitative verdict (an invalid pattern check still fails closed).
     assert combine_verdict("high", 0.8, "robust", 0.9, risk)[0] == "high"
 
 
@@ -28,8 +28,17 @@ def test_advisory_red_team_risk_does_not_veto(risk):
         ("fragile", -1),
     ],
 )
-def test_missing_invalid_stress_fails_closed(label, score):
-    assert combine_verdict("high", 0.8, label, score, 0.1)[0] == "no_trade"
+def test_missing_invalid_stress_is_unknown_not_a_veto(label, score):
+    # It was a veto until 2026-12-28. No answer is not evidence against a call,
+    # and it isn't agreement either: the reasons say it was not stress-tested.
+    for verdict in ("high", "medium", "low"):
+        got, reasons = combine_verdict(verdict, 0.8, label, score, 0.1)
+        assert got == verdict
+        assert "not stress-tested" in reasons[0]
+        assert not any("align" in r for r in reasons)
+    # What the other checks say still counts.
+    assert combine_verdict("high", 0.15, label, score, 0.1)[0] == "medium"
+    assert combine_verdict("no_trade", 0.8, label, score, 0.1)[0] == "no_trade"
 
 
 @pytest.mark.parametrize("risk", [None, float("nan"), True, "0.1", 2])
@@ -101,7 +110,7 @@ def test_missing_pattern_is_not_agreement():
     "field,value",
     [("pattern", True), ("pattern", "bad"), ("stress", True), ("stress", "bad")],
 )
-def test_invalid_adapter_value_blocks_ticket(field, value):
+def test_invalid_adapter_value_never_reaches_the_verdict(field, value):
     with (
         patch.object(
             gateway, "_run_prediction", return_value=(SimpleNamespace(), None),
@@ -131,7 +140,14 @@ def test_invalid_adapter_value_blocks_ticket(field, value):
         result = gateway.should_i_trade(
             MagicMock(), "NVDA", account_size_usd=100, current_price=20
         )
-    assert result.unified_verdict == "no_trade"
+    if field == "pattern":
+        assert result.unified_verdict == "no_trade"
+    else:
+        assert result.unified_verdict == "high"
+        assert "not stress-tested" in result.verdict_reasons[0]
+        assert "counterfactual_stress" in result.stage_errors
+    # Either way the ticket stage's own gate still refuses: the stand-in
+    # report is not a live one with eligible evidence.
     ticket.assert_not_called()
 
 

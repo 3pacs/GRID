@@ -1,6 +1,7 @@
 """Tests for intelligence/counterfactual_stress.py (CAT-175)."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -18,6 +19,8 @@ from intelligence.counterfactual_stress import (
     FragilityFlag,
     SignalPerturbation,
     StressTestReport,
+    _REPORT_LAYERS,
+    _stress_verdict_from_aggregate,
     build_advisory,
     classify_robustness,
     compute_robustness_score,
@@ -179,8 +182,10 @@ class TestPerturbedConvictionWeight:
 
 
 class TestRobustnessScore:
-    def test_empty_perturbations_is_one(self):
-        assert compute_robustness_score([]) == 1.0
+    def test_empty_perturbations_is_unknown(self):
+        # Nothing tested is not a pass (it scored 1.0 until 2026-12-28).
+        assert compute_robustness_score([]) is None
+        assert classify_robustness(None) == "unknown"
 
     def test_all_held_is_one(self):
         perts = [
@@ -295,15 +300,16 @@ class TestRunStressTest:
         assert result.original_verdict == "high"
 
     def test_knife_edge_report_is_fragile(self):
-        # One dominant signal carrying the call. Perturbing it must flip.
+        # One dominant signal carrying the call. Perturbing it must flip:
+        # conviction 0.79 falls to 0.43 and 0.08, under the live bar of 0.70.
         evs = [
-            _evidence("dominant", 0.95, 0.05, count=200, conv=1.5),
+            _evidence("dominant", 0.95, 0.15, count=200, conv=0.75),
             _evidence("filler", 0.05, 0.05, count=200, conv=1.5),
         ]
         rep = _report(
             evidence=evs,
             confidence=0.72,
-            aggregate=1.45,
+            aggregate=0.95 * 0.75 + 0.05 * 1.5,
             verdict="high",
         )
         result = run_stress_test(rep)
@@ -312,8 +318,80 @@ class TestRunStressTest:
         # The dominant signal should appear in the flags.
         sources = {f.signal_source for f in result.fragility_flags}
         assert "dominant" in sources
-        # At least one perturbation should have flipped.
-        assert result.break_count >= 1
+        # Every shift of the dominant signal flips it, none of the filler's.
+        assert result.break_count == 3
+        assert {p.signal_source for p in result.perturbations if p.verdict_changed} == {"dominant"}
+
+    @pytest.mark.parametrize("conviction", [0.75, 0.95, 1.10, 1.14, 1.16, 1.30])
+    def test_the_bar_is_the_one_the_call_was_decided_by(self, conviction):
+        # Every HIGH call under 1.15 used to read as broken with nothing
+        # perturbed.
+        assert _stress_verdict_from_aggregate(conviction, 0.7) == "high"
+
+    @pytest.mark.parametrize("evidence", [
+        [],
+        [SignalEvidence("new_a", 0.6, None, "no_history"),
+         SignalEvidence("new_b", 0.4, None, "no_history")],
+        [_evidence("few_rows", 1.0, 0.10, count=MIN_CALIBRATED_SAMPLES - 1, conv=1.0)],
+        [_evidence("no_brier", 1.0, float("nan"), count=200, conv=1.0)],
+        [_evidence("at_the_floor", 1.0, 0.30, count=200, conv=0.0)],
+        [_evidence("no_share", 0.0, 0.10, count=200, conv=1.125)],
+    ], ids=["none", "no_card", "cold_start", "no_usable_brier", "already_zero", "no_share"])
+    def test_nothing_to_perturb_is_unknown_not_robust(self, evidence):
+        result = run_stress_test(_report(evidence=evidence, confidence=0.7, aggregate=1.0))
+        assert (result.robustness_score, result.robustness_label) == (None, "unknown")
+        assert (result.perturbations, result.fragility_flags, result.break_count) == ([], [], 0)
+        assert result.untested_count == 3 * len(evidence)
+        assert "not stress-tested" in result.advisory
+        assert result.to_dict()["robustness_score"] is None
+
+    def test_cold_cards_cannot_hide_a_call_that_always_breaks(self):
+        # Nine cards with no history used to add 27 no-ops that "held", so one
+        # measured signal that breaks the call every time read as 0.90 ROBUST.
+        cold = [SignalEvidence(f"cold_{i}", 0.05, None, "no_history") for i in range(9)]
+        measured = _evidence("measured", 0.55, 0.15, count=200, conv=0.75)
+        aggregate = 0.55 * 0.75 + 9 * 0.05        # 0.86; each shift goes under 0.70
+        result = run_stress_test(
+            _report(evidence=[measured, *cold], confidence=0.7, aggregate=aggregate))
+        assert (len(result.perturbations), result.break_count, result.untested_count) == (3, 3, 27)
+        assert (result.robustness_score, result.robustness_label) == (0.0, "fragile")
+        assert "27 untested" in result.advisory
+
+    def test_cold_cards_cannot_break_a_call_that_holds(self):
+        # The other side: measured shifts that all hold stay robust, and the
+        # cold cards show only as untested.
+        cold = [SignalEvidence(f"cold_{i}", 0.05, None, "no_history") for i in range(9)]
+        measured = _evidence("measured", 0.55, 0.05, count=200, conv=1.5)
+        result = run_stress_test(
+            _report(evidence=[measured, *cold], confidence=0.7, aggregate=0.55 * 1.5 + 0.45))
+        assert (len(result.perturbations), result.untested_count) == (3, 27)
+        assert (result.robustness_score, result.robustness_label) == (1.0, "robust")
+        assert "3 of 3 effective single-signal perturbations held" in result.advisory
+        assert "simultaneous shifts not assessed" in result.advisory
+
+    def test_stronger_evidence_never_reads_as_less_robust(self):
+        # Five equal signals, each a step better calibrated than the last run.
+        scores = []
+        for brier in (0.15, 0.13, 0.11, 0.09, 0.07, 0.05):
+            weight = compute_conviction_weight(brier, 200)
+            evs = [_evidence(f"s{i}", 0.2, brier, count=200, conv=weight) for i in range(5)]
+            rep = _report(evidence=evs, confidence=0.7, aggregate=weight, verdict="high")
+            scores.append(run_stress_test(rep).robustness_score)
+        assert scores == sorted(scores)
+        assert scores[1:] == [1.0] * 5            # was 0.0 up to a weight of 1.2
+
+    @pytest.mark.parametrize("layer", sorted(_REPORT_LAYERS))
+    def test_the_layers_that_moved_the_call_are_kept(self, layer):
+        # The perturbed conviction used to drop every adjuster but fudge.
+        field_name, _ = _REPORT_LAYERS[layer]
+        evs = [_evidence("s", 1.0, 0.10, count=200, conv=1.125)]
+        counted = replace(_report(evidence=evs, confidence=0.7), layer_coverage={layer: True},
+                          **{field_name: 0.95})
+        ignored = replace(counted, layer_coverage={layer: "advisory"})
+        for with_layer, without in zip(run_stress_test(counted).perturbations,
+                                       run_stress_test(ignored).perturbations):
+            assert with_layer.new_aggregate_conviction == pytest.approx(
+                0.95 * without.new_aggregate_conviction)
 
     def test_no_trade_report_no_perturbations_needed(self):
         rep = _report(
@@ -324,7 +402,7 @@ class TestRunStressTest:
         )
         result = run_stress_test(rep)
         assert result.perturbations == []
-        assert result.robustness_score == 1.0
+        assert result.robustness_score is None
         assert result.fragility_flags == []
         assert result.original_verdict == "no_trade"
 
@@ -386,6 +464,9 @@ class TestBuildAdvisory:
         advisory = build_advisory(bare, None)
         assert "ROBUST" in advisory
         assert "HIGH" in advisory
+        # Only single shifts are measured: no claim about several together.
+        assert "3 of 3 effective single-signal perturbations held" in advisory
+        assert "3+" not in advisory and "Size with confidence" not in advisory
 
     def test_empty_perturbations_advisory(self):
         bare = StressTestReport(
@@ -394,8 +475,8 @@ class TestBuildAdvisory:
             original_conviction=0.1,
             perturbations=[],
             fragility_flags=[],
-            robustness_score=1.0,
-            robustness_label="robust",
+            robustness_score=None,
+            robustness_label="unknown",
             break_count=0,
             generated_at=datetime.now(timezone.utc).isoformat(),
             advisory="",
@@ -476,13 +557,13 @@ class TestDataClassRoundtrips:
 
 
 class TestEdgeCases:
-    def test_empty_signal_evidence_produces_trivial_robust_report(self):
+    def test_empty_signal_evidence_is_unknown(self):
         rep = _report(evidence=[], aggregate=0.0, verdict="no_trade")
         result = run_stress_test(rep)
         assert result.perturbations == []
         assert result.fragility_flags == []
-        assert result.robustness_score == 1.0
-        assert result.robustness_label == "robust"
+        assert result.robustness_score is None
+        assert result.robustness_label == "unknown"
         # Advisory should mention the absence of signals.
         assert "no" in result.advisory.lower()
 
@@ -501,11 +582,8 @@ class TestEdgeCases:
             verdict="medium",
         )
         result = run_stress_test(rep)
-        # 1 signal × 3 sigmas
-        assert len(result.perturbations) == 3
-        for p in result.perturbations:
-            assert p.signal_source == "cold_signal"
-            assert 0.0 <= p.perturbed_brier <= 1.0
+        # 1 signal × 3 sigmas, none of which can test anything.
+        assert (result.perturbations, result.untested_count) == ([], 3)
 
     def test_constants_are_what_we_promised(self):
         assert STRESS_PERTURBATION_SIGMAS == (-2.0, -1.0, +1.0)

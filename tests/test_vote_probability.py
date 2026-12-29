@@ -11,7 +11,8 @@ from api.routers.surfacer import _merge_track_records, _scorecard_from_row
 from features import per_signal_brier, regime_conditional_brier
 from features.per_signal_brier import brier_or_none, compute_conviction_weight
 from intelligence.bayesian_evidence import from_oracle_votes
-from intelligence.counterfactual_stress import _scorecard_brier_and_count
+from intelligence.counterfactual_stress import _effective_weight
+from intelligence.signal_provenance import SignalEvidence
 from oracle.engine import EnsemblePredictor
 from oracle.uncertainty import _vote_signed_probabilities
 from oracle.vote_probability import vote_p_up
@@ -88,7 +89,8 @@ def test_unusable_brier_row_is_uncalibrated(brier):
         assert card.is_calibrated is False
         assert card.conviction_weight == 1.0
         assert card.to_dict()["running_brier"] is None
-        assert _scorecard_brier_and_count(card) == (0.1, 0)
+        # Nothing measured, so nothing for the stress test to take away.
+        assert _effective_weight(SignalEvidence("s", 1.0, card, "cold_start"), -2.0) is None
 
 
 def test_a_measured_zero_is_still_a_score():

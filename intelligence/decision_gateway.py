@@ -47,10 +47,15 @@ Rule:
     ticket stage needs a live report with an explicit, timezone-aware
     decision instant (Codex HOLD 6032982233); its refusal reason is
     recorded in stage_errors["trade_ticket"].
-  - Missing/invalid counterfactual stress checks → 'no_trade'.
+  - Missing/invalid counterfactual stress check → verdict unchanged, and the
+    reasons say it was not stress-tested. A check that gave no answer is not
+    evidence against the call (Anik, 2026-12-28; it was 'no_trade' before).
+    The failure stays in stage_errors, and the ticket stage keeps every
+    refusal of its own.
   - Invalid supplied pattern confidence → 'no_trade'; an explicitly absent
     pattern estimate is optional and never described as agreement.
-  - Any failed quantitative orchestration check blocks ticket generation.
+  - Any other failed quantitative orchestration check blocks ticket
+    generation.
   - LLM red team is advisory only: its report and epistemic_risk_score remain
     attached to DecisionResponse, with NO numeric conviction multiplier and
     NO veto (including when the LLM is offline). An LLM-derived layer may
@@ -141,16 +146,13 @@ def combine_verdict(
     # same out-of-sample gate as quantitative layers.
     _ = red_team_risk
 
-    if stress_label not in ("robust", "moderate", "fragile") or not valid_probability(stress_score):
-        return "no_trade", ["counterfactual stress missing or invalid"]
     if pattern_confidence is not None and not valid_probability(pattern_confidence):
         return "no_trade", ["pattern confidence invalid"]
 
-    if (
-        stress_label == "fragile"
-        and stress_score is not None
-        and stress_score < 0.5
-    ):
+    if stress_label not in ("robust", "moderate", "fragile") or not valid_probability(stress_score):
+        # No answer is not a bad answer, and not agreement either.
+        reasons.append("counterfactual stress unavailable: verdict kept, not stress-tested")
+    elif stress_label == "fragile" and stress_score < 0.5:
         new_verdict = _downgrade_verdict(verdict)
         reasons.append(
             f"counterfactual stress fragile (score={stress_score:.2f}) "
@@ -179,7 +181,7 @@ def combine_verdict(
 
 
 #: Stages whose failure is recorded but never vetoes the verdict.
-ADVISORY_STAGES: frozenset[str] = frozenset({"red_team"})
+ADVISORY_STAGES: frozenset[str] = frozenset({"red_team", "counterfactual_stress"})
 #: Stages that run after the verdict is decided; their errors never feed it.
 POST_VERDICT_STAGES: frozenset[str] = frozenset({"trade_ticket"})
 

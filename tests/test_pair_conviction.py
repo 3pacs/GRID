@@ -81,7 +81,7 @@ def _make_response(
     conviction: float,
     signal_direction: str = "bullish",
     robust_label: str = "robust",
-    robust_score: float = 0.9,
+    robust_score: float | None = 0.9,
     entry: float = 100.0,
 ) -> _FakeResponse:
     prov = _FakeProvenance(
@@ -284,6 +284,33 @@ def test_verdict_from_pair_conviction_thresholds() -> None:
 def test_verdict_from_pair_conviction_fragile_worst_leg_downgrades() -> None:
     # 0.9 would be 'high' but worst-leg robustness 0.3 downgrades one level
     assert verdict_from_pair_conviction(0.9, 0.3) == "medium"
+
+
+def test_verdict_from_pair_conviction_untested_legs_do_not_downgrade() -> None:
+    assert verdict_from_pair_conviction(0.9, None) == "high"
+
+
+@pytest.mark.parametrize(
+    ("scores", "shown"),
+    [((None, None), (None, None)), ((None, 0.9), (None, 0.9))],
+    ids=["both-untested", "one-untested"],
+)
+def test_an_untested_leg_is_shown_as_untested_and_costs_nothing(
+    monkeypatch, actionable_legs, scores, shown
+) -> None:
+    def _fake(engine, ticker, *, account_size_usd, **kwargs):
+        long = ticker == "TSM"
+        score = scores[0] if long else scores[1]
+        return _make_response(
+            ticker, conviction=0.9, signal_direction="bullish" if long else "bearish",
+            robust_label="unknown" if score is None else "robust", robust_score=score,
+        )
+
+    _install_fake_gateway(monkeypatch, _fake)
+    ticket = generate_pair_ticket(MagicMock(), "TSM", "NVDA", account_size_usd=100_000.0)
+    assert ticket is not None
+    assert ticket.verdict == "high"
+    assert (ticket.long_leg.robustness_score, ticket.short_leg.robustness_score) == shown
 
 
 def test_size_pair_legs_dollar_neutral_within_5pct() -> None:
