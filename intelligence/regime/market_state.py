@@ -341,10 +341,10 @@ class _Reads:
         """
         if "__breadth__" not in self._memo:
             from features import true_breadth as TB
-            from ingestion.altdata.finra_dix import MEMBERSHIP_PATH, Membership
+            from ingestion import sp500_membership as MF
+            from ingestion.altdata.finra_dix import Membership
 
             start = self.as_of - timedelta(days=BREADTH_LOOKBACK_DAYS)
-            path = self.membership_path or MEMBERSHIP_PATH
             receipt: dict[str, Any] = {
                 "schema": MEMBER_PANEL_SCHEMA, "status": "unreadable", "as_of": self.as_of.isoformat(),
                 **({"as_of_ts": self.known_by.isoformat()} if self.known_by is not None else {}),
@@ -353,12 +353,19 @@ class _Reads:
                 "pit_qualified": False,
             }
             self.member_lineage = receipt
-            raw = path.read_bytes()
-            doc = json.loads(raw)
+            if self.membership_path is None:
+                # The refreshed runtime file when it is sound and not behind the committed one, else the committed
+                # file; the receipt says which, and why (ingestion/sp500_membership.py).
+                chosen = MF.select()
+                raw, doc, which = chosen.raw, chosen.doc, chosen.receipt()
+            else:                                   # a caller's own file: read as given, no choice to make
+                raw = self.membership_path.read_bytes()
+                doc = json.loads(raw)
+                which = {"file": self.membership_path.name, "origin": "explicit",
+                         "sha256": hashlib.sha256(raw).hexdigest()}
             membership = Membership(doc)
             receipt["membership"] = {
-                "file": "config/sp500_membership.json" if self.membership_path is None else path.name,
-                "sha256": hashlib.sha256(raw).hexdigest(), "version": doc.get("version"),
+                **which, "version": doc.get("version"),
                 "base_date": membership.base_date, "covers_to": membership.covers_to,
                 "checked_through": membership.checked_through, "view": "current",
                 "limitation": MEMBERSHIP_LIMITATION,
@@ -1397,7 +1404,9 @@ def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, lis
     ``GRID_DESK_STATE_DB`` from settings; None means not configured. Either way a missing file leaves the group
     unavailable and the record still builds.
 
-    ``membership_path``: the S&P 500 member file ``breadth`` reads (``config/sp500_membership.json`` by default).
+    ``membership_path``: the S&P 500 member file ``breadth`` reads. By default the refreshed runtime file named by
+    ``GRID_SP500_MEMBERSHIP_PATH`` when it is sound and not behind ``config/sp500_membership.json``, else that
+    committed file (``ingestion.sp500_membership.select``); a path given here is read as it is.
     """
     if known_by is not None:
         if known_by.utcoffset() is None:

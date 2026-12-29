@@ -26,8 +26,10 @@ after any UNKNOWN row.
 
 Membership is required, never defaulted: ``members_on(d)`` returns the members
 *as of* ``d``, or :class:`UnknownMembership` with a reason. :func:`sp500_members_on`
-builds it from the dated file ``config/sp500_membership.json`` (base set +
-dated changes, via ``ingestion.altdata.finra_dix.Membership``) and returns
+builds it from the dated member file (base set + dated changes, via
+``ingestion.altdata.finra_dix.Membership``): the committed
+``config/sp500_membership.json``, or the daily-refreshed runtime copy of it
+when one is configured and sound (``ingestion/sp500_membership.py``). It returns
 UNKNOWN before the file's ``base_date`` and after its last known day. That day
 is the later of ``covers_to`` (the last change date) and ``checked_through``
 (the last day ``scripts/build_sp500_membership.py`` downloaded the source and
@@ -174,10 +176,19 @@ def sp500_members_on(path: Path | None = None) -> Callable[[date], frozenset[str
     reason) outside it. ``ValueError`` when ``checked_through`` is not an ISO date.
     Tickers are as the file spells them (``BRK.B``); the price frame's columns
     must use the same spelling.
-    """
-    from ingestion.altdata.finra_dix import MEMBERSHIP_PATH, Membership
 
-    return members_on_snapshot(Membership.load(path or MEMBERSHIP_PATH))
+    ``path``: the file to read. Without it, the file a live reader uses now
+    (``ingestion.sp500_membership.select``): the refreshed runtime file named by
+    ``GRID_SP500_MEMBERSHIP_PATH`` when it is sound and not behind the committed
+    file, else the committed ``config/sp500_membership.json``.
+    """
+    from ingestion.altdata.finra_dix import Membership
+
+    if path is not None:
+        return members_on_snapshot(Membership.load(path))
+    from ingestion.sp500_membership import select
+
+    return members_on_snapshot(Membership(select().doc))
 
 
 def members_on_snapshot(membership: object) -> Callable[[date], frozenset[str] | UnknownMembership]:
