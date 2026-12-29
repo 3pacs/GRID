@@ -23,6 +23,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -288,7 +289,9 @@ def test_a_table_another_session_is_reading_refuses_without_waiting(pg_engine, o
     other = pg_engine.connect()
     try:
         other.execute(text(f'SELECT count(*) FROM public."{METRICS}"'))      # holds ACCESS SHARE until it ends
+        started = time.monotonic()
         assert cleanup.cmd_execute(pg_engine, out_dir) == 1
+        assert time.monotonic() - started < 3.0                      # NOWAIT: well inside the 5 s lock timeout
         assert f"REFUSING: {METRICS} is in use by another session" in capsys.readouterr().out
         assert _all_present(pg_engine)
     finally:
