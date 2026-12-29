@@ -857,9 +857,7 @@ def test_defect7_count_robust_confidence_does_not_saturate(monkeypatch) -> None:
 def _strong_call(monkeypatch):
     """One real forecast from a very strong raw score; the curve table cannot be read."""
     monkeypatch.setattr(oe, "_USE_SIGNAL_REGISTRY", False)
-    import intelligence.signal_weight_overrides as swo
     from intelligence import confidence_calibration, raw_confidence
-    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
     confidence_calibration.invalidate_cache()
     raw_confidence.invalidate_cache()
     sigs = [oe.Signal(f"s{i}", "equity", 1.0, 3.0, "bullish", 1.0, 0) for i in range(6)]
