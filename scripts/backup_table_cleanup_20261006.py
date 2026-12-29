@@ -292,8 +292,12 @@ def _create_table_sql(columns: list[list], target: pg_sql.Composable, *, tempora
                                      pg_sql.SQL(" NOT NULL" if notnull else ""))
         for name, type_text, notnull in columns
     ]
-    head = pg_sql.SQL("CREATE TEMPORARY TABLE {} ({}) ON COMMIT DROP" if temporary else "CREATE TABLE {} ({})")
-    return head.format(target, pg_sql.SQL(", ").join(parts))
+    # Inlined (not assigned to a variable first): the SQL-fstring guard only recognizes a
+    # psycopg2 sql.SQL(...)....format(...) chain as safe when it can see "SQL(" directly at
+    # the head of the expression it is scanning.
+    return pg_sql.SQL(
+        "CREATE TEMPORARY TABLE {} ({}) ON COMMIT DROP" if temporary else "CREATE TABLE {} ({})"
+    ).format(target, pg_sql.SQL(", ").join(parts))
 
 
 def _fsync_dir(path: Path) -> None:
