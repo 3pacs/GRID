@@ -1,0 +1,320 @@
+"""Regrade the signal results that were scored on an old options price.
+
+Until ``store/options_age.py`` (#1985), ``trust_scorer._get_price_near_date`` priced a day from the
+newest visible ``options_daily_signals`` row at or before it, at any age. Names captured from Schwab
+since 2026-11-21 have no newer visible row, and earlier capture gaps did the same, so a signal could be
+graded on a price weeks old. With the same old row on both legs the return is exactly 0 and the grade WRONG.
+
+Anik chose on 2026-12-29 to regrade all of them and keep the old grades.
+
+A row is touched only when all of this holds:
+- its grade is CORRECT or WRONG and was written before ``--fix-live-at``;
+- the old lookup, rebuilt from the stored rows, prices a leg more than ``OPTIONS_MAX_AGE_DAYS`` old;
+- those old prices reproduce the stored return within 0.01 points, so the old price is what graded it;
+- both days have a public ``YF:{ticker}:close`` no more than ``OPTIONS_MAX_AGE_DAYS`` old;
+- no split-sized jump lies between those closes, and a price from the signal itself is on the same basis
+  as that day's close.
+Anything else keeps its stored grade and is counted by reason. ``rescore_source_type`` is not used: it
+resets rows to PENDING, and every row over 90 days old would then become EXPIRED.
+
+The new grade uses the scorer's own direction and threshold, and ``scored_at`` becomes the time of the
+regrade, because that is when the new grade became known. The old outcome, return and ``scored_at`` go to
+``--evidence`` (gzip CSV, never overwritten) before anything is written. ``--undo FILE`` puts them back.
+Trust scores are not written here; the next trust cycle recomputes them from the grades.
+
+Dry run (READ ONLY) unless ``--apply``, which needs ``--expect`` (the number of rows the dry run would
+change) and ``--evidence``. One transaction: a row that changed since the read rolls all of it back.
+No Schwab row is read. Prints one JSON summary.
+Exit codes: 0 done; 4 wrong count; 5 affected grades newer than ``--fix-live-at`` (the fix is not live);
+6 a row changed since the read, rolled back.
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import csv
+import gzip
+import importlib.util
+import json
+import os
+import sys
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+
+if __name__ == "__main__" and importlib.util.find_spec("config") is None:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from sqlalchemy import text
+from sqlalchemy.engine import Connection, Engine
+
+from ingestion.altdata.quiverquant_identity import is_calendar_dated_leftover
+from intelligence.trust_scorer import (
+    QQ_GOV_CONTRACTS,
+    EVALUATION_WINDOWS,
+    MOVE_THRESHOLD_PCT,
+    _extract_price,
+    _infer_signal_direction,
+)
+from store.observations import MixedSourceError, read_window
+from store.options_age import OPTIONS_MAX_AGE_DAYS
+from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
+
+RETURN_TOLERANCE = 0.01
+SPLIT_JUMP = 1.4       # two neighbouring closes this far apart are treated as a split, not a move
+BASIS_RATIO = 1.25     # a signal's own price this far from that day's close is on another basis
+BATCH = 5_000
+FIELDS = ("id", "source_type", "ticker", "signal_date", "old_outcome", "old_return", "old_scored_at",
+          "new_outcome", "new_return", "entry_day", "eval_day")
+
+_ROWS_SQL = """
+    SELECT id, source_type, ticker, signal_type, signal_date, signal_value, outcome, outcome_return, scored_at
+    FROM signal_sources
+    WHERE outcome IN ('CORRECT', 'WRONG') AND outcome_return IS NOT NULL AND ticker = :t
+    ORDER BY id
+"""
+_TICKERS_SQL = """
+    SELECT DISTINCT ticker FROM signal_sources
+    WHERE outcome IN ('CORRECT', 'WRONG') AND ticker IS NOT NULL ORDER BY ticker
+"""
+_SPOTS_SQL = (
+    "SELECT signal_date, spot_price FROM " + VISIBLE_DAILY_SIGNALS + " ods "
+    "WHERE ticker = :t AND spot_price > 0 ORDER BY signal_date"
+)
+_UPDATE_SQL = """
+    UPDATE signal_sources SET outcome = :outcome, outcome_return = :ret, scored_at = :at
+    WHERE id = :id AND outcome = :was_outcome AND outcome_return = :was_ret AND scored_at = :was_at
+"""
+
+
+@dataclass(frozen=True)
+class Series:
+    """Prices by day, oldest first."""
+
+    days: list[date]
+    values: list[float]
+
+    def on_or_before(self, day: date) -> tuple[date, float] | None:
+        i = bisect.bisect_right(self.days, day)
+        return (self.days[i - 1], self.values[i - 1]) if i else None
+
+    def recent(self, day: date) -> tuple[date, float] | None:
+        found = self.on_or_before(day)
+        return found if found and (day - found[0]).days <= OPTIONS_MAX_AGE_DAYS else None
+
+    def jumps_between(self, start: date, end: date) -> bool:
+        part = self.values[bisect.bisect_left(self.days, start):bisect.bisect_right(self.days, end)]
+        return any(max(a, b) / min(a, b) >= SPLIT_JUMP for a, b in zip(part, part[1:]))
+
+
+def _day(value: Any) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    return value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+
+
+def _pct(entry: float, end: float) -> float:
+    return (end - entry) / entry * 100.0
+
+
+def judge(row: dict[str, Any], spots: Series, closes: Any) -> tuple[str, dict[str, Any] | None]:
+    """``(reason, change)``: ``change`` only for reason ``"regrade"``. ``closes()`` gives the public closes."""
+    signal_day = _day(row["signal_date"])
+    if row["source_type"] == QQ_GOV_CONTRACTS and is_calendar_dated_leftover(signal_day, row["signal_value"]):
+        return "not_trust_evidence", None    # the scorer and trust leave these out too
+    eval_day = signal_day + timedelta(days=EVALUATION_WINDOWS.get(row["source_type"], 7))
+    own = _extract_price(row["signal_value"], source_type=row["source_type"])
+    old_entry = (signal_day, own) if own is not None else spots.on_or_before(signal_day)
+    old_end = spots.on_or_before(eval_day)
+
+    def is_old(leg: tuple[date, float] | None, day: date) -> bool:
+        return leg is not None and (day - leg[0]).days > OPTIONS_MAX_AGE_DAYS
+
+    if not (is_old(old_end, eval_day) or (own is None and is_old(old_entry, signal_day))):
+        return "not_affected", None
+    if old_entry is None or old_end is None or old_entry[1] <= 0 or (
+            abs(_pct(old_entry[1], old_end[1]) - float(row["outcome_return"])) > RETURN_TOLERANCE):
+        return "old_price_does_not_reproduce_the_grade", None
+
+    direction = _infer_signal_direction(row["signal_type"], row["signal_value"])
+    if direction == "unknown":
+        return "direction_unknown", None
+    series = closes()
+    if series is None:
+        return "closes_from_two_sources", None
+    start, end = series.recent(signal_day), series.recent(eval_day)
+    if start is None or end is None:
+        return "no_public_close", None
+    if series.jumps_between(start[0], end[0]):
+        return "split_sized_jump", None
+    entry = start[1]
+    if own is not None:
+        if own <= 0 or max(own, entry) / min(own, entry) > BASIS_RATIO:
+            return "signal_price_on_another_basis", None
+        entry = own
+    move = _pct(entry, end[1])
+    hit = move > MOVE_THRESHOLD_PCT if direction == "bullish" else move < -MOVE_THRESHOLD_PCT
+    return "regrade", {
+        "id": row["id"], "source_type": row["source_type"], "ticker": row["ticker"],
+        "signal_date": signal_day.isoformat(), "old_outcome": row["outcome"],
+        "old_return": str(row["outcome_return"]), "old_scored_at": row["scored_at"].isoformat(),
+        "new_outcome": "CORRECT" if hit else "WRONG", "new_return": round(move, 4),
+        "entry_day": (signal_day if own is not None else start[0]).isoformat(), "eval_day": end[0].isoformat(),
+    }
+
+
+def _closes(conn: Connection, ticker: str, first: date, last: date) -> Series | None:
+    try:
+        found = read_window(conn, f"YF:{ticker}:close",
+                            start=first - timedelta(days=OPTIONS_MAX_AGE_DAYS), as_of=last)
+    except MixedSourceError:
+        return None
+    kept = [(_day(o.obs_date), float(o.value)) for o in found if o.value and 0 < float(o.value) < float("inf")]
+    return Series([d for d, _ in kept], [v for _, v in kept])
+
+
+def plan(conn: Connection, fix_live_at: datetime) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The changes, and counts. Reads only."""
+    changes: list[dict[str, Any]] = []
+    reasons: Counter[str] = Counter()
+    kept: dict[str, Counter[str]] = defaultdict(Counter)
+    after_fix = 0
+    for (ticker,) in conn.execute(text(_TICKERS_SQL)).fetchall():
+        spot_rows = conn.execute(visible_sql(_SPOTS_SQL), {"t": ticker}).fetchall()
+        if not spot_rows:
+            continue    # the old lookup never priced this name from options
+        spots = Series([_day(r[0]) for r in spot_rows], [float(r[1]) for r in spot_rows])
+        rows = [dict(r._mapping) for r in conn.execute(text(_ROWS_SQL), {"t": ticker})]
+        if not rows:
+            continue
+        days = [_day(r["signal_date"]) for r in rows]
+        cache: list[Series | None] = []
+
+        def closes(_t: str = ticker, _d: list[date] = days, _c: list[Series | None] = cache) -> Series | None:
+            if not _c:
+                longest = max(EVALUATION_WINDOWS.values())
+                _c.append(_closes(conn, _t, min(_d), max(_d) + timedelta(days=longest)))
+            return _c[0]
+
+        for row in rows:
+            reason, change = judge(row, spots, closes)
+            if reason not in ("not_affected", "not_trust_evidence") and row["scored_at"] >= fix_live_at:
+                after_fix += reason != "old_price_does_not_reproduce_the_grade"
+                continue
+            reasons[reason] += 1
+            if change is not None:
+                changes.append(change)
+            elif reason not in ("not_affected", "not_trust_evidence"):
+                kept[reason][row["source_type"]] += 1
+    by_type: dict[str, Counter[str]] = defaultdict(Counter)
+    for c in changes:
+        by_type[c["source_type"]][f"{c['old_outcome']}->{c['new_outcome']}"] += 1
+    return changes, {
+        "to_change": len(changes), "affected_after_fix": after_fix, "reasons": dict(reasons),
+        "changes_by_type": {k: dict(v) for k, v in sorted(by_type.items())},
+        "kept_by_type": {k: dict(v) for k, v in kept.items()},
+    }
+
+
+def _write(conn: Connection, rows: list[dict[str, Any]]) -> int:
+    """Update every row or raise: each must still hold exactly what was read."""
+    if conn.dialect.name == "postgresql":
+        conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+    done = 0
+    for i in range(0, len(rows), BATCH):
+        done += conn.execute(text(_UPDATE_SQL), rows[i:i + BATCH]).rowcount
+    return done
+
+
+def _apply(engine: Engine, rows: list[dict[str, Any]], summary: dict[str, Any]) -> int:
+    with engine.connect() as conn:
+        done = _write(conn, rows)
+        if done != len(rows):
+            conn.rollback()
+            summary["refused"] = f"{done} of {len(rows)} rows still held what was read; rolled back"
+            return 6
+        conn.commit()
+    summary["written"] = done
+    return 0
+
+
+def run(engine: Engine, *, fix_live_at: datetime, apply: bool = False, expect: int | None = None,
+        evidence: str | None = None) -> tuple[dict[str, Any], int]:
+    with engine.connect() as conn:
+        if conn.dialect.name == "postgresql":
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+        changes, summary = plan(conn, fix_live_at)
+        conn.rollback()
+    if evidence:
+        with gzip.open(evidence, "xt", encoding="utf-8", newline="") as fh:
+            writer = csv.DictWriter(fh, FIELDS)
+            writer.writeheader()
+            writer.writerows(changes)
+    if summary["affected_after_fix"]:
+        summary["refused"] = "grades newer than --fix-live-at still rest on an old price; nothing written"
+        return summary, 5
+    if not apply:
+        return summary, 0
+    if evidence is None:
+        raise ValueError("--apply needs --evidence")
+    if expect != len(changes):
+        summary["refused"] = f"{len(changes)} rows to change, expected {expect}; nothing written"
+        return summary, 4
+    at = datetime.now(timezone.utc)
+    summary["regraded_at"] = at.isoformat()
+    return summary, _apply(engine, [{
+        "id": c["id"], "outcome": c["new_outcome"], "ret": c["new_return"], "at": at,
+        "was_outcome": c["old_outcome"], "was_ret": c["old_return"],
+        "was_at": datetime.fromisoformat(c["old_scored_at"]),
+    } for c in changes], summary)
+
+
+def undo(engine: Engine, evidence: str, regraded_at: datetime) -> tuple[dict[str, Any], int]:
+    """Put the old grades back, only where the regrade of ``regraded_at`` still stands."""
+    with gzip.open(evidence, "rt", encoding="utf-8", newline="") as fh:
+        saved = list(csv.DictReader(fh))
+    summary: dict[str, Any] = {"to_restore": len(saved)}
+    return summary, _apply(engine, [{
+        "id": int(c["id"]), "outcome": c["old_outcome"], "ret": c["old_return"],
+        "at": datetime.fromisoformat(c["old_scored_at"]), "was_outcome": c["new_outcome"],
+        "was_ret": c["new_return"], "was_at": regraded_at,
+    } for c in saved], summary)
+
+
+def _instant(raw: str) -> datetime:
+    value = datetime.fromisoformat(raw)
+    if value.tzinfo is None:
+        raise argparse.ArgumentTypeError("give the time zone, for example 2026-12-30T01:00:00+00:00")
+    return value
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--fix-live-at", type=_instant, help="when #1985 went live on the host that scores")
+    parser.add_argument("--evidence", help="new gzip CSV file for the old and new grades")
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--expect", type=int)
+    parser.add_argument("--undo", metavar="FILE", help="restore the old grades saved in FILE")
+    parser.add_argument("--regraded-at", type=_instant, help="with --undo: regraded_at from the summary")
+    args = parser.parse_args(argv)
+    from db import get_engine
+
+    if args.undo:
+        if args.regraded_at is None:
+            parser.error("--undo needs --regraded-at")
+        summary, code = undo(get_engine(), args.undo, args.regraded_at)
+    else:
+        if args.fix_live_at is None:
+            parser.error("--fix-live-at is required")
+        if args.apply and (args.evidence is None or args.expect is None):
+            parser.error("--apply needs --evidence and --expect")
+        summary, code = run(get_engine(), fix_live_at=args.fix_live_at, apply=args.apply,
+                            expect=args.expect, evidence=args.evidence)
+    print(json.dumps(summary, indent=1))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
