@@ -558,7 +558,10 @@ class EarningsTranscriptAnalyzer:
 
         newest: dict[Any, tuple] = {}
         rejected = 0
-        for event_id, ticker, filed, end, quarter, body, raw, created, version_no in rows:
+        # Versions count in the order they were stored, not by a clock. A verified row that has no
+        # version of its own was written after every version there is.
+        for event_id, ticker, filed, end, quarter, body, raw, created, version_no in sorted(
+                rows, key=lambda r: r[8] or math.inf):
             if wanted is not None and ticker not in wanted:
                 continue
             try:
@@ -574,28 +577,30 @@ class EarningsTranscriptAnalyzer:
                         or payload.get("fiscal_period_source") != "SEC_EDGAR_Fundamentals"
                         or not isinstance(payload.get("fiscal_period_accession"), str)
                         or not payload["fiscal_period_accession"].strip()
-                        or payload.get("symbol") != ticker or payload.get("quarter") != quarter):
-                    raise ValueError("not yet received, or no verified filing")
+                        or payload.get("symbol") != ticker or payload.get("quarter") != quarter
+                        or not isinstance(end, date) or not body.strip()):
+                    raise ValueError("not yet received, or no verified transcript")
             except (KeyError, TypeError, ValueError, AttributeError):
                 rejected += 1
                 continue
             # One stored call is one vote: the newest copy held at as_of, whatever its period end.
-            # Versions count in the order they were stored, not by a clock. A verified row that has no
-            # version of its own was written after every version there is.
+            # Reading the same transcript again does not make it newer.
             held = newest.get(event_id)
-            if held is None or (version_no or math.inf) > (held[8] or math.inf):
-                newest[event_id] = (event_id, ticker, filed, end, quarter, body, payload, known_at, version_no)
+            if held is not None and (held[3], held[5].strip(), held[6]["fiscal_period_accession"]) == (
+                    end, body.strip(), payload["fiscal_period_accession"]):
+                known_at = held[7]
+            newest[event_id] = (event_id, ticker, filed, end, quarter, body, payload, known_at, version_no)
 
         candidates = {}
         for candidate in newest.values():
             event_id, ticker, filed, end, quarter, body, payload, known_at, version_no = candidate
             try:
                 observed = datetime.fromisoformat(payload["observed_at"])
-                if (not isinstance(end, date) or not isinstance(filed, date)
+                if (not isinstance(filed, date)
                         or not isinstance(quarter, str) or not re.fullmatch(r"[0-9]{4}Q[1-4]", quarter)
                         or not end <= filed <= observed.astimezone(timezone.utc).date()
                         or known_at < cutoff
-                        or not isinstance(body, str) or len(body.strip()) < 200):
+                        or len(body.strip()) < 200):
                     raise ValueError("unverified or unavailable transcript")
             except (KeyError, TypeError, ValueError, AttributeError):
                 rejected += 1

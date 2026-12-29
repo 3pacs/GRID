@@ -200,11 +200,26 @@ def test_an_older_rows_receipt_is_the_later_of_its_two_clocks(engine, pull, crea
     assert analyses(engine, as_of=OLD + timedelta(minutes=59)) == []
 
 
-def test_the_same_text_as_an_older_stored_row_changes_nothing(engine, pull):
+def test_the_first_answer_for_an_older_stored_row_is_kept_but_the_transcript_is_not_newer(engine, pull):
     store_old_row(engine, body=GOOD.strip())
-    held = rows(engine, "SELECT * FROM earnings_events")
     assert pull(GOOD) == (0, None)
-    assert versions(engine) == [] and rows(engine, "SELECT * FROM earnings_events") == held
+    one, two = versions(engine)
+    assert (one.receipt_basis, one.received_at, two.receipt_basis) == ("stored_row", OLD, "provider_response")
+    assert one.full_text == two.full_text and two.response is not None
+    [now] = analyses(engine)
+    assert (now["transcript_version"], now["known_at"]) == (2, OLD.isoformat())
+    pull(GOOD)
+    assert versions(engine) == [one, two]
+
+
+@pytest.mark.parametrize("change", ["period_end = NULL", "full_text = '  '"])
+def test_an_unusable_row_without_a_version_does_not_hide_the_held_one(engine, pull, change):
+    pull(GOOD)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE earnings_events SET " + change + ", raw_payload = jsonb_set(raw_payload, "
+                          "'{observed_at}', to_jsonb(CAST(:at AS text)))"),
+                     {"at": datetime.now(timezone.utc).isoformat()})
+    assert [a["transcript_version"] for a in analyses(engine)] == [1]
 
 
 @pytest.mark.parametrize("payload", [

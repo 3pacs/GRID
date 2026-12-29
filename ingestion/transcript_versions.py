@@ -133,9 +133,10 @@ def store_transcript(conn: Connection, event: Mapping[str, Any], response: Mappi
                 held = None                       # the row already has its version
             else:                                 # written before this table, or by older code since
                 current, current_sha = row, None
-        # A version saved from a stored row has no provider answer to compare, only its text.
+        # A version saved from a stored row has no provider answer, so the first real one is kept even
+        # when its text is the same.
         if (current == (event["period_end"], payload["fiscal_period_accession"], sha256_text(body))
-                and current_sha in (None, sha256_text(content))):
+                and current_sha == sha256_text(content)):
             return "unchanged"
     version_no = latest.version_no if latest is not None else 0
     if held is not None:
