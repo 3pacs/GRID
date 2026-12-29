@@ -29,3 +29,14 @@ REPORTED_HOLDINGS = (
 PLACEHOLDER_HOLDINGS = (
     "(SELECT h.* FROM institutional_holdings h WHERE " + _IS_PLACEHOLDER + ") placeholder_holdings"
 )
+
+#: True for a ``reported_holdings`` row in a quarter whose filing could not be read
+#: again (``institutional_holdings_checks``). A row from a later filing is not covered.
+#: False is not a proof: it says only that no such mark exists.
+IS_UNVERIFIED = (
+    "EXISTS (SELECT 1 FROM institutional_holdings_checks c "
+    "WHERE c.cik = reported_holdings.cik AND c.report_date = reported_holdings.report_date "
+    "AND c.status = 'unverified' AND reported_holdings.source = 'sec_13f_live' "
+    "AND (reported_holdings.filed_date IS NULL OR c.filed_date IS NULL "
+    "OR reported_holdings.filed_date <= c.filed_date))"
+)

@@ -129,7 +129,7 @@ class BacktestTrade:
     verdict: str                    # unified verdict our stack WOULD have emitted
     aggregate_conviction: float
     robustness_label: str           # robust / moderate / fragile / unknown
-    robustness_score: float
+    robustness_score: float | None  # None: not stress-tested
     oracle_confidence: float
     oracle_direction: str
     outcome_verdict: str            # hit / partial / miss
@@ -1287,7 +1287,7 @@ def walk_forward(
             try:
                 stress = run_stress_test(provenance)
                 stress_label = stress.robustness_label
-                stress_score = float(stress.robustness_score)
+                stress_score = stress.robustness_score
             except Exception as exc:  # noqa: BLE001
                 log.debug(
                     "walk_forward: stress test failed id={i}: {e}",
@@ -1295,7 +1295,7 @@ def walk_forward(
                     e=str(exc),
                 )
                 stress_label = "unknown"
-                stress_score = 0.0
+                stress_score = None
 
             # Ticket generation happens against the provenance report —
             # we don't care whether it succeeds (we only need verdict +

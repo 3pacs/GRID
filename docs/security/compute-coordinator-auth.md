@@ -71,9 +71,8 @@ no data. Turning them off is a follow-up.
   credentials. `KILL_PREDICTOR_SCORE` writes `hypothesis_asic_decisions` for
   any hypothesis named in the params, with caller-chosen `source` and
   `predictor_version` labels. `EMBEDDING_BATCH` writes `embedding_queue`.
-  `DATA_PULL` runs a script named in the params on any worker that does not
-  exclude it, and the coordinator host's worker does not. So a forged
-  `POST /jobs` reaches research state without touching `/complete`.
+  `DATA_PULL` runs only scripts named in the worker's allowlist (§7). A forged
+  `POST /jobs` still reaches research state without touching `/complete`.
 - *Availability.* Re-registration, claims, priorities and cancels can all
   stop real work.
 
@@ -197,11 +196,16 @@ Every step that changes a running service is Anik's (`AGENTS.md`).
 
 0. **Merge.** Nothing changes: the mode is `off`, and callers without a key
    send unsigned requests exactly as before.
-1. **Finish the callers.** `scripts/assimilator.py` and `scripts/edge_ui.py` do
-   not sign yet. Leaving them out kept this PR clear of #1826, which also edits
-   the assimilator. A follow-up adds `**COORDINATOR_AUTH` to their calls, as
-   this PR does for the worker, producer, cancel CLI and fleet audit.
-2. **Issue keys.** Write the keyring on the coordinator host and set
+1. **Finish the callers.** Done 2026-12-28: `scripts/edge_ui.py` signs every
+   call, like the worker, producer, cancel CLI and fleet audit.
+   `scripts/assimilator.py` does not sign: its service was retired on
+   2026-11-19. Anyone who brings it back must add `**COORDINATOR_AUTH` to its
+   calls first, or `enforce` refuses them. A caller signs only once it runs a
+   release that has the signing code (#1868), so check each host's release
+   before issuing its key. The CPU nodes run the tree that
+   `scripts/fleet/cpu_worker/install_release.sh` installed, not the deployed one.
+2. **Issue keys.** `scripts/coordinator_keys.py` does this without showing a
+   secret, and sets the mode in steps 3 and 4. By hand: write the keyring on the coordinator host and set
    `COMPUTE_COORDINATOR_KEYRING` in its `.env`. Put each caller's key in its
    environment: the coordinator host's `.env`, the GPU node's worker
    environment, `/etc/grid/grid-worker.env` (root 0600) on CPU nodes, and the
@@ -259,8 +263,12 @@ database).
   comma). With no key configured, no auth is added; a half-set key fails at
   start.
 
-Still to add with the follow-ups: signing tests for the assimilator and
-edge_ui, and a PostgreSQL-backed binding test against real `compute_workers` /
+- edge_ui (`tests/test_edge_ui_signing.py`): every call it makes verifies
+  against a real keyring, and a refused result is not shown as submitted.
+- A retry of a result already recorded for another worker gets 409 in
+  `enforce`, not `already_recorded`. The job's own worker still gets the ack.
+
+Still to add: a PostgreSQL-backed binding test against real `compute_workers` /
 `compute_jobs` rows in the PostgreSQL CI job.
 
 ## 7. Known limits and follow-ups
@@ -269,8 +277,10 @@ edge_ui, and a PostgreSQL-backed binding test against real `compute_workers` /
   rest of GRID, so a compromised worker host can write to the database
   without the coordinator. Give workers a least-privilege role (read the
   research inputs, write only their outputs).
-- **`DATA_PULL` scripts.** The handler should run only scripts on an allowlist
-  inside `scripts/`. Today it runs any existing path named in the params.
+- **`DATA_PULL` scripts (closed 2026-12-28).** The handler runs only the names in
+  `DATA_PULL_SCRIPTS` (`scripts/worker.py`), which is empty: nothing in GRID
+  submits this job type. A worker keeps the old behaviour until it runs a
+  release with this change.
 - **`/jobs/dry-run` probes.** The file and environment-variable checks run for
   any caller. With sign-in on, only producer keys reach them; an allowlist of
   kill-switch paths and variable names would close the rest.

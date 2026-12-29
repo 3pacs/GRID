@@ -220,9 +220,10 @@ def main() -> int:
     print()
 
     print("─── COUNTERFACTUAL STRESS TEST ────────────────────────────────────")
-    print(f"Robustness score:      {stress.robustness_score:.3f}")
+    score = stress.robustness_score
+    print(f"Robustness score:      {'not tested' if score is None else format(score, '.3f')}")
     print(f"Robustness label:      {stress.robustness_label.upper()}")
-    print(f"Perturbations tested:  {len(stress.perturbations)}")
+    print(f"Perturbations tested:  {len(stress.perturbations)} ({stress.untested_count} untested)")
     print(f"Verdict breaks:        {stress.break_count}")
     print(f"Advisory:              {stress.advisory}")
     if stress.fragility_flags:

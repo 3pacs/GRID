@@ -345,7 +345,7 @@ def _offline(
             epistemic_risk_score=0.2,
         )
 
-    def _pattern(_engine: Any, *, ticker: str) -> Any:
+    def _pattern(_engine: Any, *, ticker: str, **_call: Any) -> Any:
         if clock is not None:
             clock.offset = clock.issue
         return SimpleNamespace(confidence_signal=0.0)
@@ -436,9 +436,11 @@ def _contract_report() -> sp.TradeProvenanceReport:
 
 
 # A contract run: provenance HIGH (calibrated band, full coverage, one
-# eligible receipt); the stress test finds a one-card call fragile, so the
-# unified verdict is MEDIUM; the ticket issues.
-_CONTRACT_OUTCOME = ("high", "medium", True)
+# eligible receipt). The stress test labels the one-card call fragile, because
+# the largest shift breaks it, but the ordinary ones don't, so the unified
+# verdict stays HIGH; the ticket issues. It was MEDIUM until stress was held to
+# the live policy's own bar (2026-12-28).
+_CONTRACT_OUTCOME = ("high", "high", True)
 
 
 # ── (a) A strong matching vote without a true receipt gives no ticket ──────
@@ -603,7 +605,7 @@ class TestBExactExpiryEdge:
         clock = _Clock(build=timedelta(0), issue=issue)
         resp = _gateway(receipts=True, clock=clock)
         assert resp.provenance_report.generated_at == clock.decision.isoformat()
-        assert resp.unified_verdict == "medium"
+        assert resp.unified_verdict == _CONTRACT_OUTCOME[1]
         assert (resp.trade_ticket is not None) is issued
         if issued:
             assert resp.stage_errors == {}
