@@ -44,20 +44,23 @@ def _put_forward(manifest: dict[str, Any], hid: str, today: date) -> tuple[dict[
     return trial, hyp
 
 
-def _signature_refusals(trial: dict[str, Any], hid: str, root: Path) -> set[str]:
-    """The refusals that are only "not signed yet", worded exactly as the verifier words them."""
-    statement = A.admission_statement(trial, hid)
+def _not_signed_yet(hid: str) -> set[str]:
+    """The verifier's two answers that mean only "not signed yet": no signature, or one that does not fit today's statement.
+
+    Everything else it says about signing stays a refusal: no ``ssh-keygen``, one that fails to run, a symlinked path.
+    """
     out = set()
     for principal in A.REQUIRED_PRINCIPALS:
-        sig = root / A.SIGNATURE_DIR / f"{hid}.{principal}.sig"
-        why = A.verify_signature(statement, sig, principal, root / A.ALLOWED_SIGNERS)
-        if why:
-            out.add(f"{hid}: {why}")
+        sig = f"signature {hid}.{principal}.sig"
+        out |= {f"{hid}: {sig} missing", f"{hid}: {sig} does not verify for {principal!r}"}
     return out
 
 
-def _signer_refusals(root: Path) -> list[str]:
+def _signer_refusals(hid: str, root: Path) -> list[str]:
     """A signer list nobody could sign against is a missing prerequisite, not a missing signature."""
+    escaped = A.tree_path_errors(root, A.ALLOWED_SIGNERS, "allowed_signers")
+    if escaped:  # never read through a symlink, as in the verifier
+        return [f"{hid}: {e}" for e in escaped]
     lines, errs = A.parse_signers(root / A.ALLOWED_SIGNERS)
     return errs + [f"principal {p!r} has no key in allowed_signers" for p in A.REQUIRED_PRINCIPALS if not errs and p not in lines]
 
@@ -85,8 +88,9 @@ def readiness(manifest: Any, repo_root: Path = M.REPO, today: date | None = None
             state, refusals = ADMITTED, []
         else:
             trial, hyp = _put_forward(manifest, hid, today)
-            unsigned = _signature_refusals(trial, hid, root)
-            refusals = [e for e in A.hypothesis_errors(hyp, trial, root, today) if e not in unsigned] + _signer_refusals(root)
+            unsigned = _not_signed_yet(hid)
+            found = [e for e in A.hypothesis_errors(hyp, trial, root, today) if e not in unsigned] + _signer_refusals(hid, root)
+            refusals = list(dict.fromkeys(found))  # both principals can meet the same problem
             if A.VERIFIER_ACCEPTED is not True:
                 refusals.append("the verifier is not accepted")
             state = NOT_READY if refusals else READY
