@@ -277,6 +277,39 @@ class Cases:
         with pytest.raises(ValueError, match="no quarter"):
             job(engine).undo("nope")
 
+    def test_a_corrected_position_is_not_dated_back_to_its_filing(self, engine):
+        """What the replacement put right was not known when the filing came out."""
+        import pandas as pd
+
+        from intelligence.people_events_pipeline import adapters, readonly
+
+        def events():
+            with engine.connect() as conn:
+                frames = [pd.DataFrame([dict(r) for r in conn.execute(text(readonly.guard_sql(sql) or sql), params).mappings()])
+                          for sql, params in ((readonly._HOLDINGS_SQL, {"since": date(2021, 1, 1), "limit": 1000}),
+                                              (readonly._HOLDINGS_CORRECTIONS_SQL, {"since": date(2021, 1, 1)}))]
+            found = adapters.thirteen_f_changes(*frames)[0]
+            return {(str(e.event_date), e.entity_ticker): (e.known_at.date(), e.known_at_basis) for e in found.itertuples()}
+
+        before, after = date(2021, 9, 30), date(2022, 3, 31)
+        store(engine, before, date(2021, 11, 15), [("SAME", 900, 1), ("PUTS", 400, 1)])
+        fill(engine)
+        store(engine, after, date(2022, 5, 16), [("SAME", 1_100, 1), ("PUTS", 700, 1), ("LAST", 1, 1)])
+        plan, _ = job(engine).plan()
+        old = events()
+        assert {basis for _day, basis in old.values()} == {"filing"}
+        job(engine).apply(plan)
+        new = events()
+
+        filed, next_filed, fixed = date(2022, 2, 15), date(2022, 5, 17), NOW.date()
+        assert new["2021-12-31", "SAME"] == (filed, "filing")                    # untouched: as before
+        assert new["2022-03-31", "LAST"] == (next_filed, "filing")
+        for corrected in (("2021-12-31", "MISS"), ("2021-12-31", "OPTN"), ("2021-12-31", "PUTS"),
+                          ("2022-03-31", "MISS"), ("2022-03-31", "PUTS")):       # and what compares with that quarter
+            assert new[corrected] == (fixed, "first_seen"), corrected
+        job(engine).undo(plan_id(plan))
+        assert events() == old
+
     def test_the_drawer_says_which_holdings_are_unverified(self, engine, monkeypatch):
         from api.routers import actor_detail
 

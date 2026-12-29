@@ -5,6 +5,7 @@
   - After Codex's CHANGE at f27e2fb4 (row count, filing date and holder name can't see a same-day correction): `plan` saves a fingerprint of each quarter's stored rows and of the rebuild's record and rows; `apply` takes that file and compares both under lock. `undo` needs the quarter to be exactly what `apply` left and checks that the old rows came back.
   - The rebuild recorded no fingerprint, so a quarter with a row written by a later transaction than the rebuild's record (`xmin`) is left alone. Checked read-only on griddb 2026-12-29: 0 of 4,653.
   - After Codex's second read, at 9b5e5fc2: `apply` reads the rebuild's record again under the lock, and the rebuild records a quarter under that lock too.
+  - After Codex's third read, at 0e725d92: `people_events_pipeline` dates a 13F change that rests on a corrected position from the correction (basis `first_seen`), not from the filing. No `thirteen_f` event is stored in griddb yet (only `form4`, checked 2026-12-29).
   - GRID#1913 has a migration with the same parent (`holdings_rebuild_20261225`). Whichever merges second must move onto the other's revision first.
   - `sec_13f_live.py`: `_upsert_positions` takes the same advisory lock per filer-quarter, and writes nothing if the quarter then holds a ticker its caller did not see.
   - `api/routers/actor_detail.py`: each entry of `holders_top10` says `unverified`. The PWA does not show it.
