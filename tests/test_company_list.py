@@ -1,0 +1,254 @@
+"""The S&P 500 company list on permanent ids (GRID#1210): the reused tickers, renames, share classes, sectors by date,
+earnings nights, and refusals. Synthetic files only: no provider answer and no price is read here."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from analysis import company_list as L
+
+FILL = [f"Z{chr(65 + i // 26)}{chr(65 + i % 26)}Q" for i in range(495)]   # members that keep the count in range
+END = "2026-11-19"
+
+# symbol, company, first day in, first day out (None: still in)
+STAYS = [
+    ("FB", "Facebook", "2013-12-23", "2022-06-09"), ("META", "Meta Platforms", "2022-06-09", None),
+    ("BK", "Bank of New York Mellon", "2009-12-01", "2026-05-21"), ("BNY", "BNY", "2026-05-21", None),
+    ("MMC", "Marsh McLennan", "2009-12-01", "2026-01-14"), ("MRSH", "Marsh McLennan", "2026-01-14", None),
+    ("PARA", "Paramount Global", "2022-02-17", "2025-08-08"), ("GENZ", "Genzyme", "2009-12-01", "2011-04-04"),
+    ("BBT", "BB&T Corporation", "2009-12-01", "2019-12-09"), ("TFC", "Truist Financial", "2019-12-09", None),
+    ("LSI", "LSI Corporation", "2009-12-01", "2014-05-08"),
+]
+RENAMES = [("2022-06-09", "FB", "META"), ("2026-05-21", "BK", "BNY"), ("2026-01-14", "MMC", "MRSH"),
+           ("2019-12-09", "BBT", "TFC")]
+# cik, ticker, valid from, valid to
+HELD = [(1, "FB", "2012-05-18", "2022-06-08"), (1, "META", "2022-06-09", None), (2, "BK", "2006-01-03", "2026-05-20"),
+        (2, "BNY", "2026-05-21", None), (3, "MMC", "2006-01-03", "2026-01-13"), (3, "MRSH", "2026-01-14", None),
+        (4, "PARA", "2022-02-17", "2025-08-07"), (5, "GENZ", "2006-01-03", "2012-05-01"),
+        (6, "BBT", "2006-01-03", "2019-12-08"), (6, "TFC", "2019-12-09", None), (7, "LSI", "2006-01-03", "2014-06-01"),
+        *((90 + i, t, "2026-06-01", None) for i, t in enumerate(["FB", "BK", "MMC", "PARA", "GENZ", "BBT"])),
+        (99, "LSI", "2016-08-15", "2023-07-20")]
+# id, Tiingo's ticker, name, first bar, last bar. 9xx: the company that has the ticker now, trading before it took it.
+FILES = [(1, "META", "Meta Platforms Inc", "2012-05-18", END), (2, "BNY", "Bank Of New York Mellon Corp", "2009-01-02", END),
+         (3, "MRSH", "Marsh & McLennan Companies", "2009-01-02", END), (4, "PARA", "Paramount Global", "2009-01-02", "2025-08-06"),
+         (5, "GENZ", "Genzyme Corp", "2009-01-02", "2011-04-08"), (6, "TFC", "Truist Financial Corp", "2009-01-02", END),
+         (7, "LSI", "LSI Corp", "2009-01-02", "2014-05-06"),
+         (901, "FB", "Other FB", "2010-02-01", END), (902, "BK", "Other BK", "2010-02-01", END),
+         (903, "MMC", "Other MMC", "2010-02-01", END), (904, "PARA", "Other PARA", "2010-02-01", END),
+         (905, "GENZ", "Other GENZ", "2011-05-01", END), (906, "BBT", "Other BBT", "2010-02-01", END),
+         (907, "LSI", "Life Storage Inc", "2009-01-02", "2023-07-19")]
+
+
+def perma(n: int) -> str:
+    return f"US{n:012d}"
+
+
+def world(tmp: Path, stays=STAYS, renames=RENAMES, held=HELD, files=FILES, extra_changes=()) -> dict[str, Path]:
+    """The four input files. Every filler member has its own holder and file."""
+    days = sorted({"2009-12-01"} | {d for s in stays for d in s[2:] if d})
+    with (tmp / "history.csv").open("w") as fh:
+        fh.write("date,tickers\n")
+        for d in days:
+            now = FILL + [s for s, _, a, b in stays if a <= d and (b is None or d < b)]
+            fh.write(f'{d},"{",".join(now)}"\n')
+    with (tmp / "changes.csv").open("w") as fh:
+        fh.write("date,action,ticker,company,reason,related,note,source\n")
+        for s, name, a, _ in stays:
+            fh.write(f'{a},add,{s},"{name}",replacement,,,\n')
+        for d, old, new in renames:
+            fh.write(f"{d},remove,{old},,rename,{new},,\n{d},add,{new},,rename,{old},,\n")
+        fh.writelines(extra_changes)
+    every = [*held, *((1000 + i, t, "2006-01-03", None) for i, t in enumerate(FILL))]
+    with (tmp / "ids.jsonl").open("w") as fh:
+        for cik in sorted({h[0] for h in every}):
+            fh.write(json.dumps({"t": "sm", "cik": cik, "entity_id": f"sm_{cik}"}) + "\n")
+        for cik, t, a, b in every:
+            fh.write(json.dumps({"t": "si", "entity_id": f"sm_{cik}", "id_scheme": "ticker", "id_value": t,
+                                 "valid_from": a, "valid_to": b, "is_primary": True}) + "\n")
+    with (tmp / "files.jsonl").open("w") as fh:
+        for n, t, name, a, b in [*files, *((1000 + i, t, t, "2009-01-02", END) for i, t in enumerate(FILL))]:
+            fh.write(json.dumps({"perma": perma(n), "ticker": t, "name": name, "first": a, "last": b}) + "\n")
+    return {"history": tmp / "history.csv", "changes": tmp / "changes.csv", "identifiers": tmp / "ids.jsonl",
+            "files": tmp / "files.jsonl"}
+
+
+def built(tmp: Path, sectors=None, acceptance=None, **kw) -> L.CompanyList:
+    paths = world(tmp, **kw)
+    if sectors is not None:
+        (tmp / "sectors.in").write_text("".join(json.dumps(s) + "\n" for s in sectors))
+        paths["sectors"] = tmp / "sectors.in"
+    if acceptance is not None:
+        (tmp / "acc.in").write_text("".join(json.dumps(s) + "\n" for s in acceptance))
+        paths["acceptance"] = [tmp / "acc.in"]
+    L.build(**paths, out=tmp / "list")
+    return L.CompanyList(tmp / "list")
+
+
+def on(cl: L.CompanyList, symbol: str, day: str) -> dict:
+    return next(r for r in cl.members(day) if r["symbol"] == symbol)
+
+
+@pytest.mark.parametrize(("symbol", "days", "n"), [
+    ("FB", ("2013-12-23", "2018-03-01", "2022-06-08"), 1), ("BK", ("2010-01-04", "2020-06-01", "2026-05-20"), 2),
+    ("MMC", ("2010-01-04", "2020-06-01", "2026-01-13"), 3), ("PARA", ("2022-02-17", "2023-06-01", "2025-08-06"), 4),
+    ("GENZ", ("2010-01-04", "2011-04-01"), 5), ("BBT", ("2010-06-01", "2019-12-06"), 6),
+    ("LSI", ("2010-01-04", "2013-06-03", "2014-05-06"), 7)])
+def test_the_seven_reused_tickers_name_the_member_and_not_the_later_holder(tmp_path, symbol, days, n):
+    cl = built(tmp_path)
+    for day in days:
+        got = on(cl, symbol, day)
+        assert (got["status"], got["perma"], got["cik"]) == ("RESOLVED", perma(n), n), day
+        assert got["basis"] == "SEC+INDEX"
+        assert got["price_file"] == f"prices/{perma(n)}.csv"
+
+
+def test_a_day_has_every_member_once_and_a_rename_keeps_the_id(tmp_path):
+    cl = built(tmp_path)
+    before, after = cl.members("2022-06-08"), cl.members("2022-06-09")
+    assert len(before) == len({r["symbol"] for r in before}) == 495 + 5
+    assert {r["symbol"] for r in after} ^ {r["symbol"] for r in before} == {"FB", "META"}
+    assert on(cl, "META", "2022-06-09")["perma"] == perma(1)
+    assert len({r["perma"] for r in before}) == len(before)
+
+
+def test_one_route_alone_resolves_and_says_so(tmp_path):
+    """No SEC holder for GENZ: the log and the name tie it. A wrong name does not."""
+    held = [h for h in HELD if h[1] != "GENZ"]
+    assert on(built(tmp_path, held=held), "GENZ", "2010-01-04")["basis"] == "INDEX_NAME"
+    other = tmp_path / "b"
+    other.mkdir()
+    files = [(n, t, "Someone Else", a, b) if n == 5 else (n, t, name, a, b) for n, t, name, a, b in FILES]
+    got = on(built(other, held=held, files=files), "GENZ", "2010-01-04")
+    assert (got["status"], got["perma"]) == ("NOT_TIED_TO_A_FILE", None)
+
+
+def test_a_company_that_took_the_final_ticker_after_the_member_left_it_is_not_used(tmp_path):
+    """The member left the index as LSI, was renamed later, and a company trading all along took LSI: no guess."""
+    files = [(7, "NEWN", "LSI Corp", "2009-01-02", END), (907, "LSI", "LSI Corp", "2009-01-02", END),
+             *(f for f in FILES if f[1] != "LSI")]
+    held = [(7, "LSI", "2006-01-03", "2015-01-01"), (99, "LSI", "2015-02-01", None),
+            *(h for h in HELD if h[1] != "LSI")]
+    got = on(built(tmp_path, held=held, files=files), "LSI", "2010-01-04")
+    assert (got["status"], got["perma"]) == ("NOT_TIED_TO_A_FILE", None)
+
+
+def test_a_new_registrant_keeps_the_file_of_the_old_one(tmp_path):
+    """A holding-company change: the filer that held FB is not the filer that owns the META file today."""
+    held = [(1, "FB", "2012-05-18", "2022-06-08"), (11, "META", "2022-06-09", None),
+            *(h for h in HELD if h[1] not in ("FB", "META"))]
+    cl = built(tmp_path, held=held)
+    assert {k: on(cl, "FB", "2018-03-01")[k] for k in ("perma", "basis", "cik")} == {
+        "perma": perma(1), "basis": "INDEX", "cik": 1}
+    assert on(cl, "META", "2023-01-03")["cik"] == 11
+
+
+CLASSES = [*STAYS, ("UA.C", "Under Armour (Class C)", "2016-04-08", "2016-12-07"), ("UA", "Under Armour (Class A)", "2014-05-01", None),
+           ("UAA", "Under Armour (Class A)", "2016-12-07", None)]
+CLASS_CHANGES = ("2016-12-07,remove,UA.C,,rename,UA,,\n", "2016-12-07,add,UAA,,rename,UA,,\n")
+CLASS_HELD = [*HELD, (20, "UA", "2006-01-03", None), (20, "UAA", "2016-12-07", None), (20, "UAC", "2016-04-08", "2016-12-06")]
+
+
+def test_two_share_classes_that_swap_tickers_keep_their_own_files(tmp_path):
+    files = [*FILES, (21, "UAA", "Under Armour A", "2009-01-02", END), (22, "UA", "Under Armour C", "2016-03-24", END)]
+    cl = built(tmp_path, stays=CLASSES, extra_changes=CLASS_CHANGES, held=CLASS_HELD, files=files)
+    assert [on(cl, "UA", d)["perma"] for d in ("2015-06-01", "2016-06-01", "2017-06-01")] == [perma(21), perma(21), perma(22)]
+    assert on(cl, "UA.C", "2016-06-01")["perma"] == perma(22)
+    assert on(cl, "UAA", "2017-06-01")["perma"] == perma(21)
+
+
+def test_two_members_never_share_a_file(tmp_path):
+    """No class C file in the store: the class C member is refused, not given the class A file."""
+    files = [*FILES, (21, "UAA", "Under Armour A", "2009-01-02", END)]
+    cl = built(tmp_path, stays=CLASSES, extra_changes=CLASS_CHANGES, held=CLASS_HELD, files=files)
+    assert on(cl, "UAA", "2017-06-01")["perma"] == perma(21)
+    assert on(cl, "UA", "2017-06-01")["status"] == "SHARED_FILE"
+    for day in ("2015-06-01", "2016-06-01", "2017-06-01"):
+        ids = [r["perma"] for r in cl.members(day) if r["perma"]]
+        assert len(ids) == len(set(ids))
+
+
+def test_a_ticker_handed_to_an_acquirer_is_not_read_back(tmp_path):
+    """JCI: Tyco took Johnson Controls' ticker on 2016-09-06 while JCI stayed a member throughout."""
+    stays = [*STAYS, ("JCI", "Johnson Controls", "2009-12-01", None), ("TYC", "Tyco International", "2009-12-01", "2016-09-06")]
+    change = ("2016-09-06,remove,TYC,Tyco International,rename,JCI,,\n",)
+    held = [*HELD, (30, "JCI", "2006-01-03", "2016-09-05"), (31, "TYC", "2006-01-03", "2016-09-05"), (31, "JCI", "2016-09-06", None)]
+    tyco = (31, "JCI", "Johnson Controls International", "2009-01-02", END)
+    cl = built(tmp_path, stays=stays, extra_changes=change, held=held, files=[*FILES, tyco])
+    assert on(cl, "TYC", "2015-06-01")["perma"] == on(cl, "JCI", "2017-06-01")["perma"] == perma(31)
+    assert on(cl, "JCI", "2015-06-01")["perma"] is None
+    two = tmp_path / "b"
+    two.mkdir()
+    cl = built(two, stays=stays, extra_changes=change, held=held,
+               files=[*FILES, tyco, (30, "JCI", "Johnson Controls Inc", "2009-01-02", "2016-09-02")])
+    assert on(cl, "JCI", "2015-06-01")["perma"] == perma(30)
+
+
+def test_the_two_routes_disagreeing_is_refused(tmp_path):
+    held = [(6, "BBT", "2006-01-03", "2019-12-08"), (6, "OLDX", "2006-01-03", None), (66, "TFC", "2019-12-09", None),
+            *(h for h in HELD if h[0] != 6)]
+    files = [*FILES, (66, "OLDX", "Old X", "2009-01-02", END)]
+    assert on(built(tmp_path, held=held, files=files), "BBT", "2015-06-01")["status"] == "CONFLICT"
+
+
+def test_no_file_that_day_is_said(tmp_path):
+    files = [f for f in FILES if f[0] != 5]
+    assert on(built(tmp_path, files=files), "GENZ", "2010-01-04")["status"] == "NO_PRICE_FILE"
+
+
+def label(day: str, symbol: str, sector: str, rev: int = 1) -> dict:
+    return {"day": day, "symbol": symbol, "sector": sector, "revision": rev}
+
+
+def test_a_sector_is_the_label_seen_by_that_day_and_follows_the_company(tmp_path):
+    cl = built(tmp_path, sectors=[
+        label("2018-09-01", "FB", "Information Technology"), label("2018-10-01", "FB", "Communication Services"),
+        label("2022-06-20", "META", "Communication Services"), label("2018-09-01", "NOTIN", "Energy")])
+    got = {d: on(cl, "FB", d) for d in ("2018-08-31", "2018-09-30", "2018-10-01", "2019-06-03")}
+    assert [(g["sector"], g["sector_status"]) for g in got.values()] == [
+        (None, "NONE_YET"), ("Information Technology", "OK"), ("Communication Services", "OK"), ("Communication Services", "STALE")]
+    assert on(cl, "META", "2022-06-10")["sector"] == "Communication Services"   # carried over the rename, and stale
+    assert on(cl, "META", "2022-06-10")["sector_seen"] == "2018-10-01"
+    assert cl.summary["sector_labels_unused"] == 1
+
+
+def filing(acc: str, cik: int, at: str, items=("2.02",), form="8-K") -> dict:
+    return {"accession": acc, "ciks": [f"{cik:010d}"], "acceptance_utc": at, "items": list(items), "form": form}
+
+
+def test_earnings_nights_back_to_2010(tmp_path):
+    cl = built(tmp_path, acceptance=[
+        filing("a", 6, "2010-01-22T11:00:00Z"),        # Friday 06:00 New York: the night after Thursday
+        filing("b", 6, "2010-04-23T20:30:00Z"),        # Friday 16:30: the night runs to Monday
+        filing("c", 6, "2020-07-16T15:00:00Z"),        # 11:00, in the session
+        filing("d", 6, "2020-07-16T09:00:00Z", items=("5.02",)), filing("e", 6, "2020-07-16T09:00:00Z", form="8-K/A"),
+        filing("f", 4242, "2020-07-16T09:00:00Z")])
+    rows = cl.earnings("BBT", "2010-01-04")
+    assert [(r["accession"], r["session_before"], r["session_after"], r["when"]) for r in rows] == [
+        ("a", "2010-01-21", "2010-01-22", "overnight"), ("b", "2010-04-23", "2010-04-26", "overnight"),
+        ("c", "2020-07-15", "2020-07-16", "intraday")]
+    assert cl.earnings("TFC", "2021-01-04") == rows
+
+
+def test_outside_the_list_and_touched_files_are_refused(tmp_path):
+    cl = built(tmp_path)
+    for day in ("2009-12-31", "2026-11-20"):
+        with pytest.raises(L.CompanyListError):
+            cl.members(day)
+    with (tmp_path / "list" / "members.jsonl").open("a") as fh:
+        fh.write("\n")
+    with pytest.raises(L.CompanyListError, match="hash"):
+        L.CompanyList(tmp_path / "list")
+
+
+def test_every_row_equals_the_answer_asked_on_its_own_days(tmp_path):
+    """The stays are split at every day an answer can change: asking day by day gives the same thing."""
+    paths = world(tmp_path)
+    res = L.Resolver(L.Index(paths["history"], paths["changes"]), L.D1.Identity(paths["identifiers"]), L.load_files(paths["files"]))
+    rows = [r for r in L.member_rows(res, "2010-01-01", "2026-11-20") if r["symbol"] not in FILL]
+    for r in rows:
+        day = r["from"]
+        while day < r["until"]:
+            assert res.answer(r["symbol"], day).perma == r["perma"], (r["symbol"], day)
+            day = L._shift(day, 1)
