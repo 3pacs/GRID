@@ -1,6 +1,6 @@
 - 2026-12-29 claude, branch `claude/raw-sql-ledger-griddb-answers-20261229`, base origin/main dc62c6b4. Docs only: `migrations/RAW_SQL_LEDGER.md` now records what its ten read-only `scripts/migrations` queries returned on griddb on 2026-12-29. Nothing was run on any server by this change.
   - Source: check 13 in the vault report `00-Agent-Reports/2026-12-29/claude__i9precision__grid-twenty-read-only-checks-20261229.md`. The queries were not run again here.
   - Statuses are unchanged; they describe the repository.
-  - Seen in the answers, not acted on: `actor_id_map` covers 1,617,779 of 3,579,431 actors, and nothing but the hand-run file fills it.
+  - Seen in the answers, not acted on: `actor_id_map` has 1,617,779 rows and `actors` 3,579,431 (row counts, not matched coverage), and nothing but the hand-run file fills the map. `canvas_nodes` has both `id` and `node_id`, so the rename is not established. A valid `uq_raw_series_composite` does not show that the reindex was ever run.
   - Verified: `tests/test_raw_sql_migrations_ledger.py` and `tests/test_coordination_entries.py`.
   - Left: review, CI, merge coordinator, Anik's word.
