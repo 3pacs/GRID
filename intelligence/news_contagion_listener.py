@@ -80,8 +80,8 @@ def _emit_contagion_trigger(
     """Non-fatal SignalFired emit for a triggered news shock (SYNTH-38).
 
     ``strength`` is the shock magnitude (pattern-level confidence). The
-    resolved_node is used as the ticker hint so oracle_signals routes
-    the row into signal_sources under ``source_type='news_trigger'``.
+    resolved_node is used as the ticker hint. Only the journal handler
+    reads it; it does not reach Oracle (see ``contracts/router.py``).
     """
     try:
         from contracts.correlation import (
@@ -735,8 +735,8 @@ def run_once(
             continue
 
         # SYNTH-C / SYNTH-38 — non-fatal SignalFired fanout. Emits one
-        # ``contagion_trigger`` per persisted shock so downstream
-        # handlers (oracle_signals, journal) can pick it up.
+        # ``contagion_trigger`` per persisted shock for the
+        # journal handler.
         _emit_contagion_trigger(cand, prediction_id)
 
         fired += 1

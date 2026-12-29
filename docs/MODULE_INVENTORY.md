@@ -4603,11 +4603,6 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Functions:** `on_regime_transition`
 **Reads:** `__future__`, `contracts`, `json`, `loguru`, `sqlalchemy`, `typing`
 
-#### `contracts/handlers/oracle_signals.py` — 126 LOC
-**Docstring:** Oracle SignalFired fanout handler (SYNTH-24..27).
-**Functions:** `on_signal_fired`
-**Reads:** `__future__`, `contracts`, `datetime`, `json`, `loguru`, `sqlalchemy`, `typing`
-
 #### `contracts/handlers/oracle_weights.py` — 59 LOC
 **Docstring:** Oracle weight evolver handlers (SYNTH-20, SYNTH-23).
 **Functions:** `on_prediction_scored`, `on_postmortem_completed`
@@ -4623,9 +4618,9 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Functions:** `on_options_trade_outcome`
 **Reads:** `__future__`, `contracts`, `loguru`, `oracle`, `sqlalchemy`, `typing`
 
-#### `contracts/handlers/trust.py` — 249 LOC
+#### `contracts/handlers/trust.py` — 92 LOC
 **Docstring:** Trust scorer handlers for dispatched contract events.
-**Functions:** `on_prediction_scored`, `on_postmortem_completed`, `on_signal_fired`, `on_edge_validated`
+**Functions:** `on_prediction_scored`, `on_postmortem_completed`
 **Reads:** `__future__`, `contracts`, `intelligence`, `loguru`, `sqlalchemy`, `typing`
 
 #### `contracts/observability.py` — 107 LOC
