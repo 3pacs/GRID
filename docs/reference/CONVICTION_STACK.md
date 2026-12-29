@@ -98,10 +98,16 @@ expiry), with the private-use forecasts included. They are a measurement for the
   module names the tables, imports the module, or asks `fairly_graded_calls` for the
   private-use cohort.
 - A cell below the minimum coverage (30 calls, 20 days, 6 expiry months) is stored
-  without hits, excess or p, and a table constraint refuses a row that has them. The
-  route shows it as `available: false` with the reason and its coverage counts.
+  without hits, excess or p. A table constraint refuses a number without that coverage
+  or outside its range, and the reader checks the same again. The route shows such a
+  cell as `available: false` with the reason and its coverage counts. The constraint
+  holds a copy of the minimums; a test fails when they differ from the judge's, and
+  changing them needs a new migration.
 - A forecast made before the raw confidence was stored with it (#1939) carries no raw
   value. It sets the bar the others are compared with and never forms a cell.
 - The nightly job (`python -m intelligence.confidence_calibration`) runs the three
   builds in order: operational, `raw1:`, admin. The admin build replaces its cells in
-  one transaction; a failure keeps the previous ones and the job exits non-zero.
+  one transaction; a failure keeps the previous ones and the job exits non-zero. One
+  admin build runs at a time (an advisory lock held to its commit), and the route reads
+  the build, the count and the cells in one snapshot, so a response never mixes two
+  builds.

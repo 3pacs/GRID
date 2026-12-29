@@ -207,6 +207,12 @@ class TestBuild:
         assert ac.build_admin_cells(engine)["failed"]
         assert engine.cells == cells and engine.builds == builds
 
+    def test_a_build_takes_the_build_lock_before_it_reads_or_writes(self):
+        engine = _engine()
+        ac.build_admin_cells(engine)
+        assert engine.queries[0].startswith("SELECT pg_advisory_xact_lock(")
+        assert "oracle_predictions" in engine.queries[1]
+
     def test_the_summary_the_nightly_job_prints_holds_counts_only(self):
         summary = ac.build_admin_cells(_engine())
         assert all(isinstance(v, (bool, int)) for v in summary.values())
@@ -293,7 +299,35 @@ class TestReadPayload:
         engine = self._built(_engine(), self.NOW)
         engine.cells[("m", 0.60)]["hits"] = None
         [entry] = ac.read_admin_cells(engine, now=self.NOW)["entries"]
-        assert (entry["available"], entry["hit_rate"], entry["reason"]) == (False, None, "not measured by the last build")
+        assert (entry["available"], entry["hit_rate"], entry["reason"]) == \
+            (False, None, "the stored cell is not a valid measurement")
+
+    def test_a_small_cell_stored_as_measured_is_still_unavailable(self):
+        """The table refuses this row; the reader does not rely on that (Codex review of 628cc753)."""
+        engine = self._built(_engine(), self.NOW)
+        engine.cells[("m", 0.60)].update(calls=12, private=12, days=3, months=1, measured=True,
+                                         hits=9, excess=0.2, p=0.01, status="proven")
+        [entry] = ac.read_admin_cells(engine, now=self.NOW)["entries"]
+        assert (entry["available"], entry["status"]) == (False, "unavailable")
+        assert entry["reason"] == "below the minimum coverage: 12 of 30 calls, 3 of 20 days, 1 of 6 expiry months"
+        assert [entry[k] for k in ("judgement", "hits", "hit_rate", "excess_over_peers", "p")] == [None] * 5
+        assert entry["coverage"] == {"calls": 12, "private_use_calls": 12, "created_days": 3, "expiry_months": 1}
+
+    @pytest.mark.parametrize("bad", [{"p": 1.5}, {"p": float("nan")}, {"excess": 3.0}, {"excess": float("inf")},
+                                     {"hits": 241}, {"hits": -1}, {"measured": 1}, {"status": "certain"}])
+    def test_a_stored_number_out_of_range_is_not_shown(self, bad):
+        engine = self._built(_engine(), self.NOW)
+        engine.cells[("m", 0.60)].update(bad)
+        [entry] = ac.read_admin_cells(engine, now=self.NOW)["entries"]
+        assert (entry["available"], entry["hit_rate"], entry["p"], entry["judgement"]) == (False, None, None, None)
+        assert entry["reason"] == "the stored cell is not a valid measurement"
+
+    def test_the_three_reads_share_one_snapshot(self):
+        engine = self._built(_engine(), self.NOW)
+        engine.queries.clear()
+        ac.read_admin_cells(engine, now=self.NOW)
+        assert engine.queries[0] == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+        assert ["confidence_admin_builds" in q or "confidence_admin_cells" in q for q in engine.queries[1:]] == [True] * 3
 
     def test_a_missing_cell_is_a_reason_and_not_a_number(self):
         engine = self._built(_engine(), self.NOW)
@@ -494,6 +528,20 @@ def test_only_the_admin_module_asks_for_the_private_use_cohort(modules) -> None:
                 asks = len(node.args) > 2 or any(k.arg in ("include_private", None) for k in node.keywords)
                 callers.setdefault(rel, []).append(asks)
     assert callers == {"intelligence/raw_confidence.py": [False], "intelligence/admin_confidence.py": [True]}
+
+
+def test_the_table_constraint_carries_the_minimums_the_judge_uses() -> None:
+    """The migration's numbers are a frozen copy. A changed minimum needs a new migration, not a silent gap."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "confidence_admin_cells_20261229", REPO / "migrations/versions/confidence_admin_cells_20261229.py")
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    ddl = " ".join(migration.CELLS.split())
+    assert (f"measured AND calls >= {rc.MIN_CALLS} AND created_days >= {rc.MIN_CREATED_DAYS}"
+            f" AND expiry_months >= {rc.MIN_EXPIRY_MONTHS} AND") in ddl
+    assert "excess BETWEEN -1 AND 1" in ddl and "p BETWEEN 0 AND 1" in ddl and "hits BETWEEN 0 AND calls" in ddl
 
 
 def test_the_admin_module_writes_no_table_a_forecast_reads() -> None:

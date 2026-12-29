@@ -33,12 +33,19 @@ Why a separate table and not prefixed rows in ``confidence_reliability_curves``
 
 A cell below the minimum coverage (``raw_confidence.MIN_CALLS``,
 ``MIN_CREATED_DAYS``, ``MIN_EXPIRY_MONTHS``) is stored with no hits, excess or
-p, and a table constraint refuses a row that has them. The payload marks it
-unavailable with the reason (``docs/reference/AVAILABILITY_CONTRACT.md``).
+p, and a table constraint refuses a row that has them without that coverage.
+The payload marks it unavailable with the reason
+(``docs/reference/AVAILABILITY_CONTRACT.md``), and checks the coverage again
+itself, so a row that got in some other way is still not shown as a number.
+
+One build at a time: a build holds ``BUILD_LOCK`` until it commits. One
+snapshot per read: the payload's build, count and cells come from a single
+``REPEATABLE READ`` transaction, so they always describe the same build.
 """
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -62,6 +69,12 @@ from store.availability import freshness
 COHORT = "all_forecasts_private_use_included"
 SOURCE = "confidence_admin_cells"
 STALE_AFTER_DAYS = 2  # the build runs nightly
+BUILD_LOCK = "confidence_admin_cells.build"
+
+# Held to the end of the build's transaction (the house writer-lock form).
+_BUILD_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
+# First statement of a read: every later statement sees the same committed build.
+_ONE_SNAPSHOT_SQL = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
 
 _INSERT_CELL = """
 INSERT INTO confidence_admin_cells
@@ -119,14 +132,17 @@ def _cell_row(cell: Cell, built_at: datetime) -> dict[str, Any]:
 def build_admin_cells(engine: Engine, days: int = 365) -> dict[str, Any]:
     """Judge every raw-confidence cell over all forecasts and replace the stored cells, in one transaction.
 
-    A failure leaves the previous cells and adds no build row. The summary
-    holds counts only, because the nightly job prints it.
+    A failure leaves the previous cells and adds no build row. A second build
+    waits for the first, and takes its time after it has the lock, so build
+    times follow commit order. The summary holds counts only, because the
+    nightly job prints it.
     """
     summary: dict[str, Any] = {"failed": False, "calls": 0, "calls_with_raw": 0, "private_use_calls": 0,
                                "cells": 0, "measured_cells": 0, "proven_cells": 0}
-    built_at = datetime.now(timezone.utc)
     try:
         with engine.begin() as conn:
+            conn.execute(text(_BUILD_LOCK_SQL), {"key": BUILD_LOCK})
+            built_at = datetime.now(timezone.utc)
             calls = fairly_graded_calls(conn, days, include_private=True)
             rows = [_cell_row(cell, built_at) for cell in judge_cells(calls)]
             counts = {
@@ -161,7 +177,20 @@ def _thin_reason(calls: int, days: int, months: int) -> str:
                                  (months, MIN_EXPIRY_MONTHS, "expiry months"))
         if have < need
     ]
-    return "below the minimum coverage: " + ", ".join(short) if short else "not measured by the last build"
+    return ("below the minimum coverage: " + ", ".join(short) if short
+            else "the stored cell is not a valid measurement")
+
+
+def _is_a_measurement(row: Any) -> bool:
+    """Marked measured, with the minimum coverage and numbers in range. The table enforces the same."""
+    calls, days, months = int(row[3]), int(row[5]), int(row[6])
+    if row[7] is not True or None in (row[8], row[9], row[10]):
+        return False
+    if calls < MIN_CALLS or days < MIN_CREATED_DAYS or months < MIN_EXPIRY_MONTHS:
+        return False
+    hits, excess, p = int(row[8]), float(row[9]), float(row[10])
+    return (0 <= hits <= calls and math.isfinite(excess) and -1.0 <= excess <= 1.0
+            and math.isfinite(p) and 0.0 <= p <= 1.0 and row[11] in ("proven", "provisional"))
 
 
 def _entry(row: Any) -> dict[str, Any]:
@@ -171,8 +200,7 @@ def _entry(row: Any) -> dict[str, Any]:
         "model_name": row[0], "bucket_lower": float(row[1]), "bucket_upper": float(row[2]),
         "coverage": {"calls": calls, "private_use_calls": int(row[4]), "created_days": days, "expiry_months": months},
     }
-    measured = bool(row[7]) and None not in (row[8], row[9], row[10])
-    if not measured:
+    if not _is_a_measurement(row):
         return {**entry, "available": False, "status": "unavailable", "reason": _thin_reason(calls, days, months),
                 "judgement": None, "hits": None, "hit_rate": None, "excess_over_peers": None, "p": None}
     hits = int(row[8])
@@ -190,12 +218,14 @@ def read_admin_cells(
 ) -> dict[str, Any]:
     """The admin payload: the last build and its cells, ordered by model and bucket.
 
-    For an admin request only. Raises when the tables cannot be read; the route
-    answers 503.
+    For an admin request only. The three reads share one snapshot, so a build
+    that commits meanwhile cannot give this build's time to that build's cells.
+    Raises when the tables cannot be read; the route answers 503.
     """
     limit, offset = max(1, min(1000, int(limit))), max(0, int(offset))
     params = {"model": model, "limit": limit, "offset": offset}
     with engine.connect() as conn:
+        conn.execute(text(_ONE_SNAPSHOT_SQL))
         build = conn.execute(text(_LATEST_BUILD)).fetchone()
         total = int(conn.execute(text(_COUNT_CELLS), {"model": model}).scalar() or 0) if build else 0
         rows = conn.execute(text(_READ_CELLS), params).fetchall() if build else []

@@ -101,6 +101,13 @@ def _seed(engine: Engine, *, months: int = 8, private: str = "all", early: bool 
     return len(rows)
 
 
+def _second_engine(pg: Engine, settings: str = "") -> Engine:
+    """Another connection pool on the test's own schema."""
+    with pg.connect() as conn:
+        schema = conn.execute(text("SELECT current_schema()")).scalar()
+    return create_engine(pg.url, connect_args={"options": f"-c search_path={schema} {settings}".strip()})
+
+
 def _curves(engine: Engine) -> list[tuple]:
     with engine.connect() as conn:
         return [tuple(r) for r in conn.execute(text(
@@ -199,20 +206,93 @@ def test_calls_graded_early_or_made_late_teach_nothing(pg: Engine, left_out: dic
     assert (payload["available"], payload["total"]) == (True, 0) and payload["reason"]
 
 
-def test_the_table_refuses_a_small_cell_that_carries_a_number(pg: Engine):
-    insert = text(
-        "INSERT INTO confidence_admin_cells (model_name, bucket_lower, bucket_upper, calls, private_use_calls,"
-        " created_days, expiry_months, measured, hits, excess, p, status, built_at)"
-        " VALUES ('m', 0.6, 0.7, 12, 12, 3, 1, :measured, :hits, :excess, :p, :status, NOW())")
-    for bad in ({"measured": False, "hits": 9, "excess": None, "p": None, "status": "provisional"},
-                {"measured": False, "hits": None, "excess": 0.2, "p": None, "status": "provisional"},
-                {"measured": False, "hits": None, "excess": None, "p": None, "status": "proven"},
-                {"measured": True, "hits": None, "excess": 0.2, "p": 0.01, "status": "proven"},
-                {"measured": True, "hits": 13, "excess": 0.2, "p": 0.01, "status": "proven"}):
-        with pytest.raises(IntegrityError), pg.begin() as conn:
-            conn.execute(insert, bad)
+_INSERT_CELL = text(
+    "INSERT INTO confidence_admin_cells (model_name, bucket_lower, bucket_upper, calls, private_use_calls,"
+    " created_days, expiry_months, measured, hits, excess, p, status, built_at)"
+    " VALUES (:m, 0.6, 0.7, :calls, :calls, :days, :months, :measured, :hits, :excess, :p, :status, NOW())")
+_SMALL = {"calls": 12, "days": 3, "months": 1}
+_COVERED = {"calls": 40, "days": 25, "months": 7}
+_NO_NUMBER = {"measured": False, "hits": None, "excess": None, "p": None, "status": "provisional"}
+_NUMBER = {"measured": True, "hits": 9, "excess": 0.2, "p": 0.01, "status": "proven"}
+
+
+@pytest.mark.parametrize("bad", [
+    {**_SMALL, **_NUMBER},                                  # Codex review of 628cc753: marked measured, 12 calls
+    {**_COVERED, **_NUMBER, "calls": 29},                   # each minimum on its own
+    {**_COVERED, **_NUMBER, "days": 19},
+    {**_COVERED, **_NUMBER, "months": 5},
+    {**_SMALL, **_NO_NUMBER, "hits": 9},                    # not measured, yet a number
+    {**_SMALL, **_NO_NUMBER, "excess": 0.2},
+    {**_SMALL, **_NO_NUMBER, "p": 0.01},
+    {**_SMALL, **_NO_NUMBER, "status": "proven"},
+    {**_COVERED, **_NUMBER, "hits": None},                  # measured, yet a number missing
+    {**_COVERED, **_NUMBER, "hits": 41},                    # or out of its range
+    {**_COVERED, **_NUMBER, "p": 1.5},
+    {**_COVERED, **_NUMBER, "p": float("nan")},
+    {**_COVERED, **_NUMBER, "excess": -1.5},
+    {**_COVERED, **_NUMBER, "excess": float("inf")},
+])
+def test_the_table_refuses_a_number_without_the_coverage_or_out_of_range(pg: Engine, bad: dict):
+    with pytest.raises(IntegrityError), pg.begin() as conn:
+        conn.execute(_INSERT_CELL, {"m": "m", **bad})
+    assert _cells(pg) == []
+
+
+def test_the_table_takes_a_small_cell_without_a_number_and_a_covered_one_with(pg: Engine):
     with pg.begin() as conn:
-        conn.execute(insert, {"measured": False, "hits": None, "excess": None, "p": None, "status": "provisional"})
+        conn.execute(_INSERT_CELL, {"m": "small", **_SMALL, **_NO_NUMBER})
+        conn.execute(_INSERT_CELL, {"m": "covered", **_COVERED, **_NUMBER})
+    assert [(c[0], c[4]) for c in _cells(pg)] == [("covered", True), ("small", False)]
+
+
+def test_a_build_that_commits_during_a_read_does_not_mix_into_it(pg: Engine):
+    """The payload's build time, count and cells are one build's: here the one before the commit."""
+    from sqlalchemy import event
+
+    _seed(pg, private="all")
+    assert not ac.build_admin_cells(pg)["failed"]
+    old = ac.read_admin_cells(pg)
+    assert (old["total"], old["build"]["cells"]) == (1, 1)
+
+    other = _second_engine(pg)
+    committed: list[dict] = []
+
+    def _commit_a_build_after_the_first_read(conn, cursor, statement, parameters, context, executemany):
+        if "COUNT(*) FROM confidence_admin_cells" in statement and not committed:
+            with other.begin() as writer:  # every forecast gone: the new build has no cell
+                writer.execute(text("DELETE FROM oracle_predictions"))
+            committed.append(ac.build_admin_cells(other))
+
+    event.listen(pg, "before_cursor_execute", _commit_a_build_after_the_first_read)
+    try:
+        during = ac.read_admin_cells(pg)
+    finally:
+        event.remove(pg, "before_cursor_execute", _commit_a_build_after_the_first_read)
+        other.dispose()
+
+    assert committed == [{"failed": False, "calls": 0, "calls_with_raw": 0, "private_use_calls": 0,
+                          "cells": 0, "measured_cells": 0, "proven_cells": 0}]
+    assert {k: during[k] for k in ("as_of", "total", "entries", "build")} == \
+        {k: old[k] for k in ("as_of", "total", "entries", "build")}
+    after = ac.read_admin_cells(pg)
+    assert (after["total"], after["entries"], after["build"]["cells"]) == (0, [], 0) and after["as_of"] > old["as_of"]
+
+
+def test_a_second_build_waits_for_the_first(pg: Engine):
+    """While one transaction holds the build lock, another build cannot start; it changes nothing."""
+    _seed(pg)
+    assert not ac.build_admin_cells(pg)["failed"]
+    cells, builds = _cells(pg), ac.read_admin_cells(pg)["build"]
+
+    hurried = _second_engine(pg, "-c lock_timeout=300")
+    try:
+        with pg.begin() as holder:
+            holder.execute(text(ac._BUILD_LOCK_SQL), {"key": ac.BUILD_LOCK})
+            assert ac.build_admin_cells(hurried)["failed"]
+        assert _cells(pg) == cells and ac.read_admin_cells(pg)["build"] == builds
+        assert not ac.build_admin_cells(hurried)["failed"]  # free again once the holder is done
+    finally:
+        hurried.dispose()
 
 
 def test_before_the_first_build_the_payload_is_unavailable(pg: Engine):

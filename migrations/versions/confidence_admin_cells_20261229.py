@@ -17,8 +17,11 @@ Creates two empty tables. No existing table is read or changed.
 
 * ``confidence_admin_cells``: one row per model and raw-confidence bucket,
   replaced by each nightly build. A cell below the minimum coverage is stored
-  with ``measured = FALSE`` and no hits, excess or p; the constraint refuses a
-  row that says otherwise, so a small cell can never be read as a number.
+  with ``measured = FALSE`` and no hits, excess or p. The constraint refuses a
+  row that carries a number without the coverage (30 calls, 20 days, 6 expiry
+  months: ``intelligence.raw_confidence``'s minimums on the day this was
+  written, pinned to them by ``tests/test_admin_confidence.py``), or a number
+  outside its range, so a small cell can never be read as a number.
 * ``confidence_admin_builds``: one row per build, so an empty cell table can be
   told from a build that never ran.
 
@@ -53,8 +56,10 @@ CREATE TABLE IF NOT EXISTS confidence_admin_cells (
     built_at          TIMESTAMPTZ      NOT NULL,
     PRIMARY KEY (model_name, bucket_lower),
     CONSTRAINT confidence_admin_cells_small_cell_has_no_number CHECK (
-        (measured AND hits IS NOT NULL AND hits BETWEEN 0 AND calls
-                  AND excess IS NOT NULL AND p IS NOT NULL)
+        (measured AND calls >= 30 AND created_days >= 20 AND expiry_months >= 6
+                  AND hits IS NOT NULL AND hits BETWEEN 0 AND calls
+                  AND excess IS NOT NULL AND excess BETWEEN -1 AND 1
+                  AND p IS NOT NULL AND p BETWEEN 0 AND 1)
         OR (NOT measured AND hits IS NULL AND excess IS NULL AND p IS NULL
                          AND status = 'provisional')
     )
