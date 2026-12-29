@@ -292,7 +292,7 @@ def _stub_gateway(monkeypatch: pytest.MonkeyPatch, *, prediction_error: bool = F
     monkeypatch.setattr(dg, "_run_prediction", lambda e, t, h: (prediction, "oracle.predict failed: x" if prediction_error else None))
     monkeypatch.setattr(dg, "_run_red_team", lambda p, llm_client=None: (None, None, "red-team counterarguments unavailable"))
     monkeypatch.setattr(dg, "_run_provenance", lambda e, p, r: (provenance, "skipped — no prediction" if prediction_error else None))
-    monkeypatch.setattr(dg, "_run_pattern_library", lambda e, t: (None, 0.2, None))
+    monkeypatch.setattr(dg, "_run_pattern_library", lambda e, t, **kw: (None, 0.2, None))
     monkeypatch.setattr(
         dg, "_run_stress_test",
         lambda p: (None, None, None, "skipped — no provenance report") if p is None
