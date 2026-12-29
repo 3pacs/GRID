@@ -10,11 +10,13 @@ import json
 import os
 import signal
 import threading
+import time
 
 import pytest
 
 from scripts import worker
 from scripts import worker_drain_receipt as receipt
+from tests.worker_clock import own_clock
 
 
 class Clock:
@@ -242,7 +244,7 @@ def test_main_loop_claims_nothing_while_draining_and_reports_drained_after_the_j
 
     seen: list[dict] = []
     sleeps = {"n": 0}
-    real_sleep = worker.time.sleep
+    real_sleep = time.sleep
 
     def sleep(_seconds):
         sleeps["n"] += 1
@@ -258,7 +260,7 @@ def test_main_loop_claims_nothing_while_draining_and_reports_drained_after_the_j
             raise KeyboardInterrupt
         real_sleep(0.01)                               # let the pool mark the future done
 
-    monkeypatch.setattr(worker.time, "sleep", sleep)
+    own_clock(monkeypatch, sleep=sleep)
     worker.main()
 
     assert len(claims) == 1, "claimed again while draining"
@@ -326,7 +328,7 @@ def test_drain_arriving_mid_claim_admits_no_further_claim(monkeypatch, tmp_path,
     monkeypatch.setattr(worker.requests, "post", post)
     release = threading.Event()
     monkeypatch.setattr(worker, "run_claimed_job", lambda *a: release.wait(10))
-    real_sleep = worker.time.sleep
+    real_sleep = time.sleep
     seen: list[dict] = []
 
     def sleep(_seconds):
@@ -338,7 +340,7 @@ def test_drain_arriving_mid_claim_admits_no_further_claim(monkeypatch, tmp_path,
             raise KeyboardInterrupt
         real_sleep(0.01)
 
-    monkeypatch.setattr(worker.time, "sleep", sleep)
+    own_clock(monkeypatch, sleep=sleep)
     worker.main()
 
     assert claims == [False], "a claim was sent after the drain request arrived"
@@ -417,7 +419,7 @@ def test_resume_rewrites_the_status_file_and_claiming_restarts(monkeypatch, tmp_
         elif n["sleeps"] == 5:
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(worker.time, "sleep", sleep)
+    own_clock(monkeypatch, sleep=sleep)
     worker.main()
     # pass 1 claims; passes 2-3 drain (no claim); pass 4 writes the resumed state and claims again.
     assert seen[1][:2] == (True, True) and seen[2][:2] == (True, True)
