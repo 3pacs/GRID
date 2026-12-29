@@ -1,0 +1,6 @@
+- 2026-12-29 claude, branch `claude/r3-nvda-revenue-cash-bridge-20261229`, base origin/main dc62c6b4. Offline research module, companion file, tests and one note (Refs #1432).
+  - Why: criteria 2, 3, 5, 6 and 7 of #1432 were unbuilt. The income statement, balances and deferred revenue roll they need were already pinned in the SEC period fixtures.
+  - Change: `analysis/r3_nvda_bridge.py`, `docs/research/r3-nvda/revenue-cash-bridge-companion-v1.json`, `docs/research/r3-nvda/revenue-cash-bridge-v1.md`, `tests/test_r3_nvda_bridge.py`.
+  - Unchanged: frozen ledger v2, its scenarios, the #1206 cash artifact and the desk report. No fetch, database, schedule or live reader.
+  - Verified: companion reproduces from pinned bytes; new and existing R3 tests pass.
+  - Left: pin NVIDIA's Q3 10-Q (filed 2026-12-09) and build Q3; per-order delivery dollars are not disclosed in any ledger source.

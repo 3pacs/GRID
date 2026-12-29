@@ -1,0 +1,2049 @@
+{
+ "balances": {
+  "FY26": {
+   "accounts_receivable": {
+    "accession": "0001045810-26-000021",
+    "concept": "AccountsReceivableNetCurrent",
+    "filed": "2026-02-25",
+    "kind": "observed",
+    "period_end": "2026-01-25",
+    "period_start": null,
+    "value": 38466
+   },
+   "deferred_revenue_current": {
+    "accession": "0001045810-26-000021",
+    "concept": "ContractWithCustomerLiabilityCurrent",
+    "filed": "2026-02-25",
+    "kind": "observed",
+    "period_end": "2026-01-25",
+    "period_start": null,
+    "value": 1379
+   },
+   "deferred_revenue_long_term": {
+    "accession": "0001045810-26-000021",
+    "concept": "ContractWithCustomerLiabilityNoncurrent",
+    "filed": "2026-02-25",
+    "kind": "observed",
+    "period_end": "2026-01-25",
+    "period_start": null,
+    "value": 1193
+   },
+   "income_tax_payable_long_term": {
+    "accession": "0001045810-26-000021",
+    "concept": "AccruedIncomeTaxesNoncurrent",
+    "filed": "2026-02-25",
+    "kind": "observed",
+    "period_end": "2026-01-25",
+    "period_start": null,
+    "value": 3958
+   },
+   "taxes_payable_current": {
+    "accession": "0001045810-26-000021",
+    "concept": "TaxesPayableCurrent",
+    "filed": "2026-02-25",
+    "kind": "observed",
+    "period_end": "2026-01-25",
+    "period_start": null,
+    "value": 2669
+   }
+  },
+  "H1": {
+   "accounts_receivable": {
+    "accession": "0001045810-26-000075",
+    "concept": "AccountsReceivableNetCurrent",
+    "filed": "2026-08-26",
+    "kind": "observed",
+    "period_end": "2026-07-26",
+    "period_start": null,
+    "value": 63059
+   },
+   "deferred_revenue_current": {
+    "accession": "0001045810-26-000075",
+    "concept": "ContractWithCustomerLiabilityCurrent",
+    "filed": "2026-08-26",
+    "kind": "observed",
+    "period_end": "2026-07-26",
+    "period_start": null,
+    "value": 4616
+   },
+   "deferred_revenue_long_term": {
+    "accession": "0001045810-26-000075",
+    "concept": "ContractWithCustomerLiabilityNoncurrent",
+    "filed": "2026-08-26",
+    "kind": "observed",
+    "period_end": "2026-07-26",
+    "period_start": null,
+    "value": 1796
+   },
+   "income_tax_payable_long_term": {
+    "accession": "0001045810-26-000075",
+    "concept": "AccruedIncomeTaxesNoncurrent",
+    "filed": "2026-08-26",
+    "kind": "observed",
+    "period_end": "2026-07-26",
+    "period_start": null,
+    "value": 5602
+   },
+   "taxes_payable_current": {
+    "accession": "0001045810-26-000075",
+    "concept": "TaxesPayableCurrent",
+    "filed": "2026-08-26",
+    "kind": "observed",
+    "period_end": "2026-07-26",
+    "period_start": null,
+    "value": 5206
+   }
+  },
+  "Q1": {
+   "accounts_receivable": {
+    "accession": "0001045810-26-000052",
+    "concept": "AccountsReceivableNetCurrent",
+    "filed": "2026-05-20",
+    "kind": "observed",
+    "period_end": "2026-04-26",
+    "period_start": null,
+    "value": 40710
+   },
+   "deferred_revenue_current": {
+    "accession": "0001045810-26-000052",
+    "concept": "ContractWithCustomerLiabilityCurrent",
+    "filed": "2026-05-20",
+    "kind": "observed",
+    "period_end": "2026-04-26",
+    "period_start": null,
+    "value": 1714
+   },
+   "deferred_revenue_long_term": {
+    "accession": "0001045810-26-000052",
+    "concept": "ContractWithCustomerLiabilityNoncurrent",
+    "filed": "2026-05-20",
+    "kind": "observed",
+    "period_end": "2026-04-26",
+    "period_start": null,
+    "value": 1403
+   },
+   "income_tax_payable_long_term": {
+    "accession": "0001045810-26-000052",
+    "concept": "AccruedIncomeTaxesNoncurrent",
+    "filed": "2026-05-20",
+    "kind": "observed",
+    "period_end": "2026-04-26",
+    "period_start": null,
+    "value": 4830
+   },
+   "taxes_payable_current": {
+    "accession": "0001045810-26-000052",
+    "concept": "TaxesPayableCurrent",
+    "filed": "2026-05-20",
+    "kind": "observed",
+    "period_end": "2026-04-26",
+    "period_start": null,
+    "value": 10638
+   }
+  },
+  "Q2": {
+   "accounts_receivable": {
+    "accession": "0001045810-26-000075",
+    "concept": "AccountsReceivableNetCurrent",
+    "filed": "2026-08-26",
+    "kind": "observed",
+    "period_end": "2026-07-26",
+    "period_start": null,
+    "value": 63059
+   },
+   "deferred_revenue_current": {
+    "accession": "0001045810-26-000075",
+    "concept": "ContractWithCustomerLiabilityCurrent",
+    "filed": "2026-08-26",
+    "kind": "observed",
+    "period_end": "2026-07-26",
+    "period_start": null,
+    "value": 4616
+   },
+   "deferred_revenue_long_term": {
+    "accession": "0001045810-26-000075",
+    "concept": "ContractWithCustomerLiabilityNoncurrent",
+    "filed": "2026-08-26",
+    "kind": "observed",
+    "period_end": "2026-07-26",
+    "period_start": null,
+    "value": 1796
+   },
+   "income_tax_payable_long_term": {
+    "accession": "0001045810-26-000075",
+    "concept": "AccruedIncomeTaxesNoncurrent",
+    "filed": "2026-08-26",
+    "kind": "observed",
+    "period_end": "2026-07-26",
+    "period_start": null,
+    "value": 5602
+   },
+   "taxes_payable_current": {
+    "accession": "0001045810-26-000075",
+    "concept": "TaxesPayableCurrent",
+    "filed": "2026-08-26",
+    "kind": "observed",
+    "period_end": "2026-07-26",
+    "period_start": null,
+    "value": 5206
+   }
+  }
+ },
+ "built_at": "2026-12-29T22:26:54Z",
+ "coverage": {
+  "assumed": [
+   "tax rate on interest",
+   "receivable days held constant when splitting growth from payment speed"
+  ],
+  "known": {
+   "customer_prepayments_and_deferred_revenue_held": {
+    "accession": "0001045810-26-000075",
+    "kind": "observed",
+    "row_text": "Balance at end of period $ 6,412 $ 2,035",
+    "value": 6412
+   },
+   "h1_revenue": 177837,
+   "orders_over_one_year_not_yet_recognized": {
+    "accession": "0001045810-26-000075",
+    "concept": "RevenueRemainingPerformanceObligation",
+    "filed": "2026-08-26",
+    "kind": "observed",
+    "period_end": "2026-07-26",
+    "period_start": null,
+    "value": 3200
+   },
+   "share_paid_or_billed_before_recognition": 0.077987
+  },
+  "unknown": {
+   "gross_margin_by_product": {
+    "kind": "unknown",
+    "missing": [
+     "NVIDIA does not disclose it"
+    ],
+    "status": "UNAVAILABLE",
+    "value": null
+   },
+   "h1_revenue_traced_to_a_named_commitment": {
+    "kind": "unknown",
+    "missing": [
+     "a delivery lot with NVIDIA dollars"
+    ],
+    "status": "UNAVAILABLE",
+    "value": null
+   },
+   "how_long_slower_customer_payment_lasts": {
+    "kind": "unknown",
+    "missing": [
+     "receivables by payment term",
+     "due dates on the extended-term agreements"
+    ],
+    "status": "UNAVAILABLE",
+    "value": null
+   },
+   "ledger_drivers": 26,
+   "ledger_drivers_without_nvidia_dollars": 26,
+   "order_book_of_one_year_or_less": {
+    "kind": "unknown",
+    "missing": [
+     "NVIDIA does not disclose it"
+    ],
+    "status": "UNAVAILABLE",
+    "value": null
+   }
+  }
+ },
+ "inputs": {
+  "cash_reconciliation": {
+   "sha256": "f91269644600989380e6ec03dac43c9187b95232b8535557ca28d7c1934fd902"
+  },
+  "company_facts": {
+   "retrieved_at": "2026-11-07T21:07:18.747877+00:00",
+   "sha256": "19ef503a5770f5660964b3c3aea6937579d9b359da344afe6a9adf59c63d26ff"
+  },
+  "ledger_v2": {
+   "sha256": "c593b3975239a1c0ab6eff6acc4fd812f8b1f6d6c16536a6d8b11df3ff6c5dc6"
+  },
+  "q2_10q": {
+   "sha256": "318cab6d5d4180917258f9678db08e618ad37c233902ba9a3330fc2d05b63b82",
+   "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000075/nvda-20260726.htm"
+  }
+ },
+ "label": "Historical accounting bridge. Not a forecast, valuation or trade signal.",
+ "periods": {
+  "H1": {
+   "cash_timing": {
+    "cash_taxes_implied": {
+     "caveat": "An estimate. The 10-Q does not report income taxes paid; interest and penalties sit inside the payable and tax booked directly in equity is not removed.",
+     "formula": "tax expense - deferred tax - change in current and long-term tax payable",
+     "kind": "derived",
+     "value": 18237
+    },
+    "operating_cash_flow": {
+     "kind": "observed",
+     "value": 74421
+    },
+    "parts": {
+     "accounts_payable": {
+      "kind": "observed",
+      "persistence": "unknown",
+      "value": 4125
+     },
+     "customer_prepayments_and_deferred_revenue": {
+      "formula": "change in current and long-term deferred revenue",
+      "kind": "derived",
+      "persistence": "temporary",
+      "value": 3840
+     },
+     "earnings_before_working_capital": {
+      "formula": "net income plus noncash adjustments",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": 101585
+     },
+     "income_tax_accrued_not_yet_paid": {
+      "formula": "change in current taxes payable",
+      "kind": "derived",
+      "persistence": "temporary",
+      "value": 2537
+     },
+     "inventory": {
+      "kind": "observed",
+      "persistence": "unknown",
+      "value": -10204
+     },
+     "long_term_income_tax_payable": {
+      "formula": "change in long-term income tax payable",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": 1644
+     },
+     "other_accrued_liabilities": {
+      "formula": "accrued and long-term liability lines less the tax and deferred revenue parts",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": 1964
+     },
+     "receivables": {
+      "kind": "observed",
+      "persistence": "unknown",
+      "value": -24590
+     },
+     "supplier_prepayments_and_other_assets": {
+      "kind": "observed",
+      "persistence": "unknown",
+      "value": -6480
+     }
+    },
+    "status": "AVAILABLE"
+   },
+   "conventions": {
+    "fcfe": {
+     "formula": "operating cash flow - capex - principal payments + net borrowing",
+     "kind": "derived",
+     "value": 94791
+    },
+    "fcff": {
+     "formula": "operating cash flow - capex + after-tax interest expense - after-tax interest income",
+     "kind": "derived",
+     "value": 69396
+    },
+    "interest_tax_rate": {
+     "kind": "assumed",
+     "value": 0.165476,
+     "why": "interest taxed at the period's effective rate; the true marginal rate is not disclosed"
+    },
+    "issuer_free_cash_flow": {
+     "formula": "operating cash flow - capex - principal payments (NVIDIA's definition; neither FCFF nor FCFE)",
+     "kind": "derived",
+     "value": 69895
+    },
+    "stock_compensation_added_back": {
+     "kind": "observed",
+     "value": 3954
+    }
+   },
+   "operating_bridge": {
+    "derived": {
+     "effective_tax_rate": {
+      "formula": "income_tax_expense / pretax_income",
+      "kind": "derived",
+      "value": 0.165476
+     },
+     "gross_margin": {
+      "formula": "gross_profit / revenue",
+      "kind": "derived",
+      "value": 0.749557
+     },
+     "non_operating_share_of_pretax": {
+      "formula": "other_income_net / pretax_income",
+      "kind": "derived",
+      "value": 0.170709
+     },
+     "operating_margin": {
+      "formula": "operating_income / revenue",
+      "kind": "derived",
+      "value": 0.659424
+     }
+    },
+    "gross_margin_by_product": {
+     "kind": "unknown",
+     "missing": [
+      "NVIDIA does not disclose gross margin by product"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "lines": {
+     "cost_of_revenue": {
+      "accession": "0001045810-26-000075",
+      "concept": "CostOfRevenue",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 44538
+     },
+     "equity_gains": {
+      "accession": "0001045810-26-000075",
+      "concept": "GainLossOnInvestments",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 23707
+     },
+     "gross_profit": {
+      "accession": "0001045810-26-000075",
+      "concept": "GrossProfit",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 133299
+     },
+     "income_tax_expense": {
+      "accession": "0001045810-26-000075",
+      "concept": "IncomeTaxExpenseBenefit",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 23400
+     },
+     "interest_expense": {
+      "accession": "0001045810-26-000075",
+      "concept": "InterestExpenseNonoperating",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 329
+     },
+     "interest_income": {
+      "accession": "0001045810-26-000075",
+      "concept": "InvestmentIncomeInterest",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 1037
+     },
+     "net_income": {
+      "accession": "0001045810-26-000075",
+      "concept": "NetIncomeLoss",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 118010
+     },
+     "operating_expenses": {
+      "accession": "0001045810-26-000075",
+      "concept": "OperatingExpenses",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 16029
+     },
+     "operating_income": {
+      "accession": "0001045810-26-000075",
+      "concept": "OperatingIncomeLoss",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 117270
+     },
+     "other_income_net": {
+      "accession": "0001045810-26-000075",
+      "concept": "NonoperatingIncomeExpense",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 24140
+     },
+     "pretax_income": {
+      "accession": "0001045810-26-000075",
+      "concept": "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 141410
+     },
+     "research_and_development": {
+      "accession": "0001045810-26-000075",
+      "concept": "ResearchAndDevelopmentExpense",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 13375
+     },
+     "revenue": {
+      "accession": "0001045810-26-000075",
+      "concept": "Revenues",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 177837
+     },
+     "sales_general_admin": {
+      "accession": "0001045810-26-000075",
+      "concept": "SellingGeneralAndAdministrativeExpense",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-01-26",
+      "value": 2654
+     }
+    },
+    "rounding_gaps": {
+     "gross_profit": 0,
+     "net_income": 0,
+     "operating_expenses": 0,
+     "operating_income": 0,
+     "pretax_income": 0
+    },
+    "status": "AVAILABLE"
+   },
+   "period_end": "2026-07-26",
+   "period_start": "2026-01-26"
+  },
+  "Q1": {
+   "cash_timing": {
+    "cash_taxes_implied": {
+     "caveat": "An estimate. The 10-Q does not report income taxes paid; interest and penalties sit inside the payable and tax booked directly in equity is not removed.",
+     "formula": "tax expense - deferred tax - change in current and long-term tax payable",
+     "kind": "derived",
+     "value": 1157
+    },
+    "operating_cash_flow": {
+     "kind": "observed",
+     "value": 50344
+    },
+    "parts": {
+     "accounts_payable": {
+      "kind": "observed",
+      "persistence": "unknown",
+      "value": 2210
+     },
+     "customer_prepayments_and_deferred_revenue": {
+      "formula": "change in current and long-term deferred revenue",
+      "kind": "derived",
+      "persistence": "temporary",
+      "value": 545
+     },
+     "earnings_before_working_capital": {
+      "formula": "net income plus noncash adjustments",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": 46800
+     },
+     "income_tax_accrued_not_yet_paid": {
+      "formula": "change in current taxes payable",
+      "kind": "derived",
+      "persistence": "temporary",
+      "value": 7969
+     },
+     "inventory": {
+      "kind": "observed",
+      "persistence": "unknown",
+      "value": -4420
+     },
+     "long_term_income_tax_payable": {
+      "formula": "change in long-term income tax payable",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": 872
+     },
+     "other_accrued_liabilities": {
+      "formula": "accrued and long-term liability lines less the tax and deferred revenue parts",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": -406
+     },
+     "receivables_balance_vs_cash_flow_line": {
+      "formula": "cash-flow line less balance-sheet change",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": 1
+     },
+     "receivables_from_growth": {
+      "formula": "opening receivables x (revenue / prior-quarter revenue - 1), sign reversed",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": -7616
+     },
+     "receivables_from_slower_or_faster_payment": {
+      "formula": "balance change not explained by growth, sign reversed",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": 5372
+     },
+     "supplier_prepayments_and_other_assets": {
+      "kind": "observed",
+      "persistence": "unknown",
+      "value": -983
+     }
+    },
+    "status": "AVAILABLE"
+   },
+   "conventions": {
+    "fcfe": {
+     "kind": "unknown",
+     "missing": [
+      "ProceedsFromDebtNetOfIssuanceCosts for 2026-01-26..2026-04-26 in 0001045810-26-000052"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "fcff": {
+     "formula": "operating cash flow - capex + after-tax interest expense - after-tax interest income",
+     "kind": "derived",
+     "value": 48222
+    },
+    "interest_tax_rate": {
+     "kind": "assumed",
+     "value": 0.165687,
+     "why": "interest taxed at the period's effective rate; the true marginal rate is not disclosed"
+    },
+    "issuer_free_cash_flow": {
+     "formula": "operating cash flow - capex - principal payments (NVIDIA's definition; neither FCFF nor FCFE)",
+     "kind": "derived",
+     "value": 48554
+    },
+    "stock_compensation_added_back": {
+     "kind": "observed",
+     "value": 1928
+    }
+   },
+   "operating_bridge": {
+    "derived": {
+     "effective_tax_rate": {
+      "formula": "income_tax_expense / pretax_income",
+      "kind": "derived",
+      "value": 0.165687
+     },
+     "gross_margin": {
+      "formula": "gross_profit / revenue",
+      "kind": "derived",
+      "value": 0.749335
+     },
+     "non_operating_share_of_pretax": {
+      "formula": "other_income_net / pretax_income",
+      "kind": "derived",
+      "value": 0.234139
+     },
+     "operating_margin": {
+      "formula": "operating_income / revenue",
+      "kind": "derived",
+      "value": 0.655958
+     }
+    },
+    "gross_margin_by_product": {
+     "kind": "unknown",
+     "missing": [
+      "NVIDIA does not disclose gross margin by product"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "lines": {
+     "cost_of_revenue": {
+      "accession": "0001045810-26-000052",
+      "concept": "CostOfRevenue",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 20458
+     },
+     "equity_gains": {
+      "accession": "0001045810-26-000052",
+      "concept": "GainLossOnInvestments",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 15936
+     },
+     "gross_profit": {
+      "accession": "0001045810-26-000052",
+      "concept": "GrossProfit",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 61157
+     },
+     "income_tax_expense": {
+      "accession": "0001045810-26-000052",
+      "concept": "IncomeTaxExpenseBenefit",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 11582
+     },
+     "interest_expense": {
+      "accession": "0001045810-26-000052",
+      "concept": "InterestExpenseNonoperating",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 102
+     },
+     "interest_income": {
+      "accession": "0001045810-26-000052",
+      "concept": "InvestmentIncomeInterest",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 540
+     },
+     "net_income": {
+      "accession": "0001045810-26-000052",
+      "concept": "NetIncomeLoss",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 58321
+     },
+     "operating_expenses": {
+      "accession": "0001045810-26-000052",
+      "concept": "OperatingExpenses",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 7621
+     },
+     "operating_income": {
+      "accession": "0001045810-26-000052",
+      "concept": "OperatingIncomeLoss",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 53536
+     },
+     "other_income_net": {
+      "accession": "0001045810-26-000052",
+      "concept": "NonoperatingIncomeExpense",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 16367
+     },
+     "pretax_income": {
+      "accession": "0001045810-26-000052",
+      "concept": "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 69903
+     },
+     "research_and_development": {
+      "accession": "0001045810-26-000052",
+      "concept": "ResearchAndDevelopmentExpense",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 6321
+     },
+     "revenue": {
+      "accession": "0001045810-26-000052",
+      "concept": "Revenues",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 81615
+     },
+     "sales_general_admin": {
+      "accession": "0001045810-26-000052",
+      "concept": "SellingGeneralAndAdministrativeExpense",
+      "filed": "2026-05-20",
+      "kind": "observed",
+      "period_end": "2026-04-26",
+      "period_start": "2026-01-26",
+      "value": 1300
+     }
+    },
+    "rounding_gaps": {
+     "gross_profit": 0,
+     "net_income": 0,
+     "operating_expenses": 0,
+     "operating_income": 0,
+     "pretax_income": 0
+    },
+    "status": "AVAILABLE"
+   },
+   "period_end": "2026-04-26",
+   "period_start": "2026-01-26"
+  },
+  "Q2": {
+   "cash_timing": {
+    "cash_taxes_implied": {
+     "caveat": "An estimate. The 10-Q does not report income taxes paid; interest and penalties sit inside the payable and tax booked directly in equity is not removed.",
+     "formula": "tax expense - deferred tax - change in current and long-term tax payable",
+     "kind": "derived",
+     "value": 17081
+    },
+    "operating_cash_flow": {
+     "kind": "derived",
+     "value": 24077
+    },
+    "parts": {
+     "accounts_payable": {
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": 1915
+     },
+     "customer_prepayments_and_deferred_revenue": {
+      "formula": "change in current and long-term deferred revenue",
+      "kind": "derived",
+      "persistence": "temporary",
+      "value": 3295
+     },
+     "earnings_before_working_capital": {
+      "formula": "net income plus noncash adjustments",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": 54785
+     },
+     "income_tax_accrued_not_yet_paid": {
+      "formula": "change in current taxes payable",
+      "kind": "derived",
+      "persistence": "temporary",
+      "value": -5432
+     },
+     "inventory": {
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": -5784
+     },
+     "long_term_income_tax_payable": {
+      "formula": "change in long-term income tax payable",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": 772
+     },
+     "other_accrued_liabilities": {
+      "formula": "accrued and long-term liability lines less the tax and deferred revenue parts",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": 2370
+     },
+     "receivables_balance_vs_cash_flow_line": {
+      "formula": "cash-flow line less balance-sheet change",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": 2
+     },
+     "receivables_from_growth": {
+      "formula": "opening receivables x (revenue / prior-quarter revenue - 1), sign reversed",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": -7286
+     },
+     "receivables_from_slower_or_faster_payment": {
+      "formula": "balance change not explained by growth, sign reversed",
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": -15063
+     },
+     "supplier_prepayments_and_other_assets": {
+      "kind": "derived",
+      "persistence": "unknown",
+      "value": -5497
+     }
+    },
+    "status": "AVAILABLE"
+   },
+   "conventions": {
+    "fcfe": {
+     "kind": "unknown",
+     "missing": [
+      "a three-month debt proceeds line (the 10-Q reports six months only)"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "fcff": {
+     "formula": "operating cash flow - capex + after-tax interest expense - after-tax interest income",
+     "kind": "derived",
+     "value": 21175
+    },
+    "interest_tax_rate": {
+     "kind": "assumed",
+     "value": 0.165285,
+     "why": "interest taxed at the period's effective rate; the true marginal rate is not disclosed"
+    },
+    "issuer_free_cash_flow": {
+     "formula": "operating cash flow - capex - principal payments (NVIDIA's definition; neither FCFF nor FCFE)",
+     "kind": "derived",
+     "value": 21341
+    },
+    "stock_compensation_added_back": {
+     "kind": "derived",
+     "value": 2026
+    }
+   },
+   "operating_bridge": {
+    "derived": {
+     "effective_tax_rate": {
+      "formula": "income_tax_expense / pretax_income",
+      "kind": "derived",
+      "value": 0.165285
+     },
+     "gross_margin": {
+      "formula": "gross_profit / revenue",
+      "kind": "derived",
+      "value": 0.749753
+     },
+     "non_operating_share_of_pretax": {
+      "formula": "other_income_net / pretax_income",
+      "kind": "derived",
+      "value": 0.108703
+     },
+     "operating_margin": {
+      "formula": "operating_income / revenue",
+      "kind": "derived",
+      "value": 0.662371
+     }
+    },
+    "gross_margin_by_product": {
+     "kind": "unknown",
+     "missing": [
+      "NVIDIA does not disclose gross margin by product"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "lines": {
+     "cost_of_revenue": {
+      "accession": "0001045810-26-000075",
+      "concept": "CostOfRevenue",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 24079
+     },
+     "equity_gains": {
+      "accession": "0001045810-26-000075",
+      "concept": "GainLossOnInvestments",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 7771
+     },
+     "gross_profit": {
+      "accession": "0001045810-26-000075",
+      "concept": "GrossProfit",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 72142
+     },
+     "income_tax_expense": {
+      "accession": "0001045810-26-000075",
+      "concept": "IncomeTaxExpenseBenefit",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 11819
+     },
+     "interest_expense": {
+      "accession": "0001045810-26-000075",
+      "concept": "InterestExpenseNonoperating",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 227
+     },
+     "interest_income": {
+      "accession": "0001045810-26-000075",
+      "concept": "InvestmentIncomeInterest",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 496
+     },
+     "net_income": {
+      "accession": "0001045810-26-000075",
+      "concept": "NetIncomeLoss",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 59688
+     },
+     "operating_expenses": {
+      "accession": "0001045810-26-000075",
+      "concept": "OperatingExpenses",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 8408
+     },
+     "operating_income": {
+      "accession": "0001045810-26-000075",
+      "concept": "OperatingIncomeLoss",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 63734
+     },
+     "other_income_net": {
+      "accession": "0001045810-26-000075",
+      "concept": "NonoperatingIncomeExpense",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 7773
+     },
+     "pretax_income": {
+      "accession": "0001045810-26-000075",
+      "concept": "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 71507
+     },
+     "research_and_development": {
+      "accession": "0001045810-26-000075",
+      "concept": "ResearchAndDevelopmentExpense",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 7054
+     },
+     "revenue": {
+      "accession": "0001045810-26-000075",
+      "concept": "Revenues",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 96221
+     },
+     "sales_general_admin": {
+      "accession": "0001045810-26-000075",
+      "concept": "SellingGeneralAndAdministrativeExpense",
+      "filed": "2026-08-26",
+      "kind": "observed",
+      "period_end": "2026-07-26",
+      "period_start": "2026-04-27",
+      "value": 1354
+     }
+    },
+    "rounding_gaps": {
+     "gross_profit": 0,
+     "net_income": 0,
+     "operating_expenses": 0,
+     "operating_income": 0,
+     "pretax_income": 0
+    },
+    "status": "AVAILABLE"
+   },
+   "period_end": "2026-07-26",
+   "period_start": "2026-04-27"
+  }
+ },
+ "q1_to_q2_operating_cash_flow_swing": {
+  "kind": "derived",
+  "parts": {
+   "accounts_payable": -295,
+   "customer_prepayments_and_deferred_revenue": 2750,
+   "earnings_before_working_capital": 7985,
+   "income_tax_accrued_not_yet_paid": -13401,
+   "inventory": -1364,
+   "long_term_income_tax_payable": -100,
+   "other_accrued_liabilities": 2776,
+   "receivables_balance_vs_cash_flow_line": 1,
+   "receivables_from_growth": 330,
+   "receivables_from_slower_or_faster_payment": -20435,
+   "supplier_prepayments_and_other_assets": -4514
+  },
+  "total": -26267
+ },
+ "q3_partial": {
+  "operating_bridge": {
+   "kind": "unknown",
+   "missing": [
+    "pinned Q3 income statement"
+   ],
+   "status": "UNAVAILABLE",
+   "value": null
+  },
+  "period_end": "2026-10-25",
+  "period_start": "2026-07-27",
+  "receivables_from_growth": {
+   "formula": "as in cash_timing, against Q2",
+   "kind": "derived",
+   "value": -12860
+  },
+  "receivables_from_slower_or_faster_payment": {
+   "formula": "as in cash_timing, against Q2",
+   "kind": "derived",
+   "value": -5114
+  },
+  "reported": {
+   "accounts_receivable": {
+    "kind": "observed",
+    "quote": "\"Accounts receivable, net \\| 81,033\"",
+    "source_sha256": "699e2bf368f8a57fd056d7edb7d9d97f8abf4e57ec086fe988fd4933a169ef35",
+    "value": 81033,
+    "verification": "transcribed in post-report-q3fy27.md; source bytes are not pinned here"
+   },
+   "ar_cash_flow": {
+    "kind": "observed",
+    "quote": "\"Accounts receivable \\| (18,052)\" for Q3",
+    "source_sha256": "699e2bf368f8a57fd056d7edb7d9d97f8abf4e57ec086fe988fd4933a169ef35",
+    "value": -18052,
+    "verification": "transcribed in post-report-q3fy27.md; source bytes are not pinned here"
+   },
+   "cfo": {
+    "kind": "observed",
+    "quote": "Q3 OCF $48,253M",
+    "source_sha256": "699e2bf368f8a57fd056d7edb7d9d97f8abf4e57ec086fe988fd4933a169ef35",
+    "value": 48253,
+    "verification": "transcribed in post-report-q3fy27.md; source bytes are not pinned here"
+   },
+   "issuer_fcf": {
+    "kind": "observed",
+    "quote": "\"Free cash flow \\| \\| $ \\| 43,777",
+    "source_sha256": "699e2bf368f8a57fd056d7edb7d9d97f8abf4e57ec086fe988fd4933a169ef35",
+    "value": 43777,
+    "verification": "transcribed in post-report-q3fy27.md; source bytes are not pinned here"
+   },
+   "revenue": {
+    "kind": "observed",
+    "quote": "income statement \"Revenue \\| $ \\| 115,844\"",
+    "source_sha256": "699e2bf368f8a57fd056d7edb7d9d97f8abf4e57ec086fe988fd4933a169ef35",
+    "value": 115844,
+    "verification": "transcribed in post-report-q3fy27.md; source bytes are not pinned here"
+   }
+  },
+  "tax_and_other_timing": {
+   "kind": "unknown",
+   "missing": [
+    "pinned Q3 balance sheet and cash flow statement"
+   ],
+   "status": "UNAVAILABLE",
+   "value": null
+  }
+ },
+ "recognition": {
+  "drivers": [
+   {
+    "dedup_group": null,
+    "issuer": "Amazon.com, Inc.",
+    "ledger_id": "amzn-capex-guidance-2026",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "capacity_plan",
+    "stated_amount": {
+     "basis": "counterparty_capex",
+     "currency": "USD",
+     "units": "billions",
+     "value": 220
+    },
+    "stated_conditions": [
+     "\"approximately\"",
+     "same sentence in Q3 earnings release 8-K 0001018724-26-000038"
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Amazon.com, Inc. (AWS)",
+    "ledger_id": "amzn-openai-38b-nvda-gpus",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "purchase_commitment",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": "USD",
+     "units": "billions",
+     "value": 38
+    },
+    "stated_conditions": [
+     "NVIDIA GB200s and GB300s via EC2 UltraServers"
+    ]
+   },
+   {
+    "dedup_group": "anthropic-microsoft",
+    "issuer": "Microsoft Corporation (joint with NVIDIA and Anthropic)",
+    "ledger_id": "anthropic-azure-30b-nvda-1gw",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "purchase_commitment",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": "USD",
+     "units": "billions",
+     "value": 30
+    },
+    "stated_conditions": [
+     "\"Anthropic’s compute commitment will initially be up to one gigawatt of compute capacity with NVIDIA Grace Blackwell and Vera Rubin systems.\""
+    ]
+   },
+   {
+    "dedup_group": "anthropic-microsoft",
+    "issuer": "Anthropic PBC",
+    "ledger_id": "anthropic-s1a-microsoft-47.2b",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "purchase_commitment",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": "USD",
+     "units": "billions",
+     "value": 47.2
+    },
+    "stated_conditions": []
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Anthropic PBC",
+    "ledger_id": "anthropic-s1a-spacexai-120.5b",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "purchase_commitment",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": "USD",
+     "units": "billions",
+     "value": 120.5
+    },
+    "stated_conditions": []
+   },
+   {
+    "dedup_group": null,
+    "issuer": "CoreWeave, Inc.",
+    "ledger_id": "crwv-capex-guidance-fy2026",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "capacity_plan",
+    "stated_amount": {
+     "basis": "counterparty_capex",
+     "currency": "USD",
+     "units": "billions",
+     "value": null
+    },
+    "stated_conditions": []
+   },
+   {
+    "dedup_group": null,
+    "issuer": "CoreWeave, Inc.",
+    "ledger_id": "crwv-meta-21b-order",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "purchase_commitment",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": "USD",
+     "units": "billions",
+     "value": 21.0
+    },
+    "stated_conditions": [
+     "\"up to\""
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "CoreWeave, Inc.",
+    "ledger_id": "crwv-nvda-share-of-purchases-2025",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "delivery",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": null,
+     "units": "percent",
+     "value": 17
+    },
+    "stated_conditions": [
+     "\"all of the Graphics Processing Units (“GPUs”) used in our infrastructure today are NVIDIA GPUs\""
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "CoreWeave, Inc.",
+    "ledger_id": "crwv-openai-6.5b-order",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "purchase_commitment",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": "USD",
+     "units": "billions",
+     "value": 6.5
+    },
+    "stated_conditions": [
+     "\"up to\""
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "CoreWeave, Inc.",
+    "ledger_id": "crwv-rpo-20260930",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "order_backlog",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": "USD",
+     "units": "billions",
+     "value": 132.3
+    },
+    "stated_conditions": [
+     "\"all of the GPUs used in our infrastructure today are NVIDIA GPUs\" (Risk Factors)",
+     "$1.9B of deferred revenue reclassified to customer liabilities \"as contracts became cancellable during the quarter\""
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Deutsche Telekom AG",
+    "ledger_id": "dt-munich-expansion-202611",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "capacity_plan",
+    "stated_amount": {
+     "basis": "whole_project",
+     "currency": null,
+     "units": null,
+     "value": null
+    },
+    "stated_conditions": [
+     "adds NVIDIA Blackwell Ultra B300 systems; \"doubles the number of chips in this class\"",
+     "initial phase \"was fully booked just seven months later\""
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Alphabet Inc.",
+    "ledger_id": "goog-capex-guidance-2026",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "capacity_plan",
+    "stated_amount": {
+     "basis": "counterparty_capex",
+     "currency": "USD",
+     "units": "billions",
+     "value": null
+    },
+    "stated_conditions": [
+     "10-Q: \"In 2026, we expect to significantly increase, relative to 2025, our investment in our technical infrastructure\"",
+     "\"we started utilizing third-party compute capacity at the end of Q3 and will ramp usage in Q4\""
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Meta Platforms, Inc.",
+    "ledger_id": "meta-capex-guidance-2026",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "capacity_plan",
+    "stated_amount": {
+     "basis": "counterparty_capex",
+     "currency": "USD",
+     "units": "billions",
+     "value": null
+    },
+    "stated_conditions": [
+     "Earnings release (8-K 0001628280-26-066700): \"including principal payments on finance leases, to be in the range of $135-145 billion, narrowed from our prior outlook of $130-145 billion\""
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Microsoft Corporation",
+    "ledger_id": "msft-capex-guidance-cy2026",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "capacity_plan",
+    "stated_amount": {
+     "basis": "counterparty_capex",
+     "currency": "USD",
+     "units": "billions",
+     "value": 170
+    },
+    "stated_conditions": [
+     "\"approximately\"",
+     "H2 FY27 capex expected to accelerate \"primarily from CPUs, inclusive of higher memory and storage costs, and GPUs, as well as the 3P capacity deliveries that shifted to H2\""
+    ]
+   },
+   {
+    "dedup_group": "anthropic-nscale",
+    "issuer": "Nscale plc",
+    "ledger_id": "nscale-anthropic-44.6b-vr",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "purchase_commitment",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": "USD",
+     "units": "billions",
+     "value": 44.6
+    },
+    "stated_conditions": [
+     "dedicated GPU infrastructure at Monarch Compute Campus \"to support the deployment of NVIDIA Vera Rubin NVL72 GPUs\" across four tranches",
+     "Nscale \"required to use best efforts to obtain qualifying financing for the required GPU equipment and data center infrastructure within a specified period\"",
+     "\"up to\""
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Nscale plc",
+    "ledger_id": "nscale-microsoft-43.8b-sows",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "purchase_commitment",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": "USD",
+     "units": "billions",
+     "value": 43.8
+    },
+    "stated_conditions": [
+     "includes deployment of over 66,000 NVIDIA Vera Rubin NVL72 GPUs at SINES (Portugal) starting late 2027 and 12,600+ Grace Blackwell Ultra GPUs at SINES building 1"
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Nscale plc",
+    "ledger_id": "nscale-microsoft-sow-3.22b-terminated",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "cancellation",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": "USD",
+     "units": "billions",
+     "value": 3.22
+    },
+    "stated_conditions": [
+     "cause: at Loughton, UK \"the local power provider withdrew the connection date and the associated power allocation\"",
+     "Nscale \"remain[s] committed to both the Loughton project and the UK\""
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "OpenAI",
+    "ledger_id": "oai-2026-2gw-training",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "capacity_plan",
+    "stated_amount": {
+     "basis": "counterparty_commitment_to_nvidia",
+     "currency": null,
+     "units": "GW",
+     "value": 2
+    },
+    "stated_conditions": []
+   },
+   {
+    "dedup_group": null,
+    "issuer": "OpenAI",
+    "ledger_id": "oai-2026-3gw-inference",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "capacity_plan",
+    "stated_amount": {
+     "basis": "counterparty_commitment_to_nvidia",
+     "currency": null,
+     "units": "GW",
+     "value": 3
+    },
+    "stated_conditions": [
+     "context: \"building on Hopper and Blackwell systems already running at Microsoft, OCI, and CoreWeave\" (search rendering)"
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Oracle Corporation",
+    "ledger_id": "orcl-30b-annual-revenue-contract-2025",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "purchase_commitment",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": "USD",
+     "units": "billions",
+     "value": 30
+    },
+    "stated_conditions": []
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Oracle Corporation",
+    "ledger_id": "orcl-gpus-delivered-q1fy27",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "delivery",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": null,
+     "units": "units",
+     "value": 300000
+    },
+    "stated_conditions": []
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Oracle Corporation",
+    "ledger_id": "orcl-investor-day-capex-peak-20261028",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "capacity_plan",
+    "stated_amount": {
+     "basis": "counterparty_capex",
+     "currency": null,
+     "units": null,
+     "value": null
+    },
+    "stated_conditions": [
+     "\"Vendor financing, customer-provided hardware and customer prepayments are expected to reduce upfront cash requirements through the transition to positive free cash flow.\"",
+     "additional capital raises FY27-FY30 limited to $20B ($10B equity, $10B gross debt)"
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Oracle Corporation",
+    "ledger_id": "orcl-no-nvidia-named-negative",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "purchase_commitment",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": null,
+     "units": null,
+     "value": null
+    },
+    "stated_conditions": []
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Oracle Corporation",
+    "ledger_id": "orcl-rpo-20260831",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "order_backlog",
+    "stated_amount": {
+     "basis": "unknown",
+     "currency": "USD",
+     "units": "billions",
+     "value": 664
+    },
+    "stated_conditions": [
+     "Earnings release: \"Oracle booked more than $30 billion of additional AI cloud contracts in Q1\""
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Bloomberg (news)",
+    "ledger_id": "stargate-abilene-expansion-cancelled-202603",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_start",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "cancellation",
+    "stated_amount": {
+     "basis": "whole_project",
+     "currency": null,
+     "units": null,
+     "value": null
+    },
+    "stated_conditions": [
+     "Reported: Oracle says existing Abilene site remains on schedule; NVIDIA reportedly helped Crusoe re-lease unused capacity (possibly to Meta) incl. a reported $150M deposit (https://datacenterdynamics.com/en/news/oracleopenai-drop-plans-to-expand-flagship-abilene-stargate-site-meta-in-talks-to-pick-up-crusoe-capacity-with-nvidias-help)"
+    ]
+   },
+   {
+    "dedup_group": null,
+    "issuer": "Nscale plc",
+    "ledger_id": "stargate-uk-openai-withdrawal-202604",
+    "nvidia_revenue": {
+     "kind": "unknown",
+     "missing": [
+      "lot_id",
+      "period_end",
+      "nvidia_consideration",
+      "milestone",
+      "recognition_rule",
+      "cancellation_rights",
+      "scenario_assumption"
+     ],
+     "status": "UNAVAILABLE",
+     "value": null
+    },
+    "stage": "cancellation",
+    "stated_amount": {
+     "basis": "whole_project",
+     "currency": null,
+     "units": null,
+     "value": null
+    },
+    "stated_conditions": [
+     "Stargate UK announced 2025-09-16 \"in partnership with NVIDIA, Microsoft, and Open AI\""
+    ]
+   }
+  ],
+  "issuer_total": {
+   "deferred_revenue_roll": {
+    "additions": {
+     "accession": "0001045810-26-000075",
+     "kind": "observed",
+     "row_text": "Deferred revenue additions (1) 17,709 8,275",
+     "value": 17709
+    },
+    "closing": {
+     "accession": "0001045810-26-000075",
+     "kind": "observed",
+     "row_text": "Balance at end of period $ 6,412 $ 2,035",
+     "value": 6412
+    },
+    "opening": {
+     "accession": "0001045810-26-000075",
+     "kind": "observed",
+     "row_text": "Balance at beginning of period $ 2,572 $ 1,813",
+     "value": 2572
+    },
+    "recognized": {
+     "accession": "0001045810-26-000075",
+     "kind": "observed",
+     "row_text": "Revenue recognized (2) ( 13,869 ) ( 8,053 )",
+     "value": -13869
+    }
+   },
+   "from_customer_prepayments_and_deferred_revenue": {
+    "formula": "revenue recognized in the deferred revenue roll",
+    "kind": "derived",
+    "value": 13869
+   },
+   "not_through_deferred_revenue": {
+    "formula": "revenue less the deferred revenue part",
+    "kind": "derived",
+    "value": 163968
+   },
+   "period": "H1",
+   "revenue": {
+    "accession": "0001045810-26-000075",
+    "concept": "Revenues",
+    "filed": "2026-08-26",
+    "kind": "observed",
+    "period_end": "2026-07-26",
+    "period_start": "2026-01-26",
+    "value": 177837
+   }
+  },
+  "linked_to_ledger": {
+   "kind": "unknown",
+   "missing": [
+    "a delivery lot with NVIDIA dollars"
+   ],
+   "status": "UNAVAILABLE",
+   "value": null
+  }
+ },
+ "schema": "r3-nvda-bridge/1",
+ "unit": "USD millions",
+ "valuation_convention": {
+  "convention": "FCFF",
+  "frozen_v2_note": "Frozen v2 multiplies NVIDIA's own free cash flow, which already includes interest income, and then adds the cash that earns it. This companion does not change v2.",
+  "net_cash": {
+   "as_of": "2026-07-26",
+   "formula": "cash + marketable debt securities - total debt",
+   "kind": "derived",
+   "left_out": "equity stakes, operating leases and guarantees",
+   "parts": {
+    "cash": {
+     "accession": "0001045810-26-000075",
+     "concept": "CashAndCashEquivalentsAtCarryingValue",
+     "filed": "2026-08-26",
+     "kind": "observed",
+     "period_end": "2026-07-26",
+     "period_start": null,
+     "value": 22443
+    },
+    "marketable_debt_securities": {
+     "accession": "0001045810-26-000075",
+     "concept": "DebtSecuritiesCurrent",
+     "filed": "2026-08-26",
+     "kind": "observed",
+     "period_end": "2026-07-26",
+     "period_start": null,
+     "value": 34143
+    },
+    "total_debt": {
+     "accession": "0001045810-26-000075",
+     "concept": "LongTermDebt",
+     "filed": "2026-08-26",
+     "kind": "observed",
+     "period_end": "2026-07-26",
+     "period_start": null,
+     "value": 33366
+    }
+   },
+   "value": 23220
+  },
+  "rule": "Multiply FCFF only, then add net cash once. FCFE is shown for reference and never combined with net cash.",
+  "value_per_share": {
+   "kind": "unknown",
+   "missing": [
+    "a forward FCFF with evidence that it persists",
+    "a multiple with evidence",
+    "a qualified dated price",
+    "a share count at the valuation date"
+   ],
+   "status": "UNAVAILABLE",
+   "value": null
+  }
+ }
+}
