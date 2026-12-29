@@ -54,6 +54,17 @@ a trailing window by the same factor, which cannot change an above/below-MA
 comparison or a return's sign. Raw closes would turn a split inside the window
 into a false cross.
 
+Sessions. The rolling windows count rows, so "50-session average" is only true
+when every row is a session and no session is missing. A stored panel can break
+both: a vendor can serve a carried bar on a market holiday, and a ticker can
+lack one session's close. Pass ``sessions`` (the exchange's session dates, for
+example the pinned XNYS calendar) and the panel is put on exactly those rows
+before anything rolls: a row dated a day that is not a session is dropped, and
+a session with no row becomes an empty one, so a ticker missing a close has no
+50-session average until 50 full sessions follow, and counts as unobserved
+(lowering coverage) rather than averaging the wrong 50 days. Without
+``sessions`` the rows are taken as the caller supplied them.
+
 Bad input. A price that is present but not usable -- ``inf``, ``-inf``, zero
 or negative -- is treated as unobserved (so it lowers coverage) and counted in
 ``invalid_prices``; a zero previous close can therefore never produce an
@@ -91,7 +102,9 @@ boolean, ``RangeIndex`` (a frame built without an index) or an object index
 holding any number is never a session. Other strings (``"20260105"``,
 ``"Jan 5 2026"``), timedelta and period indexes are refused too.
 
-No writer: nothing stores these series in this change.
+The market-state record reads ``pct_above_50ma`` on the pinned XNYS sessions
+(``intelligence/regime/market_state.py``, ``breadth``). Nothing stores the other
+series.
 """
 
 from __future__ import annotations
@@ -294,6 +307,19 @@ def _session_frame(prices: pd.DataFrame, what: str) -> tuple[pd.DataFrame, pd.Da
     return clean, invalid_mask
 
 
+def _session_dates(sessions: Collection[date]) -> pd.DatetimeIndex:
+    """Sorted naive index of the caller's session dates; ``ValueError`` for a non-date or a repeat."""
+    if isinstance(sessions, (str, bytes)) or not isinstance(sessions, Collection):
+        raise ValueError(f"sessions must be a collection of datetime.date, got {type(sessions).__name__}")
+    days = list(sessions)
+    for d in days:
+        if not isinstance(d, date) or isinstance(d, datetime):
+            raise ValueError(f"sessions must hold datetime.date values, got {d!r}")
+    if len(set(days)) != len(days):
+        raise ValueError("sessions has a repeated date")
+    return pd.DatetimeIndex([pd.Timestamp(d) for d in sorted(days)])
+
+
 def _member_set(
     members: Collection[object], d: date, cache: dict[frozenset[str], frozenset[str]],
 ) -> frozenset[str]:
@@ -312,12 +338,19 @@ def compute_true_breadth_panel(
     members_on: MembersOn,
     as_of: date | None = None,
     min_coverage: float = MIN_MEMBER_COVERAGE,
+    sessions: Collection[date] | None = None,
 ) -> pd.DataFrame:
     """Breadth with coverage from a known-at-aligned daily close frame.
 
     ``prices``: index = session dates, columns = tickers. One output row per
     session at or before ``as_of`` (all sessions when ``as_of`` is None);
     columns :data:`BREADTH_COLUMNS`. A statistic is NaN when it is UNKNOWN.
+
+    ``sessions``: the exchange's session dates. When given, the output has one
+    row per listed session (at or before ``as_of``) and no other: price rows
+    dated outside the list are dropped and a listed session without a price row
+    is an empty row (see "Sessions" in the module text). ``ValueError`` for an
+    entry that is not a ``datetime.date`` or for a repeated date.
     """
     if as_of is not None and (not isinstance(as_of, date) or isinstance(as_of, datetime)):
         raise ValueError(f"as_of must be a datetime.date, got {as_of!r}")
@@ -328,6 +361,12 @@ def compute_true_breadth_panel(
         return pd.DataFrame(columns=BREADTH_COLUMNS)
 
     px, invalid = _session_frame(prices, "prices")
+    if sessions is not None:
+        wanted = _session_dates(sessions)
+        px = px.reindex(wanted)
+        invalid = invalid.reindex(wanted, fill_value=False)
+        if px.empty:
+            return pd.DataFrame(columns=BREADTH_COLUMNS)
     if as_of is not None:
         keep = px.index <= pd.Timestamp(as_of)
         px, invalid = px.loc[keep], invalid.loc[keep]

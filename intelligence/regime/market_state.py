@@ -93,7 +93,11 @@ from store.observations import MixedSourceError, PublicationLag, read_window_kno
 # market-state/7 = market-state/6 plus the ``treasury_events`` block (#1310, intelligence/regime/treasury_calendar.py):
 # the scheduled Treasury borrowing-estimate and quarterly refunding days, from Treasury's published schedule entered
 # by hand; day only, and only in a record dated after the day of entry. ``events`` and ``flow_events`` are unchanged.
-RECORD_RULE = "market-state/7"
+# market-state/8 = market-state/7 plus ``breadth`` (#1311): the share of S&P 500 members above their 50-session
+# average (features/true_breadth.py), from the members' stored TIINGO adjusted closes read known-at and put on the
+# pinned XNYS sessions. One receipt covers the whole member panel (``source_lineage["member_panel"]``). The member
+# list is a current view, and the receipt says so.
+RECORD_RULE = "market-state/8"
 FRESHNESS_RULE = "max-age/1"
 
 # ── Publication lags (modeled availability for backfilled history; late on purpose) ──
@@ -149,8 +153,6 @@ SOURCES: dict[str, str] = {"CBOE:VIX": "CBOE", "CBOE:VIX3M": "CBOE", "YF:TLT:adj
 PENDING: dict[str, str] = {
     "release_surprise": "actual minus consensus per scheduled release; GRID has no consensus source yet",
     "earnings_surprise": "mega-cap EPS actual vs estimate (FMP), read point in time",
-    "breadth": "share of S&P 500 members above their 50-session average: features/true_breadth.py computes it from a "
-               "known-at constituent price panel, which the record cannot read yet (#1311)",
 }
 
 
@@ -215,8 +217,11 @@ class _Reads:
     end-of-``as_of`` read, unchanged.
     """
 
-    def __init__(self, engine: Engine, as_of: date, lookback_days: int, known_by: datetime | None = None) -> None:
+    def __init__(self, engine: Engine, as_of: date, lookback_days: int, known_by: datetime | None = None,
+                 membership_path: Path | None = None) -> None:
         self.engine, self.as_of, self.lookback_days = engine, as_of, lookback_days
+        self.membership_path = membership_path
+        self.member_lineage: dict[str, Any] | None = None
         self.known_by = known_by.astimezone(timezone.utc) if known_by is not None else None
         self._memo: dict[str, Any] = {}
         self.kxfed_lineage: dict[str, Any] | None = None
@@ -323,6 +328,93 @@ class _Reads:
             df["obs_date"] = [x if isinstance(x, date) else date.fromisoformat(str(x)[:10]) for x in df["obs_date"]]
             self._memo["__gex__"] = df.set_index("obs_date").sort_index() if len(df) else df
         return self._memo["__gex__"]
+
+    def breadth_panel(self) -> pd.DataFrame:
+        """``features.true_breadth`` rows for the XNYS sessions of the breadth lookback, from member closes known at
+        ``as_of`` (or by ``known_by``).
+
+        Every ticker that was an S&P 500 member on any day of the lookback is read once, as ``YF:<T>:adj_close`` from
+        TIINGO only, with the same next-business-day modeled lag as the record's other daily closes. The closes are
+        put on the pinned XNYS sessions before anything rolls: a stored row dated a closed day is dropped (and
+        counted in the receipt), and a session a ticker has no close for stays empty, so that ticker has no
+        50-session average until 50 full sessions follow. ``self.member_lineage`` is the one receipt for the panel.
+        """
+        if "__breadth__" not in self._memo:
+            from features import true_breadth as TB
+            from ingestion.altdata.finra_dix import MEMBERSHIP_PATH, Membership
+
+            start = self.as_of - timedelta(days=BREADTH_LOOKBACK_DAYS)
+            path = self.membership_path or MEMBERSHIP_PATH
+            receipt: dict[str, Any] = {
+                "schema": MEMBER_PANEL_SCHEMA, "status": "unreadable", "as_of": self.as_of.isoformat(),
+                **({"as_of_ts": self.known_by.isoformat()} if self.known_by is not None else {}),
+                "start": start.isoformat(), "series": "YF:<T>:adj_close", "source_filter": MEMBER_CLOSE_SOURCE,
+                "publication_policy": asdict(_NEXT_BD) | {"release_overrides": [], "unpublished_dates": []},
+                "pit_qualified": False,
+            }
+            self.member_lineage = receipt
+            raw = path.read_bytes()
+            doc = json.loads(raw)
+            membership = Membership(doc)
+            receipt["membership"] = {
+                "file": "config/sp500_membership.json" if self.membership_path is None else path.name,
+                "sha256": hashlib.sha256(raw).hexdigest(), "version": doc.get("version"),
+                "base_date": membership.base_date, "covers_to": membership.covers_to,
+                "checked_through": membership.checked_through, "view": "current",
+                "limitation": MEMBERSHIP_LIMITATION,
+            }
+            _, _, days, calendar_id = xnys_sessions()
+            sessions = [d for d in days if start <= d <= self.as_of]
+            on_session = set(sessions)
+            members = sorted(membership.union(start, self.as_of))
+            columns: dict[str, pd.Series] = {}
+            digest, bases = hashlib.sha256(), Counter()
+            rows = off_rows = 0
+            off_dates: set[date] = set()
+            series = {member: member_series_id(member) for member in members}
+            read: dict[str, list] = {}
+            with self.engine.connect() as conn:
+                for sid in series.values():
+                    read[sid] = read_window_known_at(conn, sid, as_of=self.as_of, lag=_NEXT_BD,
+                                                     source=MEMBER_CLOSE_SOURCE, start=start, **self._cut_kw())
+            for member in members:
+                sid = series[member]
+                kept: dict[date, float] = {}
+                for o in read[sid]:
+                    if o.value is None:
+                        continue
+                    if o.obs_date not in on_session:
+                        off_rows += 1
+                        off_dates.add(o.obs_date)
+                        continue
+                    kept[o.obs_date] = float(o.value)
+                    bases[o.known_at_basis or "unknown"] += 1
+                    digest.update(json.dumps(
+                        [sid, o.obs_date.isoformat(), float(o.value), o.source,
+                         o.pull_timestamp.isoformat() if o.pull_timestamp else None,
+                         o.known_at.isoformat() if o.known_at else None, o.known_at_basis],
+                        separators=(",", ":")).encode() + b"\n")
+                if kept:
+                    columns[member] = pd.Series(kept, dtype=float)
+                    rows += len(kept)
+            frame = pd.DataFrame(columns, index=sessions, dtype=float)
+            panel = TB.compute_true_breadth_panel(frame, members_on=TB.sp500_members_on(path), as_of=self.as_of,
+                                                  sessions=sessions)
+            receipt.update({
+                "status": "read", "calendar": calendar_id, "sessions": len(sessions),
+                "first_session": sessions[0].isoformat() if sessions else None,
+                "last_session": sessions[-1].isoformat() if sessions else None,
+                "members_read": len(members), "members_with_rows": len(columns), "rows": rows,
+                "selected_rows_sha256": digest.hexdigest(),
+                "row_hash_fields": ["series_id", "obs_date", "value", "source", "pull_timestamp", "known_at",
+                                    "known_at_basis"],
+                "row_hash_order": "member ticker, then obs_date; one JSON array per line",
+                "known_at_basis_counts": dict(sorted(bases.items())),
+                "off_session_rows_dropped": {"rows": off_rows, "dates": [d.isoformat() for d in sorted(off_dates)][-5:]},
+                "latest_session": _breadth_row(panel),
+            })
+            self._memo["__breadth__"] = panel
+        return self._memo["__breadth__"]
 
     def spy(self) -> pd.Series:
         """SPY closes known at ``as_of``, one basis per record.
@@ -436,6 +528,42 @@ def stock_bond_correlation(spy: pd.Series, bond: pd.Series, window: int = STOCK_
     r = both.pct_change().dropna()
     c = r["s"].rolling(window, min_periods=window).corr(r["b"])
     return c[np.isfinite(c.to_numpy())].astype(float)
+
+
+BREADTH_MA_SESSIONS = 50       # features/true_breadth.py's pct_above_50ma
+BREADTH_LOOKBACK_DAYS = 480    # 252 sessions of baseline + the 50-session average + holidays, in calendar days
+MEMBER_CLOSE_SOURCE = "TIINGO"
+MEMBER_PANEL_SCHEMA = "market-state-member-panel/1"
+MEMBERSHIP_LIMITATION = ("the member file keeps only its newest state: it does not say what it listed on an earlier "
+                         "day, and a change its source lists late rewrites days already read. A read that grades a "
+                         "past decision cannot prove these were the members GRID knew then.")
+
+
+def member_series_id(member: str) -> str:
+    """The stored adjusted-close series of a membership-file ticker (``BRK.B`` -> ``YF:BRK-B:adj_close``)."""
+    from ingestion.tiingo_pull import sp500_tiingo_symbol
+
+    return f"YF:{sp500_tiingo_symbol(member)}:adj_close"
+
+
+def _breadth_row(panel: pd.DataFrame) -> dict[str, Any] | None:
+    """The newest session's member counts, coverage and reason: why breadth is or is not known there."""
+    if panel.empty:
+        return None
+    row = panel.iloc[-1]
+
+    def num(key: str) -> float | None:
+        v = row[key]
+        return None if pd.isna(v) else round(float(v), 6)
+
+    return {"session": panel.index[-1].isoformat(), "members": int(row["members"]),
+            "observed_50ma": None if pd.isna(row["observed_50ma"]) else int(row["observed_50ma"]),
+            "coverage_50ma": num("coverage_50ma"), "pct_above_50ma": num("pct_above_50ma"),
+            "status": row["status"], "reason": row["reason"] if isinstance(row["reason"], str) else None}
+
+
+def _breadth(r: "_Reads") -> pd.Series:
+    return r.breadth_panel()["pct_above_50ma"].astype(float).dropna()
 
 
 def _vrp(r: "_Reads") -> pd.Series:
@@ -857,6 +985,10 @@ VARIABLES: list[VarSpec] = [
     VarSpec("stock_bond_corr", "cross_asset", "daily_fast", _stock_bond,
             "60-session correlation of SPY and TLT daily returns",
             "YF:TLT:adj_close (TIINGO); positive = stocks and bonds move together, negative = bonds hedge"),
+    VarSpec("breadth", "breadth", "daily_fast", _breadth,
+            "share of S&P 500 members above their 50-session average (0 to 1)",
+            "members' TIINGO adjusted closes on XNYS sessions; unknown below 95% member coverage; the member list "
+            "is a current view (source_lineage.member_panel)"),
     VarSpec("short_volume_ratio", "flow", "daily_fast", _level("finra:short_volume_agg:market_ratio"),
             "short / total off-exchange volume, all symbols", "FINRA aggregate; GRID history from 2025-11"),
     VarSpec("dix", "flow", "daily_fast", _level("finra:dix_sp500"),
@@ -948,6 +1080,8 @@ MAX_AGE: dict[str, MaxAge] = {
     # Their newest date is the newest date every leg has; VIX and TLT are posted the next business day.
     "variance_risk_premium": _NEXT_SESSION,
     "stock_bond_corr": _NEXT_SESSION,
+    # Member closes are pulled the evening of the session or the next morning, like TLT.
+    "breadth": _NEXT_SESSION,
     "short_volume_ratio": _NEXT_SESSION,
     "dix": _NEXT_SESSION,
     "dix_change_5d": _NEXT_SESSION,
@@ -1174,7 +1308,8 @@ _DESK_DB_FROM_SETTINGS: Any = object()
 
 def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, list[date]] | None = None,
                          known_by: datetime | None = None,
-                         desk_state_db: str | None = _DESK_DB_FROM_SETTINGS) -> MarketState:
+                         desk_state_db: str | None = _DESK_DB_FROM_SETTINGS,
+                         membership_path: Path | None = None) -> MarketState:
     """Every variable in :data:`VARIABLES` at ``as_of``, standardized against its own trailing baseline.
 
     ``known_by`` (timezone-aware, before the end of ``as_of``'s UTC day) is an exact availability cutoff: only inputs
@@ -1184,6 +1319,8 @@ def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, lis
     ``desk_state_db``: the desk-state SQLite file for the ``sectors`` group (#1417). By default it is
     ``GRID_DESK_STATE_DB`` from settings; None means not configured. Either way a missing file leaves the group
     unavailable and the record still builds.
+
+    ``membership_path``: the S&P 500 member file ``breadth`` reads (``config/sp500_membership.json`` by default).
     """
     if known_by is not None:
         if known_by.utcoffset() is None:
@@ -1191,7 +1328,7 @@ def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, lis
         if known_by.astimezone(timezone.utc) >= datetime.combine(as_of + timedelta(days=1), time(0), tzinfo=timezone.utc):
             raise ValueError(f"known_by {known_by.isoformat()} must be before the end of as_of {as_of}")
     sessions_after(as_of, as_of)  # fail before any read when as_of is outside the pinned XNYS calendar
-    reads = _Reads(engine, as_of, LOOKBACK_DAYS, known_by=known_by)
+    reads = _Reads(engine, as_of, LOOKBACK_DAYS, known_by=known_by, membership_path=membership_path)
     state = MarketState(as_of=as_of, freshness_calendar=xnys_sessions()[3])
     for spec in VARIABLES:
         window, min_obs = window_for(spec.cadence)
@@ -1261,7 +1398,9 @@ def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, lis
         "schema": "market-state-source-lineage/1", "status": "partial", "pit_qualified": False,
         "raw_series": reads.raw_lineage,
         "kxfed": reads.kxfed_lineage,
+        "member_panel": reads.member_lineage,
         "unqualified_read_paths": ["ALFRED vintage selection/capture", "dealer-gamma capture",
+                                   "S&P 500 member list (a current view: the file keeps only its newest state)",
                                    "SPY resolved/raw selected window", "calendar publication/capture",
                                    "KXFED row availability (a proxy: no row records when its commit became visible)",
                                    ("desk_state row availability (computed_at is the desk writer's own clock, "
@@ -1440,6 +1579,8 @@ CUTOFF_READS = {
              "raw_payload all_strikes, never the value column (intelligence/regime/policy_path.py)",
     "desk_state": "the desk row's computed_at at or before the cutoff (the sectors group, #1417); the writer's own "
                   "clock, not proof of visibility; only the row for the session or the one before it",
+    "sp500_membership": "not cut: the member file keeps no history, so breadth under a cutoff uses the members the "
+                        "file lists now; the member closes are raw_series rows and are cut as above",
     "resolved_series": "not read: it keeps no write clock (the resolver stamps release_date with the raw pull "
                        "date), so SPY comes from YF:SPY:close by pull_timestamp, the record's own fallback basis",
 }

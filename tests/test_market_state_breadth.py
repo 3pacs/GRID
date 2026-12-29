@@ -1,0 +1,319 @@
+"""market-state/8 ``breadth`` (#1311): the share of S&P 500 members above their 50-session average, in the record.
+
+Fixture: the SQLite ``raw_series`` of ``tests/test_market_state.py`` plus TIINGO ``YF:<T>:adj_close`` rows for a
+made-up 21-name index, and a member file written for the test. Every price is made up; nothing reads a real one.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from sqlalchemy import text
+
+from features import true_breadth as TB
+from intelligence.regime import market_state as M
+from tests.test_market_state import AS_OF, BACKFILL, CAL, _ins, _seed
+from tests.test_market_state import engine  # noqa: F401  (fixture)
+
+TIINGO = 4
+MEMBERS = [f"M{i:02d}" for i in range(20)] + ["BRK.B"]
+LEFT, JOINED, CHANGE_DAY = "M19", "NEW", date(2025, 5, 1)
+SESSIONS = [d for d in M.xnys_sessions()[2] if d <= AS_OF][-200:]      # 2024-08-22 .. 2025-06-10
+MEMORIAL_DAY = date(2025, 5, 26)                                       # a weekday the exchange was closed
+
+
+def _price(i: int, k: int) -> float:
+    """Member ``i``'s close on session ``k``: its own slow wave, so the share above the average moves day to day."""
+    return 100.0 + 10.0 * math.sin(k / (6.0 + i) + i) + 0.01 * k
+
+
+def _member_file(tmp_path: Path, **over: object) -> Path:
+    doc = {"version": "sp500-membership/1", "base_date": "2024-01-02", "base_members": MEMBERS,
+           "changes": [{"date": CHANGE_DAY.isoformat(), "add": [JOINED], "remove": [LEFT]}],
+           "covers_to": CHANGE_DAY.isoformat(), "checked_through": "2025-06-10", **over}
+    path = tmp_path / "members.json"
+    path.write_text(json.dumps(doc))
+    return path
+
+
+def _seed_members(engine, *, skip: dict[str, set[date]] | None = None, ts: datetime = BACKFILL) -> None:  # noqa: F811
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO source_catalog (id, name) VALUES (:i, 'TIINGO')"), {"i": TIINGO})
+    rows = []
+    for i, m in enumerate(MEMBERS + [JOINED]):
+        for k, d in enumerate(SESSIONS):
+            if skip and d in skip.get(m, set()):
+                continue
+            rows.append({"s": M.member_series_id(m), "src": TIINGO, "d": d, "ts": ts, "v": _price(i, k)})
+    _ins(engine, rows)
+
+
+def _expected_share(day: date, skip: dict[str, set[date]] | None = None) -> tuple[float, int]:
+    """(share above the 50-session average, members observed) on ``day``, computed here from the made-up prices."""
+    k = SESSIONS.index(day)
+    names = [m for m in MEMBERS if m != LEFT] + [JOINED] if day >= CHANGE_DAY else MEMBERS
+    order = MEMBERS + [JOINED]
+    above = seen = 0
+    for m in names:
+        window = SESSIONS[k - 49:k + 1]
+        if skip and any(d in skip.get(m, set()) for d in window):
+            continue
+        closes = [_price(order.index(m), SESSIONS.index(d)) for d in window]
+        seen += 1
+        above += closes[-1] > sum(closes) / 50.0
+    return above / seen, seen
+
+
+# ── features/true_breadth.py: the sessions argument ──────────────────────────
+
+def _days(n: int) -> list[date]:
+    return SESSIONS[:n]
+
+
+def test_a_carried_holiday_row_is_dropped_so_the_average_covers_fifty_sessions() -> None:
+    closes = [1.0] + [100.0] * 48 + [99.0]
+    # Fifty sessions ending just after a closed day (a weekend or a holiday), where a vendor could carry a bar.
+    k = next(j for j in range(len(SESSIONS) - 1, 50, -1) if SESSIONS[j] - SESSIONS[j - 1] > timedelta(days=1))
+    days = SESSIONS[k - 49:k + 1]
+    extra = days[-1] - timedelta(days=1)                    # the closed day before the last session
+    assert extra not in SESSIONS
+    frame = pd.DataFrame({"AAA": closes}, index=days)
+    carried = pd.concat([frame, pd.DataFrame({"AAA": [100.0]}, index=[extra])]).sort_index()
+    members = lambda d: ["AAA"]  # noqa: E731
+
+    as_supplied = TB.compute_true_breadth_panel(carried, members_on=members)
+    assert len(as_supplied) == 51 and as_supplied["pct_above_50ma"].iloc[-1] == 0.0      # last 50 rows average 99.98
+    on_sessions = TB.compute_true_breadth_panel(carried, members_on=members, sessions=days)
+    assert list(on_sessions.index) == days and on_sessions["pct_above_50ma"].iloc[-1] == 1.0   # 50 sessions average 98
+    assert TB.compute_true_breadth_panel(frame, members_on=members, sessions=days).equals(on_sessions)
+
+
+def test_a_session_without_a_close_leaves_that_member_unobserved_and_the_floor_is_counted_on_members() -> None:
+    days = _days(60)
+    names = [f"T{i:03d}" for i in range(503)]
+    data = np.tile(np.linspace(100.0, 110.0, len(days))[:, None], (1, len(names)))
+    full = pd.DataFrame(data, index=days, columns=names)
+    members = lambda d: names  # noqa: E731
+
+    def last(missing: int) -> pd.Series:
+        frame = full.copy()
+        frame.iloc[30, :missing] = np.nan                   # these members have no close on one open session
+        gapped = frame.drop(index=days[5])                  # and the panel has no row at all for another session
+        out = TB.compute_true_breadth_panel(gapped, members_on=members, sessions=days)
+        assert list(out.index) == days and out.loc[days[5], "observed_ret1"] == 0
+        return out.iloc[-1]
+
+    # Session 5 is missing for everyone, so no 50-session average exists before row 55; by the last row the only gap
+    # left in the window is the one at session 30.
+    ok = last(25)
+    assert ok["observed_50ma"] == 478 and ok["coverage_50ma"] == pytest.approx(478 / 503)
+    assert ok["pct_above_50ma"] == 1.0
+    low = last(26)
+    assert low["observed_50ma"] == 477 and math.isnan(low["pct_above_50ma"])
+    assert "coverage 0.948 below 0.95" in low["reason"]
+
+
+def test_sessions_must_be_distinct_dates() -> None:
+    frame = pd.DataFrame({"AAA": [1.0, 2.0]}, index=_days(2))
+    members = lambda d: ["AAA"]  # noqa: E731
+    with pytest.raises(ValueError, match="datetime.date values"):
+        TB.compute_true_breadth_panel(frame, members_on=members, sessions=[datetime(2025, 1, 2)])  # noqa: DTZ001
+    with pytest.raises(ValueError, match="datetime.date values"):
+        TB.compute_true_breadth_panel(frame, members_on=members, sessions=["2025-01-02"])
+    with pytest.raises(ValueError, match="repeated date"):
+        TB.compute_true_breadth_panel(frame, members_on=members, sessions=_days(2) + _days(1))
+    with pytest.raises(ValueError, match="collection of datetime.date"):
+        TB.compute_true_breadth_panel(frame, members_on=members, sessions="2025-01-02")
+    assert TB.compute_true_breadth_panel(frame, members_on=members, sessions=[]).empty
+    unsorted = TB.compute_true_breadth_panel(frame, members_on=members, sessions=list(reversed(_days(2))))
+    assert list(unsorted.index) == _days(2)
+
+
+# ── the record ──────────────────────────────────────────────────────────────
+
+def test_member_series_ids_use_the_stored_spelling() -> None:
+    assert M.member_series_id("BRK.B") == "YF:BRK-B:adj_close" and M.member_series_id(" aapl ") == "YF:AAPL:adj_close"
+
+
+def test_the_record_reports_breadth_with_one_receipt_for_the_panel(engine, tmp_path) -> None:  # noqa: F811
+    _seed(engine)
+    _seed_members(engine)
+    path = _member_file(tmp_path)
+    st = M.compute_market_state(engine, AS_OF, calendar=CAL, membership_path=path).to_dict()
+    assert st["rule"] == "market-state/8" and "breadth" not in st["pending"]
+    b = st["variables"]["breadth"]
+    # Backfilled rows are known the next business day, so the newest breadth on Tuesday 06-10 is Monday's.
+    newest = SESSIONS[-2]
+    share, seen = _expected_share(newest)
+    assert b["status"] == "ok" and b["group"] == "breadth" and b["obs_date"] == newest.isoformat()
+    assert seen == 21 and b["value"] == pytest.approx(share, abs=1e-6) and 0.0 <= b["value"] <= 1.0
+    assert b["freshness"]["status"] == "fresh" and b["n"] >= 120
+
+    r = st["source_lineage"]["member_panel"]
+    assert r["schema"] == "market-state-member-panel/1" and r["status"] == "read" and r["pit_qualified"] is False
+    assert r["source_filter"] == "TIINGO" and "as_of_ts" not in r
+    assert r["members_read"] == 22 and r["members_with_rows"] == 22           # the 21, plus the one that left
+    assert r["rows"] == 22 * 199 and r["known_at_basis_counts"] == {"modeled_lag": 22 * 199}
+    assert r["sessions"] == len([d for d in M.xnys_sessions()[2] if AS_OF - timedelta(days=480) <= d <= AS_OF])
+    assert r["last_session"] == AS_OF.isoformat() and r["calendar"] == st["freshness_calendar"]
+    assert r["off_session_rows_dropped"] == {"rows": 0, "dates": []}
+    assert r["membership"]["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert r["membership"]["view"] == "current" and "newest state" in r["membership"]["limitation"]
+    assert r["membership"]["checked_through"] == "2025-06-10"
+    # The session of the record itself: its closes are not known yet, so breadth there is unknown and says why.
+    assert r["latest_session"]["session"] == AS_OF.isoformat() and r["latest_session"]["members"] == 21
+    assert r["latest_session"]["status"] == "unknown" and "coverage 0.000" in r["latest_session"]["reason"]
+    assert any("member list" in p for p in st["source_lineage"]["unqualified_read_paths"])
+    json.dumps(st, allow_nan=False)
+
+
+def test_each_day_counts_the_members_of_that_day(engine, tmp_path) -> None:  # noqa: F811
+    # The joiner has closes only from ten sessions before it joined, so it has no 50-session average at first.
+    k = SESSIONS.index(CHANGE_DAY)
+    skip = {JOINED: set(SESSIONS[:k - 10])}
+    _seed_members(engine, skip=skip)
+    reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=_member_file(tmp_path))
+    panel = reads.breadth_panel()
+    before, after = SESSIONS[k - 1], CHANGE_DAY
+    share, seen = _expected_share(before, skip)
+    # The day before the change the 21 are the original names, all observed: the joiner's short history is no gap.
+    assert panel.loc[before, "members"] == 21 and panel.loc[before, "observed_50ma"] == seen == 21
+    assert panel.loc[before, "pct_above_50ma"] == pytest.approx(share)
+    # From the change on the joiner is a member and is not yet observed; the name that left is not counted.
+    share, seen = _expected_share(after, skip)
+    assert panel.loc[after, "members"] == 21 and panel.loc[after, "observed_50ma"] == seen == 20
+    assert panel.loc[after, "pct_above_50ma"] == pytest.approx(share)
+    assert panel.loc[SESSIONS[-2], "observed_50ma"] == 20          # still short of 50 sessions at the end
+    hist = M._breadth(reads)
+    assert hist.index[0] == SESSIONS[49] and hist.index[-1] == SESSIONS[-2] and len(hist) == 199 - 49
+
+
+def test_a_stored_row_on_a_closed_day_is_dropped_and_counted(engine, tmp_path) -> None:  # noqa: F811
+    _seed_members(engine)
+    path = _member_file(tmp_path)
+    clean = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=path)
+    want = M._breadth(clean)
+    assert MEMORIAL_DAY not in SESSIONS and MEMORIAL_DAY.weekday() == 0
+    _ins(engine, [{"s": M.member_series_id(m), "src": TIINGO, "d": MEMORIAL_DAY, "ts": BACKFILL, "v": 1.0}
+                  for m in MEMBERS])
+    reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=path)
+    got = M._breadth(reads)
+    assert got.equals(want) and MEMORIAL_DAY not in reads.breadth_panel().index
+    assert reads.member_lineage["off_session_rows_dropped"] == {"rows": 21, "dates": ["2025-05-26"]}
+    assert reads.member_lineage["selected_rows_sha256"] == clean.member_lineage["selected_rows_sha256"]
+
+
+def test_members_missing_a_session_lower_coverage_and_below_the_floor_the_day_is_unknown(engine, tmp_path) -> None:  # noqa: F811
+    gap = SESSIONS[-20]
+    _seed_members(engine, skip={"M00": {gap}, "M01": {gap}})          # 19 of 21 observed: 90.5 %, below 95 %
+    reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=_member_file(tmp_path))
+    panel, hist = reads.breadth_panel(), M._breadth(reads)
+    assert panel.loc[gap, "observed_50ma"] == 19 and math.isnan(panel.loc[gap, "pct_above_50ma"])
+    assert hist.index[-1] == SESSIONS[-21]                            # nothing known from the gap on: 50 sessions needed
+    assert reads.member_lineage["rows"] == 22 * 199 - 2
+
+
+def test_one_member_missing_a_session_stays_above_the_floor(engine, tmp_path) -> None:  # noqa: F811
+    gap = SESSIONS[-20]
+    skip = {"M00": {gap}}
+    _seed_members(engine, skip=skip)                                  # 20 of 21 observed: 95.2 %
+    reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=_member_file(tmp_path))
+    share, seen = _expected_share(SESSIONS[-2], skip)
+    assert seen == 20 and M._breadth(reads).iloc[-1] == pytest.approx(share)
+
+
+def test_a_close_pulled_after_as_of_never_changes_the_record(engine, tmp_path) -> None:  # noqa: F811
+    _seed(engine)
+    _seed_members(engine)
+    path = _member_file(tmp_path)
+    before = M.compute_market_state(engine, AS_OF, calendar=CAL, membership_path=path).to_dict()
+    late = datetime(2026, 4, 1, 12, 0)
+    _ins(engine, [{"s": M.member_series_id(m), "src": TIINGO, "d": d, "ts": late, "v": 1.0}
+                  for m in MEMBERS for d in (SESSIONS[-2], AS_OF)])
+    after = M.compute_market_state(engine, AS_OF, calendar=CAL, membership_path=path).to_dict()
+    assert json.dumps(before, sort_keys=True) == json.dumps(after, sort_keys=True)
+
+
+def test_under_a_cutoff_only_closes_pulled_by_then_count(engine, tmp_path) -> None:  # noqa: F811
+    cutoff = datetime(2025, 6, 10, 20, 0, tzinfo=timezone.utc)
+    held = datetime(2025, 6, 10, 1, 0)                                # pulled before the cutoff
+    _seed_members(engine, ts=held)
+    _ins(engine, [{"s": M.member_series_id(m), "src": TIINGO, "d": SESSIONS[-2], "ts": datetime(2025, 6, 10, 21, 0),
+                   "v": 1.0} for m in MEMBERS])                       # a re-pull an hour after the cutoff
+    path = _member_file(tmp_path)
+    reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, known_by=cutoff, membership_path=path)
+    hist = M._breadth(reads)
+    # Every session's close was held by the cutoff, the record's own day included; the later re-pull is not read.
+    share, _ = _expected_share(AS_OF)
+    assert hist.index[-1] == AS_OF and hist.iloc[-1] == pytest.approx(share)
+    assert reads.member_lineage["as_of_ts"] == cutoff.isoformat()
+    assert reads.member_lineage["known_at_basis_counts"] == {"pulled": 22 * 200}
+    # Rows first pulled after the cutoff are not known at it, whatever their dates.
+    assert "sp500_membership" in M.CUTOFF_READS
+
+
+def test_rows_first_pulled_after_the_cutoff_leave_breadth_unavailable(engine, tmp_path) -> None:  # noqa: F811
+    _seed(engine)
+    _seed_members(engine)                                             # every row pulled in 2026
+    cutoff = datetime(2025, 6, 10, 20, 0, tzinfo=timezone.utc)
+    st = M.compute_market_state(engine, AS_OF, calendar=CAL, known_by=cutoff,
+                                membership_path=_member_file(tmp_path)).to_dict()
+    assert st["variables"]["breadth"]["status"] == "unavailable"
+    assert st["source_lineage"]["member_panel"]["rows"] == 0
+
+
+def test_past_the_member_files_last_known_day_breadth_goes_stale(engine, tmp_path) -> None:  # noqa: F811
+    _seed(engine)
+    _seed_members(engine)
+    last_known = SESSIONS[-6]
+    path = _member_file(tmp_path, checked_through=last_known.isoformat())
+    st = M.compute_market_state(engine, AS_OF, calendar=CAL, membership_path=path).to_dict()
+    b = st["variables"]["breadth"]
+    assert b["obs_date"] == last_known.isoformat() and b["status"] == "stale"
+    assert b["freshness"]["age"] == 5 and b["freshness"]["limit"] == 2
+    latest = st["source_lineage"]["member_panel"]["latest_session"]
+    assert latest["members"] == 0 and latest["reason"] == f"after membership checked_through {last_known.isoformat()}"
+
+
+def test_too_little_history_reports_the_value_without_a_baseline(engine, tmp_path) -> None:  # noqa: F811
+    _seed(engine)
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO source_catalog (id, name) VALUES (:i, 'TIINGO')"), {"i": TIINGO})
+    short = SESSIONS[-120:]
+    _ins(engine, [{"s": M.member_series_id(m), "src": TIINGO, "d": d, "ts": BACKFILL, "v": _price(i, SESSIONS.index(d))}
+                  for i, m in enumerate(MEMBERS + [JOINED]) for d in short])
+    st = M.compute_market_state(engine, AS_OF, calendar=CAL, membership_path=_member_file(tmp_path)).to_dict()
+    b = st["variables"]["breadth"]
+    assert b["status"] == "no_baseline" and b["n"] == 119 - 49 - 1 and "baseline needs 120" in b["reason"]
+
+
+def test_an_unreadable_member_file_leaves_breadth_unavailable_and_the_record_builds(engine, tmp_path) -> None:  # noqa: F811
+    _seed(engine)
+    _seed_members(engine)
+    st = M.compute_market_state(engine, AS_OF, calendar=CAL, membership_path=tmp_path / "absent.json").to_dict()
+    assert st["variables"]["breadth"] == {
+        "group": "breadth", "unit": st["variables"]["breadth"]["unit"], "cadence": "daily_fast",
+        "note": st["variables"]["breadth"]["note"], "status": "unavailable", "reason": "error: FileNotFoundError"}
+    assert st["source_lineage"]["member_panel"]["status"] == "unreadable"
+    assert st["variables"]["vix"]["status"] == "ok"
+
+
+def test_no_member_closes_stored_means_unavailable(engine, tmp_path) -> None:  # noqa: F811
+    _seed(engine)
+    st = M.compute_market_state(engine, AS_OF, calendar=CAL, membership_path=_member_file(tmp_path)).to_dict()
+    assert st["variables"]["breadth"]["status"] == "unavailable"
+    r = st["source_lineage"]["member_panel"]
+    assert r["status"] == "read" and r["rows"] == 0 and r["members_with_rows"] == 0
+
+
+def test_breadth_is_a_variable_with_a_max_age_and_no_longer_pending() -> None:
+    assert "breadth" in M.VAR_NAMES and "breadth" not in M.PENDING
+    assert M.MAX_AGE["breadth"].unit == "sessions" and M.MAX_AGE["breadth"].limit == 2
+    assert M.BREADTH_LOOKBACK_DAYS >= (252 + M.BREADTH_MA_SESSIONS) * 365 / 252 + 20
