@@ -39,3 +39,19 @@ value should agree.
 
 A bar that can't be measured is not passed. Private-use forecasts (Schwab-built, December 2026) are
 never read. This is a comparison on past data: passing does not prove either version skilled.
+
+## Result (run 2026-12-29 11:17 UTC, code 59a3e6e2 plus one schema fix)
+
+**Not supported: one of four bars passed.** The live table has no `signal_contributions` column, so the
+query now uses the same NULL stand-in as the live flat scorecard. No rule changed.
+
+| Bar | Result | Numbers |
+|---|---|---|
+| Rebuild | fail | 15.5% of 15,570 uncorrected forecasts within 0.02 (bar 80%); none after PR 1350 |
+| Guard | not measurable | no public forecast with a confidence since PR 1350 |
+| Accuracy | fail | off minus recorded +0.0336, limit 0.0585; off minus on +0.0029, limit 0.0059; 5,474 forecasts, 25 days |
+| Scorecards | pass | zero-weight share 43.3% to 44.2% (flat), 44.7% both ways (regime) |
+
+The rebuild failed its own check, so the accuracy numbers say little about the correction itself. They are
+not evidence that leaving it on is right. The guard question needs forecasts whose raw value was saved
+(GRID PR 1939). Why the rebuild missed was not established.

@@ -66,7 +66,7 @@ def rows_sql() -> str:
     """Every kept public row of the last year. Private-use rows are never read."""
     return """
     SELECT p.id, p.ticker, p.direction, p.created_at, p.expiry, p.confidence, p.verdict, p.model_name,
-           p.signals, p.signal_contributions, p.scored_at, p.signal_strength, p.coherence,
+           p.signals, NULL::text AS signal_contributions, p.scored_at, p.signal_strength, p.coherence,
            p.expected_move_pct, p.anti_signals, p.model_weights
       FROM """ + VISIBLE_ORACLE_PREDICTIONS + """ p
      WHERE p.dedup_keep AND p.confidence IS NOT NULL AND p.created_at >= NOW() - INTERVAL '365 days'
