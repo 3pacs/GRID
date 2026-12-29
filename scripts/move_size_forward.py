@@ -49,7 +49,7 @@ LAST_CHANCE = timedelta(hours=2)          # this close to the next open, save wh
 ENOUGH_NAMES = 0.95                       # before that, wait for a later run while fewer names than this have their prices
 LOOK_BACK = 40                            # sessions re-read for prices that came late
 BASE_LAG = 10                             # the base ends this many sessions back, so that a price that is late today is not lost with it
-BATCH = 10                                # names a query
+BATCH = 3                                 # names a query: ten took about a minute, sometimes more, on a busy disk, and one that is cut off loses the whole read
 FIELDS = ("open", "high", "low", "close")
 SAVED = ("model", "model_half", "rule", "rule_half", "grid", "grid_scaled")
 JUMP = 0.6                                # a log move this large with no recorded split is most likely an unrecorded split
@@ -152,6 +152,7 @@ def deadline(day: str) -> datetime:
 
 # GRID keeps every pull of a day. Most Tiingo days before June 2026 hold about 50 equal copies, so reading them all took half a million rows
 # a name. This asks for one row a series and day, the one ``by_day`` would keep, and the (series, source, day, pulled) index goes straight to it.
+# It still walks the index past every copy: on 2026-12-29 the eight years took 6 s a name at idle priority beside another job, about 50 minutes in all.
 NEWEST_SQL = ("SELECT p.* FROM unnest(CAST(:ids AS text[])) AS s(series_id) "
               "CROSS JOIN generate_series(CAST(:first AS date), CAST(:last AS date), interval '1 day') AS g(d) "
               "CROSS JOIN LATERAL (SELECT r.series_id, r.obs_date, r.value, r.pull_timestamp FROM raw_series r "
@@ -409,13 +410,15 @@ def _spec(reg: dict, repo: Path) -> ms.Spec:
 def _prepare(read: Callable, now: datetime, reg: dict, spec: ms.Spec) -> tuple[dict, dict, dict]:
     """``(base arrays, what they leave out, could the test run on GRID's data as it stands)``."""
     names, today = [*reg["etfs"], *reg["stocks"]], last_session(now)
-    last, parts, recent = _back(today, BASE_LAG), [], []
+    last, parts, recent, t0 = _back(today, BASE_LAG), [], [], time.monotonic()
     for i in range(0, len(names), BATCH):                    # a batch at a time in memory
         some = names[i:i + BATCH]
         rows = read(some, reg["history_from"], today, now)
         got = by_day(rows, now)
         parts.append(base_arrays({k: {d: x for d, x in v.items() if d <= last} for k, v in got.items()}, some, reg["history_from"], last))
         recent.append({"kind": "bars", **new_bars(bars(got, some), [], last)})
+        if (i // BATCH + 1) % 10 == 0 or i + BATCH >= len(names):
+            print(f"prices read for {i + len(some)} of {len(names)} names after {time.monotonic() - t0:.0f} s", file=sys.stderr, flush=True)
     arrays = {k: x if k in ("days", "vix") else np.concatenate([a[k] for a, _ in parts], axis=x.ndim - 1) for k, x in parts[0][0].items()}
     left_out = {"jumps_blanked": {n: d for _, o in parts for n, d in o["jumps_blanked"].items()}, "short_history": [n for _, o in parts for n in o["short_history"]]}
     p = panel(arrays, recent, today, for_model=True)

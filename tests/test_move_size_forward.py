@@ -827,5 +827,10 @@ def test_the_queries_only_read_and_ask_for_one_source():
         assert q.startswith("SELECT") and "pull_status = 'SUCCESS'" in q and "source_id = :src" in q and p["src"] == 5
 
 
+def test_a_long_check_says_how_far_it_is(world, capsys):
+    fwd.check(world.read, world.clock, world.repo)
+    assert f"prices read for {len(NAMES)} of {len(NAMES)} names after " in capsys.readouterr().err
+
+
 def test_the_pinned_hashes_ignore_line_endings():
     assert lf_sha256(b"a\r\nb") == lf_sha256(b"a\nb")
