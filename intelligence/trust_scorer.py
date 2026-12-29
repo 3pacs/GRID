@@ -455,9 +455,40 @@ class ConvergenceEvent:
 
 # ── Table Setup ────────────────────────────────────────────────────────────
 
+#: Everything ``_ensure_tables`` creates.
+_TRUST_RELATIONS: tuple[str, ...] = (
+    "signal_sources",
+    "idx_signal_sources_pending",
+    "idx_signal_sources_type_id",
+    "idx_signal_sources_ticker",
+    "idx_signal_sources_trust",
+    "source_trust_scores_cached",
+    "idx_stsc_trust_desc",
+    "idx_stsc_updated_at",
+)
+
+
+def _missing_trust_relations(conn: Any) -> list[str]:
+    """Those of ``_TRUST_RELATIONS`` the search path doesn't have. Takes no table lock."""
+    return [row[0] for row in conn.execute(text("""
+        SELECT r.name FROM unnest(CAST(:names AS TEXT[])) AS r(name)
+        WHERE pg_catalog.to_regclass(r.name) IS NULL
+    """), {"names": list(_TRUST_RELATIONS)}).fetchall()]
+
+
 def _ensure_tables(engine: Engine) -> None:
-    """Create signal_sources table if it does not exist."""
+    """Create the trust tables and indexes that do not exist.
+
+    Readers call this too, the dashboard included. ``CREATE INDEX IF NOT
+    EXISTS`` locks the table before it looks for the index, so it waits for
+    every open write to ``signal_sources`` and holds up the next ones. The
+    dashboard's trust section timed out that way (2026-12-23, -28 and -29), so
+    the DDL runs only when something is missing.
+    """
     with engine.begin() as conn:
+        if (getattr(getattr(conn, "dialect", None), "name", None) == "postgresql"
+                and not _missing_trust_relations(conn)):
+            return
         conn.execute(text("""
             CREATE TABLE IF NOT EXISTS signal_sources (
                 id              BIGSERIAL PRIMARY KEY,
@@ -2207,12 +2238,21 @@ def _score_forward_outcomes(engine: Engine) -> dict[str, Any]:
         return {"error": str(exc)}
 
 
-def _sync_actor_trust(engine: Engine) -> int:
+def _sync_actor_trust(
+    engine: Engine,
+    scored: list[dict[str, Any]],
+    should_continue: Callable[[], bool] | None = None,
+) -> int:
+    """Give the rows of sources without a computed trust their actor's score."""
     try:
         from intelligence.actor_signal_bridge import sync_actor_trust_to_signal_sources
-        return sync_actor_trust_to_signal_sources(engine)
-    except Exception as exc:
-        log.debug("Actor trust sync skipped: {e}", e=str(exc))
+        return sync_actor_trust_to_signal_sources(
+            engine,
+            scored_sources={_trust_source_key(s) for s in scored},
+            should_continue=should_continue,
+        )
+    except Exception as exc:  # noqa: BLE001 -- the computed scores are already stored
+        log.warning("Actor trust sync stopped: {e}", e=str(exc)[:300])
         return 0
 
 
@@ -2226,33 +2266,33 @@ def run_trust_cycle(
 
     Steps:
       1. Score pending signals against actual price outcomes
-      2. Sync actor trust scores into signal_sources
-      3. Update trust scores with Bayesian recency weighting
+      2. Update trust scores with Bayesian recency weighting
+      3. Sync actor trust scores to the sources step 2 has no score for
       4. Detect convergence events
-      5. Generate human-readable report (from steps 3 and 4)
+      5. Generate human-readable report (from steps 2 and 4)
 
     Designed to be called by hermes_operator on a recurring schedule.
 
-    Order and end state (2026-11-18). Before this change the order was
-    score, propagate, convergence, actor sync, then a report that called
-    ``update_trust_scores`` again. That second propagation overwrote the
-    actor-sync values on every propagated row, so the end state of
-    ``signal_sources.trust_score`` was the computed trust. Running the actor
-    sync before the one propagation gives the same end state with one
-    ~12-14 min propagation instead of two. Convergence still reads the
-    computed values.
+    Order and end state. A scored source's rows hold its computed trust, and
+    the rows of any other source its actor's score, before convergence reads
+    them. Until 2026-12-29 the sync ran first and wrote every row with a known
+    actor, about 1.07 million in one transaction, and the propagation then put
+    the computed trust back on the scored ones: the same end state, with
+    nearly every row written twice a cycle. The sync now leaves scored sources
+    alone, so it needs the finished propagation's list and runs after it.
 
     Resumable (``should_continue`` and/or ``progress`` given, as Hermes
     does): ``progress`` is a caller-owned dict that carries the cycle across
-    calls. A call with an empty ``progress`` scores pending signals, writes
-    forward outcomes and syncs actor trust, then starts propagation. When
+    calls. A call with an empty ``progress`` scores pending signals and writes
+    forward outcomes, then starts propagation. When
     ``should_continue()`` turns False mid-propagation, the call returns
     ``{"complete": False, ...}``, and ``progress`` keeps the scoring result
     and the last propagated key. The next call skips straight to propagation
-    from that key. When propagation finishes, convergence and the report run,
-    ``progress`` is cleared, and the result carries ``complete=True``.
-    ``should_continue`` is checked between sources only, so the pre-
-    propagation steps and one source's pages always run to completion.
+    from that key. When propagation finishes, the actor sync, convergence and
+    the report run, ``progress`` is cleared, and the result carries
+    ``complete=True``. ``should_continue`` is checked between sources only, so
+    the pre-propagation steps and one source's pages always run to completion.
+    A sync cut short by it leaves the rest to the next cycle.
     With neither argument the cycle runs to completion in one call.
 
     Returns:
@@ -2270,10 +2310,6 @@ def run_trust_cycle(
         # 1b. Corrected outcomes (additive table; legacy column untouched).
         forward_outcomes = _score_forward_outcomes(engine)
 
-        # 2. Sync actor trust scores back to signal_sources (see docstring
-        #    for why this now precedes propagation).
-        actor_sync_count = _sync_actor_trust(engine)
-
         progress.clear()
         progress.update({
             "stage": "propagate",
@@ -2282,7 +2318,6 @@ def run_trust_cycle(
             "propagated_sources": 0,
             "scoring": scoring,
             "forward_outcomes": forward_outcomes,
-            "actor_trust_synced": actor_sync_count,
         })
     else:
         log.info(
@@ -2293,7 +2328,7 @@ def run_trust_cycle(
     progress["passes"] = int(progress.get("passes", 0)) + 1
     resumable = should_continue is not None or progress.get("resume_after") is not None
 
-    # 3. Update trust scores
+    # 2. Update trust scores
     if resumable:
         trust_update = update_trust_scores(
             engine,
@@ -2326,6 +2361,9 @@ def run_trust_cycle(
     ranked = trust_update.pop("ranked_sources", None)
     report_input = {"sources": ranked if ranked is not None else trust_update.get("sources", [])}
 
+    # 3. Actor scores for the sources without a computed trust
+    actor_sync_count = _sync_actor_trust(engine, report_input["sources"], should_continue)
+
     # 4. Detect convergence
     convergence = detect_convergence(engine)
 
@@ -2340,7 +2378,7 @@ def run_trust_cycle(
         "trust_update": trust_update,
         "convergence": convergence,
         "convergence_count": len(convergence),
-        "actor_trust_synced": progress.get("actor_trust_synced", 0),
+        "actor_trust_synced": actor_sync_count,
         "report": report,
     }
     sources_total = len(report_input["sources"])

@@ -20,12 +20,14 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 import math
-from typing import Any
+from typing import Any, Callable, Collection
 
 from loguru import logger as log
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
 
+from ingestion.altdata import quiverquant_transactions as tx
+from ingestion.altdata.quiverquant_identity import feed_source_id
 from intelligence.actor_identity import looks_like_identifier, PLACEHOLDER_TICKERS
 from intelligence.lever_pullers import AGGREGATE_SOURCE_TYPES
 
@@ -480,25 +482,83 @@ def enrich_signals_with_actors(
     return enriched
 
 
-def sync_actor_trust_to_signal_sources(engine: Engine) -> int:
-    """Push actor trust scores into signal_sources for the trust scorer.
+#: Limit on the read that finds the rows to write.
+_ACTOR_SYNC_READ_TIMEOUT_MS = 60_000
 
-    The trust_scorer reads from signal_sources.trust_score but never
-    checks the actors table. This bridges the gap by copying
-    actor trust scores back into signal_sources rows.
+#: Sources with a row that doesn't hold their actor's score. Names are matched
+#: without case, as before. Several actors can share a name; the most
+#: influential one counts, then the lowest id, so the choice doesn't change from
+#: one cycle to the next and rewrite the same rows.
+_ACTOR_SCORES_TO_SYNC_SQL = """
+    WITH stored AS MATERIALIZED (
+        SELECT source_type, source_id, trust_score
+        FROM signal_sources GROUP BY source_type, source_id, trust_score
+    ), named AS (
+        SELECT DISTINCT ON (LOWER(name)) LOWER(name) AS name, trust_score
+        FROM actors
+        WHERE trust_score IS NOT NULL
+          AND LOWER(name) IN (SELECT LOWER(source_id) FROM stored)
+        ORDER BY LOWER(name), influence_score DESC NULLS LAST, id
+    )
+    SELECT DISTINCT s.source_type, s.source_id, n.trust_score
+    FROM stored s JOIN named n ON n.name = LOWER(s.source_id)
+    WHERE CAST(n.trust_score AS DOUBLE PRECISION)
+          != CAST(COALESCE(s.trust_score, 0.5) AS DOUBLE PRECISION)
+    ORDER BY s.source_type, s.source_id
+"""
+
+
+def sync_actor_trust_to_signal_sources(
+    engine: Engine,
+    *,
+    scored_sources: Collection[tuple[str, str]],
+    should_continue: Callable[[], bool] | None = None,
+) -> int:
+    """Store the actor's trust score on the rows of sources that have no computed one.
+
+    ``scored_sources`` are the ``(source_type, feed id)`` keys that
+    ``trust_scorer.update_trust_scores`` keeps. Their rows are never written
+    here: the two writers used to overwrite each other on every cycle.
+
+    Writes go out ``MAX_WRITE_ROWS`` rows to a transaction, so a reader or
+    another writer never waits long. ``should_continue`` is checked before each
+    one; what is left is found again next time. Returns the rows changed.
     """
     with engine.connect() as conn:
-        result = conn.execute(text("""
-            UPDATE signal_sources ss
-            SET trust_score = a.trust_score
-            FROM actors a
-            WHERE LOWER(ss.source_id) = LOWER(a.name)
-              AND a.trust_score IS NOT NULL
-              AND a.trust_score != COALESCE(ss.trust_score, 0.5)
-        """))
-        updated = result.rowcount
-        conn.commit()
+        conn.execute(text("SELECT set_config('statement_timeout', :ms, true)"),
+                     {"ms": str(_ACTOR_SYNC_READ_TIMEOUT_MS)})
+        found = conn.execute(text(_ACTOR_SCORES_TO_SYNC_SQL)).fetchall()
+    todo = [r for r in found if (r[0], feed_source_id(r[1])) not in scored_sources]
 
-    if updated > 0:
-        log.info("Synced {n} actor trust scores to signal_sources", n=updated)
+    updated = 0
+    stopped = False
+    for source_type, source_id, score in todo:
+        params = {"st": source_type, "si": source_id, "ts": float(score)}
+        with engine.connect() as conn:
+            ids = [r[0] for r in conn.execute(text("""
+                SELECT id FROM signal_sources
+                WHERE source_type = :st AND source_id = :si
+                  AND COALESCE(trust_score, 0.5) != CAST(:ts AS DOUBLE PRECISION)
+                ORDER BY id
+            """), params).fetchall()]
+        for start in range(0, len(ids), tx.MAX_WRITE_ROWS):
+            if should_continue is not None and not should_continue():
+                stopped = True
+                break
+            with tx.write_transaction(engine) as (conn, check):
+                check()
+                changed = conn.execute(text("""
+                    UPDATE signal_sources SET trust_score = :ts
+                    WHERE id IN :ids AND source_type = :st AND source_id = :si
+                      AND COALESCE(trust_score, 0.5) != CAST(:ts AS DOUBLE PRECISION)
+                """).bindparams(bindparam("ids", expanding=True)),
+                    {**params, "ids": ids[start:start + tx.MAX_WRITE_ROWS]}).rowcount
+            updated += int(changed)
+        if stopped:
+            break
+
+    log.info(
+        "Actor trust sync: {n} rows of {s} sources without a computed trust{p}",
+        n=updated, s=len(todo), p="; stopped, the rest next cycle" if stopped else "",
+    )
     return updated

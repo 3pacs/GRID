@@ -259,7 +259,8 @@ def _stub_scorer(monkeypatch, n_sources: int = 5) -> dict[str, list]:
     monkeypatch.setattr(ts, "_score_forward_outcomes",
                         lambda engine: calls["forward"].append(1) or {"skipped": "off"})
     monkeypatch.setattr(ts, "_sync_actor_trust",
-                        lambda engine: calls["actor"].append(1) or calls["order"].append("actor") or 4)
+                        lambda engine, scored, should_continue=None: calls["actor"].append(
+                            sorted(s["source_id"] for s in scored)) or calls["order"].append("actor") or 4)
     monkeypatch.setattr(ts, "compute_trust_scores", lambda engine: {
         "sources": [dict(s) for s in ranked], "total": len(ranked), "outcome_basis": "legacy"})
 
@@ -291,13 +292,17 @@ def test_budgeted_trust_cycle_resumes_from_cursor_and_propagates_each_source_onc
     assert first["complete"] is False
     assert calls["propagate"] == ["a", "b"]
     assert progress["resume_after"] == ["news", "b"]
-    assert calls["order"][:2] == ["score", "actor"], "actor sync precedes propagation"
+    assert calls["order"] == ["score", "propagate", "propagate"]
+    assert calls["actor"] == [], "the actor sync waits for the finished propagation"
 
     budget["left"] = 100
     second = ts.run_trust_cycle(object(), should_continue=should_continue, progress=progress)
     assert second["complete"] is True
     assert calls["propagate"] == ["a", "b", "c", "d", "e"], "each source once per cycle"
-    assert calls["score"] == [1] and calls["actor"] == [1], "pre-propagation steps run once"
+    assert calls["score"] == [1], "pre-propagation steps run once"
+    assert calls["actor"] == [["a", "b", "c", "d", "e"]], "once, told every scored source"
+    assert calls["order"][-1] == "actor"
+    assert second["actor_trust_synced"] == 4
     assert calls["converge"] == [1]
     assert progress == {}
     assert second["passes"] == 2
@@ -312,5 +317,17 @@ def test_unbudgeted_trust_cycle_still_completes_in_one_call_with_one_propagation
     # Before 2026-11-18 the report called update_trust_scores again: 10 writes.
     assert sorted(calls["propagate"]) == ["a", "b", "c", "d", "e"]
     assert calls["converge"] == [1]
+    assert calls["actor"] == [["a", "b", "c", "d", "e"]]
     assert result["trust_update"]["total"] == 5
     assert [s["rank"] for s in result["trust_update"]["sources"]] == [1, 2, 3, 4, 5]
+
+
+def test_a_failed_actor_sync_does_not_cost_the_cycle_its_report(monkeypatch):
+    real = ts._sync_actor_trust
+    _stub_scorer(monkeypatch)
+    monkeypatch.setattr(ts, "_sync_actor_trust", real)
+    monkeypatch.setattr("intelligence.actor_signal_bridge.sync_actor_trust_to_signal_sources",
+                        MagicMock(side_effect=RuntimeError("db went away")))
+    result = ts.run_trust_cycle(object())
+    assert result["complete"] is True and result["actor_trust_synced"] == 0
+    assert "Total tracked sources: 5" in result["report"]
