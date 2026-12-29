@@ -24,9 +24,11 @@ Signal logic (see ``migrations/0034_holder_deal_overlap.sql``):
        A missing report or a missing target row is unknown, not an exit,
        and stays unflagged.
 
-Idempotent: upserts on
-    (deal_announcement_date, acquirer_ticker, target_ticker, filer_name)
-so the daily Hermes job can refresh in place without dup rows.
+The table is what the latest run found, one row per
+    (deal_announcement_date, acquirer_ticker, target_ticker, filer_name):
+a row whose holding or deal is gone or corrected is removed. An overlap is
+signalled once, when it is first stored as pre-positioned (again if a quick
+exit follows), and only for a deal of the last ``SIGNAL_MAX_DEAL_AGE_DAYS``.
 
 All SQL uses SQLAlchemy ``text()`` + ``.bindparams()`` — no string
 formatting.
@@ -35,7 +37,7 @@ formatting.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any
 
 from loguru import logger as log
@@ -60,6 +62,12 @@ LOOKBACK_DAYS: int = 180
 # weaker leg is still above this dollar floor. The threshold is a
 # module-level constant so callers / tests can override it.
 MIN_POSITION_USD: float = 500_000.0
+
+# A signal is dated when it fires, so an old deal must not fire one, however new
+# the row is to this table (a corrected 13F can add one years later). The last
+# filing that says anything about a deal is the one for the next quarter end: up
+# to 92 days after the announcement, plus 45 days to file and a few to load it.
+SIGNAL_MAX_DEAL_AGE_DAYS: int = 140
 
 
 # ── Data class ───────────────────────────────────────────────────────
@@ -222,6 +230,19 @@ _UPSERT_SQL = text(
         as_of                       = NOW()
     """
 )
+
+_STORED_SQL = text(
+    """
+    SELECT id, filer_name, pre_position_flag, quick_exit_flag
+    FROM holder_deal_overlap
+    WHERE deal_announcement_date = :d AND acquirer_ticker = :a AND target_ticker = :t
+    """
+)
+_STORED_DEALS_SQL = text(
+    "SELECT id, deal_announcement_date, acquirer_ticker, target_ticker FROM holder_deal_overlap"
+)
+_DELETE_SQL = text("DELETE FROM holder_deal_overlap WHERE id = ANY(:ids)")
+_HAS_HOLDINGS_SQL = text("SELECT EXISTS (SELECT 1 FROM " + REPORTED_HOLDINGS + ")")
 
 
 # ── Public API ───────────────────────────────────────────────────────
@@ -402,19 +423,28 @@ def _build_narrative(
     )
 
 
-def upsert_rows(engine: Engine, rows: list[OverlapRow]) -> int:
-    """Upsert a batch of overlap rows. Returns count written.
+def store_deal(
+    engine: Engine,
+    rows: list[OverlapRow],
+    *,
+    announcement_date: date,
+    acquirer_ticker: str,
+    target_ticker: str,
+    today: date | None = None,
+) -> tuple[int, int]:
+    """Make the stored rows of one deal exactly ``rows``. Returns (removed, signalled).
 
-    SYNTH-24: each pre-positioned overlap row also fires a non-fatal
-    ``SignalFired`` contract so the oracle's signal_sources projection
-    picks it up on the next prediction cycle. The emit call is
-    completely decoupled from the DB write — an emit failure never
-    aborts the upsert.
+    SYNTH-24: an overlap that is new as pre-positioned, or whose quick exit is
+    new, fires a ``SignalFired`` contract when the deal is recent. It fires
+    after the rows are committed, and a failure to emit never undoes them.
     """
-    if not rows:
-        return 0
-    written = 0
+    key = {
+        "d": announcement_date,
+        "a": _normalize_ticker(acquirer_ticker),
+        "t": _normalize_ticker(target_ticker),
+    }
     with engine.begin() as conn:
+        stored = {r.filer_name: r for r in conn.execute(_STORED_SQL, key)}
         for r in rows:
             conn.execute(
                 _UPSERT_SQL,
@@ -432,23 +462,43 @@ def upsert_rows(engine: Engine, rows: list[OverlapRow]) -> int:
                     "narrative": r.narrative,
                 },
             )
-            written += 1
+        gone = [stored[f].id for f in stored.keys() - {r.filer_name for r in rows}]
+        if gone:
+            conn.execute(_DELETE_SQL, {"ids": gone})
 
-    # Non-fatal SignalFired fanout (SYNTH-24). Only pre-positioned
-    # overlaps are promoted — raw scans without a material position are
-    # too noisy to feed oracle directly.
+    today = today or datetime.now(timezone.utc).date()
+    if (today - announcement_date).days > SIGNAL_MAX_DEAL_AGE_DAYS:
+        return len(gone), 0
+
+    # Raw scans without a material position are too noisy to feed oracle directly.
+    signalled = 0
     for r in rows:
-        if not r.pre_position_flag:
+        before = stored.get(r.filer_name)
+        known = before is not None and before.pre_position_flag
+        if not r.pre_position_flag or (known and (before.quick_exit_flag or not r.quick_exit_flag)):
             continue
         try:
             _emit_holder_overlap_signal(r)
+            signalled += 1
         except Exception as exc:  # pragma: no cover - defensive only
             log.debug(
                 "holder_deal_overlap emit skipped for {a}/{t}: {e}",
                 a=r.acquirer_ticker, t=r.target_ticker, e=str(exc),
             )
+    return len(gone), signalled
 
-    return written
+
+def remove_other_deals(engine: Engine, deals: list[dict[str, Any]]) -> int:
+    """Remove rows of a deal that is no longer announced, or now has another date."""
+    current = {
+        (d["announcement_date"], _normalize_ticker(d["acquirer_ticker"]), _normalize_ticker(d["target_ticker"]))
+        for d in deals
+    }
+    with engine.begin() as conn:
+        gone = [r[0] for r in conn.execute(_STORED_DEALS_SQL) if tuple(r[1:]) not in current]
+        if gone:
+            conn.execute(_DELETE_SQL, {"ids": gone})
+    return len(gone)
 
 
 def _emit_holder_overlap_signal(r: OverlapRow) -> None:
@@ -499,6 +549,8 @@ class RunStats:
     overlaps_written: int = 0
     pre_positioned: int = 0
     quick_exits: int = 0
+    rows_removed: int = 0
+    signals_fired: int = 0
     errors: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -507,6 +559,8 @@ class RunStats:
             "overlaps_written": self.overlaps_written,
             "pre_positioned": self.pre_positioned,
             "quick_exits": self.quick_exits,
+            "rows_removed": self.rows_removed,
+            "signals_fired": self.signals_fired,
             "errors": list(self.errors),
         }
 
@@ -516,10 +570,23 @@ def run(
     *,
     min_position_usd: float = MIN_POSITION_USD,
 ) -> dict[str, Any]:
-    """Full detection pass: scan deals, detect overlaps, upsert rows."""
+    """Full detection pass: scan deals, detect overlaps, store what was found.
+
+    With no deals or no holdings at all the source is missing, which says
+    nothing about the stored rows: they stay.
+    """
     stats = RunStats()
     deals = find_deals(engine)
     stats.deals_scanned = len(deals)
+    with engine.connect() as conn:
+        has_holdings = bool(conn.execute(_HAS_HOLDINGS_SQL).scalar())
+    if not deals or not has_holdings:
+        log.warning(
+            "holder_deal_overlap: nothing to compare (deals={d}, holdings={h}); stored rows kept",
+            d=len(deals), h=has_holdings,
+        )
+        return stats.to_dict()
+    stats.rows_removed = remove_other_deals(engine, deals)
 
     for deal in deals:
         try:
@@ -530,10 +597,16 @@ def run(
                 target_ticker=deal["target_ticker"],
                 min_position_usd=min_position_usd,
             )
-            if not rows:
-                continue
-            written = upsert_rows(engine, rows)
-            stats.overlaps_written += written
+            removed, signalled = store_deal(
+                engine,
+                rows,
+                announcement_date=deal["announcement_date"],
+                acquirer_ticker=deal["acquirer_ticker"],
+                target_ticker=deal["target_ticker"],
+            )
+            stats.overlaps_written += len(rows)
+            stats.rows_removed += removed
+            stats.signals_fired += signalled
             stats.pre_positioned += sum(1 for r in rows if r.pre_position_flag)
             stats.quick_exits += sum(1 for r in rows if r.quick_exit_flag)
         except Exception as exc:
@@ -545,11 +618,13 @@ def run(
             stats.errors.append(msg)
 
     log.info(
-        "holder_deal_overlap: deals={d} overlaps={o} pre={p} exits={q}",
+        "holder_deal_overlap: deals={d} overlaps={o} pre={p} exits={q} removed={r} signals={s}",
         d=stats.deals_scanned,
         o=stats.overlaps_written,
         p=stats.pre_positioned,
         q=stats.quick_exits,
+        r=stats.rows_removed,
+        s=stats.signals_fired,
     )
     return stats.to_dict()
 

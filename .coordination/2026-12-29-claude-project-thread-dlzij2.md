@@ -1,0 +1,7 @@
+- 2026-12-29, Claude (GRID project session), branch `claude/project-thread-dlzij2`, base 8d253f3a0
+  - `intelligence/holder_deal_overlap.py`: each run stores exactly what it finds. A row whose holding is gone, or whose deal is gone or has another date, is removed; with no deals or no holdings at all nothing is removed.
+  - An overlap is signalled once, when first stored as pre-positioned (again on a new quick exit), and only for a deal of the last 140 days. Before: all 23 pre-positioned overlaps, two signals each, every night, for deals of 2024-04-24 and 2025-12-05.
+  - Measured in griddb (read only, 2026-12-29): 42 stored rows, 17 of them not found again since 2026-09-28; 3,906 `SignalFired` audit rows since 2026-09-28, none in `signal_sources` or `decision_journal`. The next run after the release should remove the 17 and signal nothing.
+  - Checked: PostgreSQL 15 with every migration, 238 related tests; three of the new tests fail on the old code.
+  - Found, not changed: `contracts/handlers/oracle_signals.py` inserts into `signal_sources.metadata`, a column griddb does not have, so any signal it receives is lost with a warning.
+  - Left: Codex's review, the owner's word to merge. The 13F replacement (GRID#1918) should run only after this is live.

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -27,12 +27,13 @@ from sqlalchemy.engine import Engine, make_url
 
 from intelligence.holder_deal_overlap import (
     MIN_POSITION_USD,
+    SIGNAL_MAX_DEAL_AGE_DAYS,
     OverlapRow,
     detect_overlap_for_deal,
     fetch_overlaps_for_actor,
     find_deals,
     run,
-    upsert_rows,
+    store_deal,
 )
 
 
@@ -417,9 +418,112 @@ def test_run_upserts_and_fetch_overlaps_for_actor(
     assert n == 1
 
 
-def test_upsert_rows_empty_list_returns_zero(live_engine: Engine) -> None:
-    """Safety: empty input is a cheap no-op, not an error."""
-    assert upsert_rows(live_engine, []) == 0
+# ── What is stored follows the holdings, and a signal fires once ─────
+
+
+@pytest.fixture
+def signals(monkeypatch) -> list[tuple[str, float]]:
+    """(filer, strength) of each signal fired, in place of the contract bus."""
+    fired: list[tuple[str, float]] = []
+    monkeypatch.setattr(
+        "intelligence.holder_deal_overlap._emit_holder_overlap_signal",
+        lambda r: fired.append((r.filer_name, 1.0 if r.quick_exit_flag else 0.5)),
+    )
+    return fired
+
+
+def _stored(engine: Engine, prefix: str) -> list[tuple]:
+    with engine.connect() as conn:
+        return [tuple(r) for r in conn.execute(text(
+            "SELECT filer_name, deal_announcement_date, pre_position_flag FROM holder_deal_overlap "
+            "WHERE acquirer_ticker LIKE :p ORDER BY 1, 2"), {"p": f"{prefix}%"})]
+
+
+def _hold(engine: Engine, prefix: str, filer: str, report: date, *, value: float | None = 9e6) -> None:
+    for leg in "AT":
+        _insert_holding(engine, ticker=f"{prefix}{leg}", holder=f"{prefix}_{filer}", report_date=report, value_usd=value)
+
+
+def _change(engine: Engine, sql: str, **params) -> None:
+    with engine.begin() as conn:
+        conn.execute(text(sql), params)
+
+
+def _today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def test_a_row_whose_holding_is_gone_is_removed(live_engine: Engine, ticker_prefix: str, signals) -> None:
+    ann = _today() - timedelta(days=400)
+    _insert_deal_announcement(live_engine, acquirer=f"{ticker_prefix}A", target=f"{ticker_prefix}T", announcement_date=ann)
+    for filer in ("KEEP", "GONE"):
+        _hold(live_engine, ticker_prefix, filer, ann - timedelta(days=20))
+    run(live_engine)
+    assert [r[0] for r in _stored(live_engine, ticker_prefix)] == [f"{ticker_prefix}_GONE", f"{ticker_prefix}_KEEP"]
+
+    gone = "DELETE FROM institutional_holdings WHERE holder_name = :h"
+    _change(live_engine, gone, h=f"{ticker_prefix}_GONE")
+    assert run(live_engine)["rows_removed"] == 1
+    assert [r[0] for r in _stored(live_engine, ticker_prefix)] == [f"{ticker_prefix}_KEEP"]
+    _change(live_engine, gone, h=f"{ticker_prefix}_KEEP")               # the last one: the deal has no overlap left
+    _insert_holding(live_engine, ticker=f"{ticker_prefix}Z", holder=f"{ticker_prefix}_ELSE", report_date=ann, value_usd=1.0)
+    run(live_engine)
+    assert _stored(live_engine, ticker_prefix) == []
+
+
+def test_a_deal_with_a_corrected_date_leaves_no_second_row(live_engine: Engine, ticker_prefix: str, signals) -> None:
+    ann = _today() - timedelta(days=400)
+    _insert_deal_announcement(live_engine, acquirer=f"{ticker_prefix}A", target=f"{ticker_prefix}T", announcement_date=ann)
+    _hold(live_engine, ticker_prefix, "FUND", ann - timedelta(days=20))
+    run(live_engine)
+    _change(live_engine, "UPDATE capital_flows SET fiscal_period = :d WHERE actor_id = :a",
+            d=ann - timedelta(days=3), a=f"{ticker_prefix}A")
+    run(live_engine)
+    assert _stored(live_engine, ticker_prefix) == [(f"{ticker_prefix}_FUND", ann - timedelta(days=3), True)]
+
+
+@pytest.mark.parametrize("missing", ["deals", "holdings"])
+def test_a_missing_source_removes_nothing(live_engine: Engine, ticker_prefix: str, signals, monkeypatch, missing) -> None:
+    ann = _today() - timedelta(days=400)
+    _insert_deal_announcement(live_engine, acquirer=f"{ticker_prefix}A", target=f"{ticker_prefix}T", announcement_date=ann)
+    _hold(live_engine, ticker_prefix, "FUND", ann - timedelta(days=20))
+    run(live_engine)
+    before = _stored(live_engine, ticker_prefix)
+    if missing == "deals":
+        monkeypatch.setattr("intelligence.holder_deal_overlap.find_deals", lambda _engine: [])
+    else:
+        monkeypatch.setattr("intelligence.holder_deal_overlap._HAS_HOLDINGS_SQL", text("SELECT false"))
+    assert run(live_engine)["rows_removed"] == 0
+    assert _stored(live_engine, ticker_prefix) == before != []
+
+
+def test_an_overlap_is_signalled_once_and_again_on_a_quick_exit(live_engine: Engine, ticker_prefix: str, signals) -> None:
+    ann = _today() - timedelta(days=100)
+    acq, tgt, fund = f"{ticker_prefix}A", f"{ticker_prefix}T", f"{ticker_prefix}_FUND"
+    _insert_deal_announcement(live_engine, acquirer=acq, target=tgt, announcement_date=ann)
+    _hold(live_engine, ticker_prefix, "FUND", ann - timedelta(days=20), value=1_000.0)
+    run(live_engine)
+    assert signals == []                                                # below the floor
+    _hold(live_engine, ticker_prefix, "FUND", ann - timedelta(days=20))
+    run(live_engine)
+    run(live_engine)
+    assert signals == [(fund, 0.5)]
+    _insert_holding(live_engine, ticker=tgt, holder=fund, report_date=ann + timedelta(days=30), value_usd=0.0, shares=0)
+    run(live_engine)
+    run(live_engine)
+    assert signals == [(fund, 0.5), (fund, 1.0)]
+
+
+def test_an_old_deal_is_stored_but_not_signalled(live_engine: Engine, ticker_prefix: str, signals) -> None:
+    """A corrected 13F can add an overlap to a deal of years ago: no news today."""
+    ann, deal = date(2024, 6, 3), dict(acquirer_ticker=f"{ticker_prefix}A", target_ticker=f"{ticker_prefix}T")
+    _hold(live_engine, ticker_prefix, "FUND", ann - timedelta(days=20))
+    rows = detect_overlap_for_deal(live_engine, announcement_date=ann, **deal)
+    last = ann + timedelta(days=SIGNAL_MAX_DEAL_AGE_DAYS)
+    assert store_deal(live_engine, rows, announcement_date=ann, today=last + timedelta(days=1), **deal) == (0, 0)
+    assert signals == [] and len(_stored(live_engine, ticker_prefix)) == 1
+    assert store_deal(live_engine, [], announcement_date=ann, today=last, **deal) == (1, 0)
+    assert store_deal(live_engine, rows, announcement_date=ann, today=last, **deal) == (0, 1)
 
 
 def test_overlap_row_dataclass_defaults() -> None:
