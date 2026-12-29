@@ -9,4 +9,11 @@
   file first; one transaction; `--undo` puts them back.
 - Not used: `rescore_source_type` (would expire every row over 90 days old) and
   `GRID_TRUST_USE_CORRECTED_OUTCOMES` (a separate switch that is Anik's to flip).
-- Left: run it once after #1985 is live where hermes scores, record the exact time here, check the next trust cycle.
+- Trial run on production data at 57df20e0 (read-only, 2026-12-29 23:53Z): 139,211 rows would change, 0 affected after
+  the given fix time. Every one of 60,657 independently recomputed rows since 2026-11-21 agrees. A first version refused
+  any series held from two sources and would have skipped 85,736 rows.
+- Kept as stored: 10,412 rows with no known direction, 1,110 with no public close, 912 the old price does not reproduce,
+  300 for a split, a jump or another price basis.
+- Left: run it once after #1985 is live in the release grid-hermes runs, right after a "Trust Scoring Cycle Complete"
+  line. `--fix-live-at` is when grid-hermes started on that release. Dry run first, then `--apply` with its count.
+  Evidence file under `/data/grid_v4/backups/`. Record the exact time here and tell the winners study.
