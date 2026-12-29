@@ -49,7 +49,7 @@ LAST_CHANCE = timedelta(hours=2)          # this close to the next open, save wh
 ENOUGH_NAMES = 0.95                       # before that, wait for a later run while fewer names than this have their prices
 LOOK_BACK = 40                            # sessions re-read for prices that came late
 BASE_LAG = 10                             # the base ends this many sessions back, so that a price that is late today is not lost with it
-BATCH = 25                                # names a query
+BATCH = 10                                # names a query
 FIELDS = ("open", "high", "low", "close")
 SAVED = ("model", "model_half", "rule", "rule_half", "grid", "grid_scaled")
 JUMP = 0.6                                # a log move this large with no recorded split is most likely an unrecorded split
@@ -150,15 +150,23 @@ def deadline(day: str) -> datetime:
 
 # --- prices -----------------------------------------------------------------------------------------------------------------------
 
-PRICES_SQL = ("SELECT r.series_id, r.obs_date, r.value, r.pull_timestamp FROM raw_series r "
-              "WHERE r.series_id = ANY(:ids) AND r.source_id = :src AND r.pull_status = 'SUCCESS' "
-              "AND r.obs_date >= :first AND r.obs_date <= :last")
+# GRID keeps every pull of a day. Most Tiingo days before June 2026 hold about 50 equal copies, so reading them all took half a million rows
+# a name. This asks for one row a series and day, the one ``by_day`` would keep, and the (series, source, day, pulled) index goes straight to it.
+NEWEST_SQL = ("SELECT p.* FROM unnest(CAST(:ids AS text[])) AS s(series_id) "
+              "CROSS JOIN generate_series(CAST(:first AS date), CAST(:last AS date), interval '1 day') AS g(d) "
+              "CROSS JOIN LATERAL (SELECT r.series_id, r.obs_date, r.value, r.pull_timestamp FROM raw_series r "
+              "WHERE r.series_id = s.series_id AND r.source_id = :src AND r.obs_date = CAST(g.d AS date) AND r.pull_status = 'SUCCESS' "
+              "AND r.pull_timestamp <= :now "
+              "AND r.value NOT IN (CAST('NaN' AS float8), CAST('Infinity' AS float8), CAST('-Infinity' AS float8)) "
+              "ORDER BY r.pull_timestamp DESC LIMIT 1) p")
+EVERY_SQL = ("SELECT r.series_id, r.obs_date, r.value, r.pull_timestamp FROM raw_series r "
+             "WHERE r.series_id = ANY(:ids) AND r.source_id = :src AND r.pull_status = 'SUCCESS' "
+             "AND r.obs_date >= :first AND r.obs_date <= :last")
 
 
-def read_rows(conn, names: list[str], first: str, last: str) -> list[tuple]:
-    """Every stored Tiingo price, adjusted close and split of ``names`` and every Cboe VIX close, ``(id, day, value, pulled)``.
-
-    One source a series, so the (series, source, day) index answers it. Tiingo days are written once and not revised."""
+def read_rows(conn, names: list[str], first: str, last: str, now: datetime) -> list[tuple]:
+    """The newest Tiingo price, adjusted close and split of ``names`` stored by ``now`` for each day, and every stored Cboe VIX close,
+    ``(id, day, value, pulled)``. VIX comes with all its pulls because ``_prepare`` asks when a day's first one arrived."""
     from sqlalchemy import text
 
     span = {"first": date.fromisoformat(first), "last": date.fromisoformat(last)}
@@ -168,8 +176,8 @@ def read_rows(conn, names: list[str], first: str, last: str) -> list[tuple]:
     out = []
     for i in range(0, len(names), BATCH):
         want = [f"YF:{n}:{f}" for n in names[i:i + BATCH] for f in (*FIELDS, "adj_close", "split_factor")]
-        out += conn.execute(text(PRICES_SQL), {"ids": want, "src": ids["TIINGO"], **span}).fetchall()
-    out += conn.execute(text(PRICES_SQL), {"ids": ["CBOE:VIX"], "src": ids["CBOE"], **span}).fetchall()
+        out += conn.execute(text(NEWEST_SQL), {"ids": want, "src": ids["TIINGO"], "now": now, **span}).fetchall()
+    out += conn.execute(text(EVERY_SQL), {"ids": ["CBOE:VIX"], "src": ids["CBOE"], **span}).fetchall()
     return [(s, d.isoformat(), float(v), p) for s, d, v, p in out]
 
 
@@ -402,9 +410,9 @@ def _prepare(read: Callable, now: datetime, reg: dict, spec: ms.Spec) -> tuple[d
     """``(base arrays, what they leave out, could the test run on GRID's data as it stands)``."""
     names, today = [*reg["etfs"], *reg["stocks"]], last_session(now)
     last, parts, recent = _back(today, BASE_LAG), [], []
-    for i in range(0, len(names), BATCH):                    # eight years of 505 names is six million rows: a batch at a time in memory
+    for i in range(0, len(names), BATCH):                    # a batch at a time in memory
         some = names[i:i + BATCH]
-        rows = read(some, reg["history_from"], today)
+        rows = read(some, reg["history_from"], today, now)
         got = by_day(rows, now)
         parts.append(base_arrays({k: {d: x for d, x in v.items() if d <= last} for k, v in got.items()}, some, reg["history_from"], last))
         recent.append({"kind": "bars", **new_bars(bars(got, some), [], last)})
@@ -516,7 +524,7 @@ def run(log_dir: Path, read: Callable, clock: Callable[[], datetime], repo: Path
     base = load_base(log_dir, head["base_sha256"])
     names = [str(n) for n in base["names"]]
     since = min(_back(t, LOOK_BACK), max(r["through"] if r["kind"] == "bars" else head["base_last"] for r in records if r["kind"] in ("header", "bars")))
-    b = bars(by_day(read(names, since, t), now), names)
+    b = bars(by_day(read(names, since, t, now), now), names)
     have = sum(t in b["rows"].get(n, {}) for n in names) / len(names)
     early = deadline(t) - now > LAST_CHANCE
     if t == ready and (have == 0 or (early and (have < ENOUGH_NAMES or t not in b["vix"]))):
@@ -766,11 +774,11 @@ def verdict(p: dict, records: list[dict], reg: dict) -> dict:
 def _reader(timeout_s: int) -> Callable:
     from scripts.run_real_panel_scan import read_only_engine
 
-    def read(names: list[str], first: str, last: str) -> list[tuple]:
+    def read(names: list[str], first: str, last: str, now: datetime) -> list[tuple]:
         engine = read_only_engine(timeout_s, "move_size_forward", max_statement_timeout_s=300)
         try:
             with engine.connect() as conn:
-                return read_rows(conn, names, first, last)
+                return read_rows(conn, names, first, last, now)
         finally:
             engine.dispose()
 
