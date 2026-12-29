@@ -332,7 +332,7 @@ def _trade_row(trade_id, ticker, direction, expiry, gen_ts, closed_ts):
     return (
         trade_id, ticker, direction, 100.0, expiry, 2.50,
         5.00, 1.25, 0.7, f"{direction.lower()} thesis", "{}", gen_ts,
-        "EXPIRED", -1.0, closed_ts, "", "[]", "[]",
+        "EXPIRED", -1.0, closed_ts, "", "[]", "[]", None,
     )
 
 
@@ -1556,7 +1556,7 @@ class TestDefect6ThesisInvalidationMonitor:
             5.00, 1.25, 0.65, "bearish put", "{}", gen_ts,
             "EXPIRED", -1.0, closed_ts, "",
             json.dumps([{"name": "iv_skew", "score": 3.5, "direction": "bearish"}]),
-            "[]",
+            "[]", None,
         ))
         db.add_signal("AAPL", date(2026, 4, 9), 180.0, _ny(date(2026, 4, 9), 16, 30), pcr=1.4)
         for d, v in ((date(2026, 4, 9), 180.0), (date(2026, 4, 10), 180.0),

@@ -15,7 +15,7 @@ Pipeline:
      - Size via Kelly criterion (signal_executor pattern)
      - Run 5-layer sanity pipeline (hundredx_digest pattern)
   3. Return only recommendations passing all gating sanity layers; shadow
-     layers (SHADOW_CHECKS: CROSS_ASSET) are recorded, never gating
+     layers (SHADOW_CHECKS: CROSS_ASSET, LLM_REVIEW) are recorded, never gating
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from ingestion.market_calendar import last_trading_day
+from oracle.entry_price_policy import entry_reference, read_entry_quotes
 from store.feature_ids import feature_ids
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, VISIBLE_SNAPSHOTS, visible_sql
 from trading.trade_ticket_generator import MAX_KELLY_PER_TICKET
@@ -65,7 +66,6 @@ REQUIRED_CHECKS: frozenset[str] = frozenset({"DATA_QUALITY"})
 # A FAIL from one still rejects.
 OPTIONAL_CHECKS: frozenset[str] = frozenset({
     "DEALER_FLOW",
-    "LLM_REVIEW",
     "HISTORICAL_ANALOG",
 })
 # Shadow checks run and keep their real verdict (PASS/FAIL/SKIP and reason)
@@ -75,7 +75,10 @@ OPTIONAL_CHECKS: frozenset[str] = frozenset({
 # thresholds and its role) says it should veto: Anik's decision of
 # 2026-11-23 on Codex review 6030559940. Separately, a date-only
 # reconstruction never vetoes from any check (``_vetoes``).
-SHADOW_CHECKS: frozenset[str] = frozenset({"CROSS_ASSET"})
+# LLM_REVIEW is shadow because its verdict is a model's opinion, which the
+# decision gateway also treats as advice. The arithmetic its prompt asks about
+# (entry, target, Kelly size) is already enforced in ``_build_recommendation``.
+SHADOW_CHECKS: frozenset[str] = frozenset({"CROSS_ASSET", "LLM_REVIEW"})
 
 
 def min_fresh_snap_date(run_date: date) -> date:
@@ -678,6 +681,9 @@ class OptionsRecommendation:
     sanity_status: dict = field(default_factory=dict)
     generated_at: str = ""
     model_version: str = "grid-options-v2"
+    # The stock quote receipt read before the decision (oracle.entry_price_policy.entry_reference).
+    # Stored to grade the signals later; it decides nothing here. None when quotes could not be read.
+    entry_reference: dict | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -917,8 +923,8 @@ class OptionsRecommender:
                 pulled or written after it. A past ``run_date`` without it is a
                 date-only reconstruction (``DATE_ONLY_BASIS``).
 
-        CROSS_ASSET is a shadow check (``SHADOW_CHECKS``): its verdict is
-        recorded in each recommendation's ``sanity_status`` but changes
+        CROSS_ASSET and LLM_REVIEW are shadow checks (``SHADOW_CHECKS``): their
+        verdicts are recorded in each recommendation's ``sanity_status`` but change
         neither which recommendations are emitted nor the rejection reasons.
 
         Returns:
@@ -928,6 +934,10 @@ class OptionsRecommender:
             ``self.last_rejection_counts`` and ``self.last_run_summary``.
         """
         db = engine or self.engine
+        # Before the decision is stamped, so that each receipt proves what was readable by then. A
+        # run for a given date or instant has no such read.
+        live = run_date is None and decision_ts is None
+        entry_quotes = self._read_entry_quotes(db, tickers) if live else None
         decided_at = decision_time(run_date, decision_ts)
         effective_run_date = run_date or date.today()
         self.last_rejection_counts = {}
@@ -966,7 +976,7 @@ class OptionsRecommender:
             try:
                 rec = self._build_recommendation(
                     opp, gex_engine, db, run_date=effective_run_date,
-                    decision_ts=decided_at,
+                    decision_ts=decided_at, entry_quotes=entry_quotes,
                 )
                 if rec is not None:
                     recommendations.append(rec)
@@ -1032,11 +1042,12 @@ class OptionsRecommender:
                         "INSERT INTO options_recommendations "
                         "(ticker, direction, strike, expiry, entry_price, target_price, "
                         "stop_loss, expected_return, kelly_fraction, confidence, thesis, "
-                        "dealer_context, sanity_status, signals, opposing_signals, generated_at) "
+                        "dealer_context, sanity_status, signals, opposing_signals, generated_at, "
+                        "entry_reference) "
                         "VALUES (:ticker, :direction, :strike, :expiry, :entry_price, "
                         ":target_price, :stop_loss, :expected_return, :kelly_fraction, "
                         ":confidence, :thesis, :dealer_context, :sanity_status, "
-                        ":signals, :opposing_signals, :generated_at)"
+                        ":signals, :opposing_signals, :generated_at, :entry_reference)"
                     ),
                     {
                         "ticker": rec.ticker,
@@ -1055,6 +1066,7 @@ class OptionsRecommender:
                         "signals": json.dumps(rec.supporting_signals or [], default=str),
                         "opposing_signals": json.dumps(rec.opposing_signals or [], default=str),
                         "generated_at": rec.generated_at or datetime.utcnow().isoformat() + "Z",
+                        "entry_reference": json.dumps(rec.entry_reference, default=str) if rec.entry_reference else None,
                     },
                 )
                 inserted += 1
@@ -1069,6 +1081,7 @@ class OptionsRecommender:
         db: Engine,
         run_date: date | None = None,
         decision_ts: datetime | None = None,
+        entry_quotes: dict[str, dict] | None = None,
     ) -> OptionsRecommendation | None:
         """Build a single recommendation from a scanner opportunity.
 
@@ -1300,7 +1313,21 @@ class OptionsRecommender:
                 self._record_rejection(ticker, "sanity_failed")
             return None
 
+        if entry_quotes is not None and decided_at is not None:
+            rec.entry_reference = entry_reference(
+                entry_quotes.get(ticker), underlying_price=rec.underlying_price, decided_at=decided_at,
+            )
         return rec
+
+    @staticmethod
+    def _read_entry_quotes(db: Engine, tickers: list[str] | None) -> dict[str, dict] | None:
+        """The stock quotes readable now, or None. Never raises: they can't stop an idea."""
+        try:
+            with db.connect() as conn:
+                return read_entry_quotes(conn, tickers)
+        except Exception as exc:
+            log.warning("Stock quotes not read, entry references stay empty: {e}", e=str(exc))
+            return None
 
     # ── Joint Strike & Expiry Selection ──────────────────────────────
 
@@ -1798,7 +1825,8 @@ class OptionsRecommender:
           2. DEALER_FLOW (OPTIONAL): GEX regime supports direction
           3. CROSS_ASSET (SHADOW): momentum + news energy aligned with direction;
              recorded with ``"shadow": True``, never gating (``SHADOW_CHECKS``)
-          4. LLM_REVIEW (OPTIONAL): structured prompt to LLM, graceful SKIP if unavailable
+          4. LLM_REVIEW (SHADOW): structured prompt to LLM, graceful SKIP if unavailable;
+             recorded, never gating
           5. HISTORICAL_ANALOG (OPTIONAL): query past scanner results with similar setups
 
         Each returns {status: "PASS"/"FAIL"/"SKIP", reason: "..."}
@@ -2049,7 +2077,7 @@ class OptionsRecommender:
         opp,
         gex_profile: dict,
     ) -> dict[str, str]:
-        """Layer 4: LLM structured review.
+        """Layer 4 (SHADOW): LLM structured review, recorded and never gating.
 
         Sends all context to local LLM for PASS/FAIL judgment.
         Graceful degradation: returns SKIP if LLM is unavailable.

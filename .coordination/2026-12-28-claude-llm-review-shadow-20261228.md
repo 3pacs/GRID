@@ -1,0 +1,8 @@
+- 2026-12-28 claude, branch `claude/llm-review-shadow-20261228`, base origin/main 19e73cee7. Source and tests only. Item 8 of the 2026-12-28 likely-case source audit (3pacs/agent-handoffs#9).
+  - Why: a FAIL from `LLM_REVIEW` rejected an options recommendation, while a SKIP let it through and the decision gateway treats its model review as advice. So the same idea passed or not depending on whether the local model was up and what it said that run.
+  - `trading/options_recommender.py`: `LLM_REVIEW` moves from `OPTIONAL_CHECKS` to `SHADOW_CHECKS`, beside `CROSS_ASSET`. It still runs; its verdict and reason are stored in `sanity_status` with `"shadow": true`, and it neither rejects nor names a rejection.
+  - Every price, quote, spread, liquidity, freshness, fee, expected-value and Kelly check is unchanged, and so are the vetoes of `DATA_QUALITY`, `DEALER_FLOW` and `HISTORICAL_ANALOG`. The arithmetic the review prompt asks about is already enforced in code: a positive two-sided quote, a target above the entry cost, and a per-ticket Kelly cap of 5%.
+  - Effect: more ideas can be recommended than before (those only the model turned down). How many is not known: a rejected idea is not stored with its verdict.
+  - Trade postmortems leave shadow checks out by name, so `LLM_REVIEW` is no longer listed as a layer that was right on an older trade. No category changes: a stored recommendation never had an `LLM_REVIEW` FAIL.
+  - `Options.jsx` already draws a shadow verdict as a hollow dot; only its comment changes.
+  - Not verified: the live rate of `LLM_REVIEW` FAILs, and `npm test`.

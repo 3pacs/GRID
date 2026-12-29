@@ -95,6 +95,12 @@
     },
     {
       "files": [
+        "tests/test_company_profiles_puller_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
         "tests/test_conviction_scorer_reads_pg.py"
       ],
       "database": "empty"

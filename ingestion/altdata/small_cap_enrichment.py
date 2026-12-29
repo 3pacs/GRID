@@ -40,6 +40,7 @@ and ``cash_source`` / ``quarterly_burn_source`` are where it came from.
 ``quarterly_burn`` is the positive operating cash outflow of the latest
 quarter (0 when cash-flow positive); ``cash_runway_months = cash / max(quarterly_burn / 3, 1)``
 i.e. cash over monthly burn, ``None`` when there is no burn or no cash figure.
+A cash figure of 0 is known: 0 months.
 
 Hermes: registered as ``small_cap_enrichment`` (24 h) after ``trial_signal``;
 ``pull_all(engine) -> dict`` is the entry point.
@@ -157,10 +158,13 @@ def compute_runway_months(cash: float | None, quarterly_burn: float | None) -> f
 
     ``None`` when cash is unknown, or when there is no burn (cash-flow
     positive / unknown) — a runway only makes sense for a company that is
-    spending down its cash.
+    spending down its cash. Zero cash is 0 months whatever the burn: there is
+    nothing left to spend.
     """
     c = _to_float(cash)
     b = _to_float(quarterly_burn)
+    if c == 0:
+        return 0.0
     if c is None or c < 0 or b is None or b <= 0:
         return None
     return round(c / max(b / 3.0, 1.0), 1)
@@ -520,12 +524,14 @@ class SmallCapEnrichmentPuller:
         bs0 = balance[0] if balance else {}
         cf0 = cashflow[0] if cashflow else {}
         ocf = _to_float(cf0.get("operatingCashFlow"))
+        # The first figure includes the second, so the larger known one is the cash; 0 is known.
+        cash = [v for k in ("cashAndShortTermInvestments", "cashAndCashEquivalents") if (v := _to_float(bs0.get(k))) is not None]
         rev4 = [_to_float(s.get("revenue")) for s in income[:4]]
         ni4 = [_to_float(s.get("netIncome")) for s in income[:4]]
         return {
             "market_cap": _to_float(quote.get("marketCap")) or _to_float(profile.get("mktCap")),
             "shares_outstanding": _to_float(quote.get("sharesOutstanding")),
-            "cash": _to_float(bs0.get("cashAndShortTermInvestments")) or _to_float(bs0.get("cashAndCashEquivalents")),
+            "cash": max(cash, default=None),
             "total_debt": _to_float(bs0.get("totalDebt")),
             "revenue_ttm": sum(v for v in rev4 if v is not None) if len(rev4) == 4 and all(v is not None for v in rev4) else None,
             "net_income_ttm": sum(v for v in ni4 if v is not None) if len(ni4) == 4 and all(v is not None for v in ni4) else None,

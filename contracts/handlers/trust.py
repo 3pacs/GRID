@@ -70,21 +70,39 @@ def on_prediction_scored(
 def on_postmortem_completed(
     evt: "PostmortemCompleted", *, engine: "Engine"
 ) -> None:
-    """Lower no signal's trust after a losing trade, until a signal's direction can be graded.
+    """Lower trust in the signals that were wrong on a losing options trade, and only in those.
 
-    Owner decision 2026-12-23: a losing options trade lowers trust only in the
-    signals that were wrong. The loss is not that proof, because an option can
-    lose while the underlying moves the predicted way, and a ``wrong:`` label is
+    Owner decision 2026-12-23. Wrong means graded wrong against the stock's own
+    move (``evt.signal_grades``). The loss is not that proof, because an option
+    can lose while the stock moves the predicted way, and a ``wrong:`` label is
     not either: #1895 put it on every signal that backed a loss, and those
-    events can be delivered again. ``TrustScorer.lower_trust_after_losing_trade``
-    is the writer to call once the event carries a verified grade of its own.
+    events can be delivered again. An event without grades changes nothing, and
+    neither does a gain: whether winning trades raise trust is not decided.
 
     A missed oracle prediction is not a trade: its model is decayed in
     ``contracts.handlers.oracle_weights``.
     """
-    log.debug(
-        "trust.on_postmortem_completed: {pid} {v}: no graded direction, no trust change",
-        pid=evt.prediction_id, v=evt.verdict,
+    grades = evt.signal_grades
+    if grades is None or evt.verdict != "MISS" or evt.realized_pnl >= 0:
+        log.debug(
+            "trust.on_postmortem_completed: {pid} {v}: no graded losing trade, no trust change",
+            pid=evt.prediction_id, v=evt.verdict,
+        )
+        return
+
+    from intelligence.trust_scorer import TrustScorer
+
+    lowered = TrustScorer(engine).lower_trust_after_losing_trade(
+        prediction_id=evt.prediction_id,
+        wrong_signals=grades.wrong,
+        notes=(
+            f"stock {grades.entry_price:g} ({grades.entry_at:%Y-%m-%d %H:%M%z}) -> "
+            f"{grades.exit_price:g} ({grades.exit_session}); {evt.root_cause}"
+        ),
+    )
+    log.info(
+        "trust.on_postmortem_completed: {pid}: {w} wrong, {r} right, {n} lowered",
+        pid=evt.prediction_id, w=len(grades.wrong), r=len(grades.right), n=lowered,
     )
 
 
