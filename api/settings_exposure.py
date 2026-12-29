@@ -54,6 +54,7 @@ PRIVATE_SETTINGS: frozenset[str] = frozenset({
     "SEC_USER_AGENT",  # SEC asks for a contact e-mail address in it
     "X402_RECEIVER_ADDRESS",  # wallet that receives payments
     "SOLANA_RPC_URL",  # hosted RPC URLs usually carry the API key
+    "GRID_REAL_MONEY_CAP_USD",  # how much of the owner's money may be at risk
     "HERMES_CODEX_EXTRA_ARGS",  # free command-line text; could carry --api-key
 })
 

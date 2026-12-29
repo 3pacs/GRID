@@ -74,10 +74,32 @@ class HttpError(Exception):
 
 def test_an_order_reserves_its_size_and_the_limit_counts_all_of_them(switch):
     order_gate.begin_order("a", "X", usd=30_000)
-    with pytest.raises(order_gate.OrderBlocked, match="exposure"):
+    with pytest.raises(order_gate.OrderBlocked, match="real money"):
         order_gate.begin_order("b", "Y", usd=20_001)
     order_gate.begin_order("b", "Y", usd=20_000)
     assert _book(switch).exposure() == 50_000
+
+
+@pytest.mark.parametrize("cap", [0.0, -5.0, float("nan"), float("inf")])
+def test_no_real_order_without_a_usable_cap(switch, monkeypatch, cap):
+    monkeypatch.setattr("config.settings.GRID_REAL_MONEY_CAP_USD", cap)
+    with pytest.raises(order_gate.OrderBlocked, match="GRID_REAL_MONEY_CAP_USD"):
+        order_gate.begin_order("a", "X", usd=1)
+
+
+def test_the_cap_counts_orders_and_holdings_at_every_venue_but_no_paper(switch, monkeypatch):
+    monkeypatch.setattr("config.settings.GRID_REAL_MONEY_CAP_USD", 777.0)
+    order_gate.begin_order("a", "X", usd=300).filled(1, 300.0, done=True)
+    order_gate.begin_order("b", "Y", usd=277)
+    with pytest.raises(order_gate.OrderBlocked, match="real money") as blocked:
+        order_gate.begin_order("c", "Z", usd=201)
+    assert "777" not in str(blocked.value), "the amount is private"
+    order_gate.begin_order("c", "Z", usd=200)
+    assert order_gate.order_block_reason("paper") is None
+    assert switch.check_recommendation("GROWTH", 0.5, "BUY", 20_000.0).passed, "a ticket is not real money"
+    order_gate.begin_order("a", "X", reduce_only=True)
+    order_gate.begin_order("a", "X", sell_qty=1, held=lambda: 1).filled(1, 300.0, done=True)
+    order_gate.begin_order("c", "V", usd=300)
 
 
 def test_only_a_definite_refusal_frees_the_reservation(switch):
@@ -175,7 +197,7 @@ def test_nothing_new_until_the_opening_holdings_are_entered(switch, tmp_path, ca
         assert kill_switch.main(command) == 2, bad
     file.write_text(json.dumps(good))
     assert kill_switch.main(command) == 0 and kill_switch.main(command) == 2
-    with pytest.raises(order_gate.OrderBlocked, match="exposure"):
+    with pytest.raises(order_gate.OrderBlocked, match="real money"):
         order_gate.begin_order("a", "X", usd=100)
     order_gate.begin_order("a", "X", usd=50)
 

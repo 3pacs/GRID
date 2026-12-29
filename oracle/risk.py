@@ -265,6 +265,14 @@ class RiskEvent:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+def real_money_cap() -> float:
+    """The owner's cap on real money in orders and holdings at once. 0 when it is not set or not usable."""
+    from config import settings
+
+    cap = float(settings.GRID_REAL_MONEY_CAP_USD)
+    return cap if math.isfinite(cap) and cap > 0 else 0.0
+
+
 class StopNotConfirmed(BreakerStateUnavailable):
     """A stop reached neither the database nor the disk: other processes do not know it."""
 
@@ -563,7 +571,10 @@ class CircuitBreaker:
             held = self._risk_mgr.get_positions_summary()["num_positions"] + len(self._book.markets() | {market})
             if held > self.config.max_positions:
                 raise OrderRefused(f"Max positions reached ({self.config.max_positions})")
-            check = self._check_loaded(market, "BUY", self._book.exposure() + usd, None)
+            at_risk = self._book.exposure() + usd
+            if not at_risk <= real_money_cap():  # the text goes to logs and API answers, so it names no amount
+                raise OrderRefused("it would put more real money at risk than GRID_REAL_MONEY_CAP_USD allows")
+            check = self._check_loaded(market, "BUY", at_risk, None)
             if not check.passed:
                 raise OrderRefused(check.reason)
             write(self._book)
