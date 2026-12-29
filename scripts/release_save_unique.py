@@ -24,6 +24,8 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # Rebuilt from the commit by any deploy, so never the only copy of anything.
@@ -31,6 +33,7 @@ REBUILT_ANYWHERE = {".git", "node_modules", "__pycache__", ".venv", ".pytest_cac
 REBUILT_PATHS = {"pwa_dist", "pwa/dist"}
 ERROR_LOGS = (".server-logs/errors.jsonl", ".server-logs/errors.*.jsonl", ".server-logs/errors_*.jsonl")
 MAX_BYTES = 2 * 1024**3
+READERS = 16
 
 
 class Refused(Exception):
@@ -49,19 +52,23 @@ def is_checkout(path: Path) -> bool:
     return (path / ".git").exists()
 
 
-def files(root: Path) -> list[str]:
-    """Relative paths of regular files, without what a build recreates."""
+def files(root: Path) -> tuple[list[str], list[str]]:
+    """Relative paths of files and of symlinks, without what a build recreates."""
 
     def fail(error: OSError) -> None:
         raise Refused("a folder can't be read") from error
 
-    found = []
+    found, links = [], []
     for folder, folders, names in os.walk(root, onerror=fail):
         here = os.path.relpath(folder, root)
         inside = "" if here == "." else here + "/"
         folders[:] = [f for f in folders if f not in REBUILT_ANYWHERE and inside + f not in REBUILT_PATHS]
-        found += [inside + n for n in names if not n.endswith(".pyc") and not os.path.islink(os.path.join(folder, n))]
-    return found
+        for name in [*folders, *names]:
+            if os.path.islink(os.path.join(folder, name)):
+                links.append(inside + name)
+            elif name in names and not name.endswith(".pyc"):
+                found.append(inside + name)
+    return found, links
 
 
 def is_error_log(name: str) -> bool:
@@ -71,13 +78,9 @@ def is_error_log(name: str) -> bool:
 def same(one: Path, other: Path) -> bool:
     if other.is_symlink() or not other.is_file():
         return False
-    left_stat, right_stat = one.stat(), other.stat()
-    if left_stat.st_size != right_stat.st_size:
+    # Equal times prove nothing: a file can be edited or restored with its old one.
+    if one.stat().st_size != other.stat().st_size:
         return False
-    # Each release starts as `cp -a` of the one before it, which keeps the time
-    # to the nanosecond, so an equal time means neither copy was written since.
-    if left_stat.st_mtime_ns == right_stat.st_mtime_ns:
-        return True
     with one.open("rb") as a, other.open("rb") as b:
         while True:
             left, right = a.read(1 << 20), b.read(1 << 20)
@@ -103,45 +106,74 @@ def digest(path: Path) -> str:
     return total.hexdigest()
 
 
-def put(target: Path, source: Path, data: bytes | None) -> str:
+def own_folder(folder: Path, archive: Path) -> None:
+    """Create folder under archive, and refuse a symlink anywhere on the way."""
+    for step in [archive, *(archive / p for p in reversed(folder.relative_to(archive).parents) if p.name), folder]:
+        try:
+            step.mkdir()
+        except FileExistsError:
+            pass
+        if step.is_symlink() or not step.is_dir():
+            raise Refused("the archive folder is missing or linked")
+
+
+def put(target: Path, source: Path, data: bytes | None, archive: Path) -> str:
     """Copy source, or write data, to target once; returns its sha256."""
+    own_folder(target.parent, archive)
     wanted = hashlib.sha256(data).hexdigest() if data is not None else digest(source)
     if os.path.lexists(target):
         if target.is_symlink() or not target.is_file() or digest(target) != wanted:
             raise Refused("the archive already holds another version of a file")
         return wanted
-    target.parent.mkdir(parents=True, exist_ok=True)
-    part = target.with_name(target.name + ".part")
-    with part.open("wb") as out:
-        if data is not None:
-            out.write(data)
-        else:
-            with source.open("rb") as handle:
-                shutil.copyfileobj(handle, out, 1 << 20)
-        out.flush()
-        os.fsync(out.fileno())
-    os.utime(part, ns=(source.stat().st_atime_ns, source.stat().st_mtime_ns))
-    if digest(part) != wanted:
-        raise Refused("a copy did not read back the same")
-    os.link(part, target)
-    part.unlink()
+    # A new file with a name of its own, never one that is already there.
+    handle, name = tempfile.mkstemp(prefix=".saving-", dir=target.parent)
+    part = Path(name)
+    try:
+        with os.fdopen(handle, "wb") as out:
+            if data is not None:
+                out.write(data)
+            else:
+                with source.open("rb") as original:
+                    shutil.copyfileobj(original, out, 1 << 20)
+            out.flush()
+            os.fsync(out.fileno())
+        os.utime(part, ns=(source.stat().st_atime_ns, source.stat().st_mtime_ns))
+        if digest(part) != wanted:
+            raise Refused("a copy did not read back the same")
+        os.link(part, target)  # fails, and overwrites nothing, if target exists by now
+    finally:
+        part.unlink(missing_ok=True)
+    folder = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
     return wanted
 
 
 def save(release: Path, live: Path, archive: Path) -> tuple[int, int, int]:
     """Returns the number of files saved whole, of error lines, and of bytes."""
-    names = files(release)
+    names, links = files(release)
     if is_checkout(release):
         check_commits(release, live)
         tracked = set(git(release, "ls-files", "-z").split("\0"))
         edited = set(git(release, "diff", "--name-only", "--no-renames", "-z", "HEAD").split("\0"))
         names = [n for n in names if n not in tracked or n in edited]
+        links = [n for n in links if n not in tracked or n in edited]
+    for name in links:
+        twin = live / name
+        if not twin.is_symlink() or os.readlink(release / name) != os.readlink(twin):
+            raise Refused("it holds a symlink that the live release lacks")
     live_lines: set[bytes] = set()
-    for name in files(live / ".server-logs") if (live / ".server-logs").is_dir() else []:
+    for name in files(live / ".server-logs")[0] if (live / ".server-logs").is_dir() else []:
         if is_error_log(".server-logs/" + name):
             live_lines.update((live / ".server-logs" / name).read_bytes().splitlines())
 
-    whole = [n for n in sorted(names) if not is_error_log(n) and not same(release / n, live / n)]
+    others = [n for n in sorted(names) if not is_error_log(n)]
+    # Some 4,000 small files, cold on disk: one at a time takes minutes.
+    with ThreadPoolExecutor(READERS) as pool:
+        equal = list(pool.map(lambda n: same(release / n, live / n), others))
+    whole = [n for n, unchanged in zip(others, equal, strict=True) if not unchanged]
     lines = {}
     for name in sorted(n for n in names if is_error_log(n)):
         only = [line for line in (release / name).read_bytes().splitlines() if line not in live_lines]
@@ -156,10 +188,10 @@ def save(release: Path, live: Path, archive: Path) -> tuple[int, int, int]:
         raise Refused("the archive folder is missing or linked")
 
     home = archive / release.name
-    rows = [(put(home / "files" / n, release / n, None), n) for n in whole]
-    rows += [(put(home / "files" / n, release / n, data), n) for n, data in lines.items()]
+    rows = [(put(home / "files" / n, release / n, None, archive), n) for n in whole]
+    rows += [(put(home / "files" / n, release / n, data, archive), n) for n, data in lines.items()]
     listing = "".join(f"{sha}  files/{name}\n" for sha, name in rows).encode()
-    put(home / f"SHA256SUMS-{hashlib.sha256(listing).hexdigest()[:12]}", release, listing)
+    put(home / f"SHA256SUMS-{hashlib.sha256(listing).hexdigest()[:12]}", release, listing, archive)
     return len(whole), sum(data.count(b"\n") for data in lines.values()), size
 
 

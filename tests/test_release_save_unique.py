@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -101,6 +102,49 @@ def test_keeps_a_release_with_a_commit_of_its_own(box, capsys, how):
     else:
         git(old, "commit", "-qam", "local")
     assert run(box, capsys) == (1, "not saved: it holds a commit that the live release lacks")
+
+
+def test_compares_the_bytes_even_when_size_and_time_are_equal(box, capsys):
+    old, live, archive = box
+    write(old / "outputs/seed.json", "ABC")
+    write(live / "outputs/seed.json", "XYZ")
+    for copy in (old, live):
+        os.utime(copy / "outputs/seed.json", ns=(10**18, 10**18))
+    assert run(box, capsys)[0] == 0
+    assert (archive / "old/files/outputs/seed.json").read_text() == "ABC"
+
+
+def test_leaves_other_files_in_the_archive_alone(box, capsys):
+    old, _live, archive = box
+    write(old / "outputs/report", "mine")
+    write(archive / "old/files/outputs/report.part", "someone else's")
+    assert run(box, capsys)[0] == 0
+    names = {p.name: p.read_text() for p in (archive / "old/files/outputs").iterdir()}
+    assert names == {"report": "mine", "report.part": "someone else's"}
+
+
+@pytest.mark.parametrize("linked", ["", "old", "old/files", "old/files/outputs"])
+def test_never_writes_through_a_linked_folder(box, capsys, tmp_path, linked):
+    old, _live, archive = box
+    write(old / "outputs/a.json", "mine")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = archive / linked if linked else archive
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside)
+    assert run(box, capsys) == (1, "not saved: the archive folder is missing or linked")
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("to_folder", [False, True])
+def test_keeps_a_release_with_a_symlink_of_its_own(box, capsys, to_folder):
+    old, live, _archive = box
+    target = "outputs" if to_folder else "outputs/seed.json"
+    (old / "outputs-link").symlink_to(target)
+    (live / "outputs-link").symlink_to(target)
+    assert run(box, capsys)[0] == 0
+    (live / "outputs-link").unlink()
+    assert run(box, capsys) == (1, "not saved: it holds a symlink that the live release lacks")
 
 
 def test_refuses_too_much_a_missing_archive_and_the_live_release(box, capsys, monkeypatch, tmp_path):
