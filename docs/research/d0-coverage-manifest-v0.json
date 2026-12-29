@@ -206,22 +206,22 @@
       },
       "coverage": {
         "start": "2011-01-04",
-        "end": "2026-11-10",
-        "rows": 3987,
-        "measured": "2026-11-12, read-only griddb query (SET TRANSACTION READ ONLY)"
+        "end": "2026-12-28",
+        "rows": 4019,
+        "measured": "2026-12-29T21:57:13Z, read-only griddb query (SET TRANSACTION READ ONLY)"
       },
-      "missingness": "",
+      "missingness": "measured 2026-12-29 against the NYSE calendar: 0 of 4019 sessions missing from 2011-01-04 to 2026-12-28; 0 rows on non-session days, 0 duplicate dates, 0 failed pulls. 3828 of the dates were first received in the 2026-03-26 backfill, so this describes what is stored now, not what GRID held on those days",
       "latency": "daily",
       "entitlement": "public",
       "storage_limits": "raw_series",
       "admission_status": "CANDIDATE_UNREVIEWED",
       "blocked_hypotheses": [],
-      "notes": "first availability 'after close' is an assertion, not a checked historical receipt; missingness not measured",
+      "notes": "first availability 'after close' is an assertion, not a checked historical receipt",
       "receipts": {
-        "query_sha256": null,
-        "snapshot": null,
-        "source_version": null,
-        "receipt_sha256": null,
+        "query_sha256": "c25bb4b068dcfc580babd727d1e51f18ab25860e3c6a1b2f1f50e489d4c3a272",
+        "snapshot": "docs/research/d0-receipts/vix9d_vix3m_missingness.result.json",
+        "source_version": "griddb production, read on grid-svr; raw_series source_id 5 (CBOE), SUCCESS rows",
+        "receipt_sha256": "303076e8893d6f08ee02b5a659b49ee1e84c700032a223d05f4c2ff1b133a205",
         "exclusions": null
       }
     },
@@ -242,22 +242,22 @@
       },
       "coverage": {
         "start": "2009-09-18",
-        "end": "2026-11-10",
-        "rows": 4313,
-        "measured": "2026-11-12, read-only griddb query (SET TRANSACTION READ ONLY)"
+        "end": "2026-12-28",
+        "rows": 4345,
+        "measured": "2026-12-29T21:57:13Z, read-only griddb query (SET TRANSACTION READ ONLY)"
       },
-      "missingness": "",
+      "missingness": "measured 2026-12-29 against the NYSE calendar: 0 of 4345 sessions missing from 2009-09-18 to 2026-12-28; 0 rows on non-session days, 0 duplicate dates, 0 failed pulls. 4154 of the dates were first received in the 2026-03-26 backfill, so this describes what is stored now, not what GRID held on those days",
       "latency": "daily",
       "entitlement": "public",
       "storage_limits": "raw_series",
       "admission_status": "CANDIDATE_UNREVIEWED",
       "blocked_hypotheses": [],
-      "notes": "first availability 'after close' is an assertion, not a checked historical receipt; missingness not measured",
+      "notes": "first availability 'after close' is an assertion, not a checked historical receipt",
       "receipts": {
-        "query_sha256": null,
-        "snapshot": null,
-        "source_version": null,
-        "receipt_sha256": null,
+        "query_sha256": "c25bb4b068dcfc580babd727d1e51f18ab25860e3c6a1b2f1f50e489d4c3a272",
+        "snapshot": "docs/research/d0-receipts/vix9d_vix3m_missingness.result.json",
+        "source_version": "griddb production, read on grid-svr; raw_series source_id 5 (CBOE), SUCCESS rows",
+        "receipt_sha256": "303076e8893d6f08ee02b5a659b49ee1e84c700032a223d05f4c2ff1b133a205",
         "exclusions": null
       }
     },
@@ -477,7 +477,7 @@
         "end": "2026-11",
         "note": "rolling ~2-year entitlement"
       },
-      "missingness": "",
+      "missingness": "not measured: an offline copy outside GRID custody, already inspected; it cannot be admitted and its window is closed to new intraday rules",
       "latency": "n/a (history)",
       "entitlement": "existing key",
       "storage_limits": "outside GRID custody",
@@ -546,7 +546,7 @@
         "end": "2026-11-09",
         "vendor_history_from": "2013"
       },
-      "missingness": "",
+      "missingness": "not measured: an offline copy outside GRID custody, already inspected; no admissible hypothesis reads it (D2-H1 was struck in revision 7)",
       "latency": "n/a",
       "entitlement": "usage-based; each fetch needs operator approval",
       "storage_limits": "outside GRID custody",
@@ -662,7 +662,7 @@
         },
         "measured": "2026-11-12, read-only griddb query (SET TRANSACTION READ ONLY)"
       },
-      "missingness": "",
+      "missingness": "not measured: event data with no expected row count to compare against; evidence only, not admissible",
       "latency": "daily",
       "entitlement": "public / QuiverQuant",
       "storage_limits": "griddb",

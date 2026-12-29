@@ -1,0 +1,36 @@
+{
+ "measured_at": "2026-12-29T21:57:13+00:00",
+ "how": "read-only transaction on griddb production; one run per series with psql variable sid",
+ "query_sha256": "c25bb4b068dcfc580babd727d1e51f18ab25860e3c6a1b2f1f50e489d4c3a272",
+ "source_id": 5,
+ "source": "CBOE",
+ "code": "3pacs/GRID cadd4113d3d24aed3b6df026a598d66f9ba280e1",
+ "calendar": "exchange_calendars 4.13.4 XNYS; session counts recomputed in a second environment and equal",
+ "series": {
+  "CBOE:VIX9D": {
+   "first_date": "2011-01-04",
+   "last_date": "2026-12-28",
+   "distinct_dates": 4019,
+   "nyse_sessions_in_range": 4019,
+   "missing_sessions": 0,
+   "non_session_dates": 0,
+   "dates_with_more_than_one_row": 0,
+   "obs_date_after_pull": 0,
+   "non_success_rows": 0,
+   "dates_first_received_2026_03_26_backfill": 3828
+  },
+  "CBOE:VIX3M": {
+   "first_date": "2009-09-18",
+   "last_date": "2026-12-28",
+   "distinct_dates": 4345,
+   "nyse_sessions_in_range": 4345,
+   "missing_sessions": 0,
+   "non_session_dates": 0,
+   "dates_with_more_than_one_row": 0,
+   "obs_date_after_pull": 0,
+   "non_success_rows": 0,
+   "dates_first_received_2026_03_26_backfill": 4154
+  }
+ },
+ "limit": "No gaps in what is stored now. Most dates were first received in the 2026-03-26 backfill, so this does not show what GRID held on those days."
+}

@@ -21,6 +21,8 @@ recomputed net. The hash must match. Four kinds:
 What the ledger does not store is said, not invented: it carries no chain capture id (the id is the
 sha256 of the capture file when given, else ``NOT_STORED``), no per-leg quote time (the minute
 line's time stands in and is labelled so), and no row hash (computed here over the stored columns).
+An exit wing the ledger stores as null had no quote: the receipt keeps the null and names the registered
+0.00 it was sold for, so a substituted value never looks like a quote.
 
 These builders read records handed to them. They open no ledger, database or network connection.
 """
@@ -45,6 +47,8 @@ FLY_VERSION = "fly-shadow/1"
 FLY_FEE = 0.0003  # per leg-side, the fly-shadow/1 registration value
 FLY_COLS = ("day", "version", "status", "reason", "graded_at", "entry_t", "spot_in", "k", "credit", "x1", "x2", "x3",
             "settle", "detail")
+FLY_MISSING_WING_VALUE = 0.0  # registration fe8318a: "a wing with no quote is sold for 0.00" at an exit line
+FLY_WINGS = ("lc", "lp")
 FLY_JUDGED_FROM = "2026-11-12"
 NET_TOLERANCE = 1e-4
 STUB_NOTE = ("2,131 rows is the author's measurement from 2026-11-12; date equality alone does not prove every "
@@ -197,12 +201,17 @@ def _offset_seconds(target_hm: str, line_iso: str) -> int:
     return int((t - target).total_seconds())
 
 
-def _legs(detail: Mapping[str, Any], block: str) -> dict[str, tuple[float, float]]:
+def _legs(detail: Mapping[str, Any], block: str,
+          may_be_unquoted: Collection[str] = ()) -> dict[str, tuple[float, float] | None]:
+    """The four stored quotes. A leg named in ``may_be_unquoted`` may be stored as null and stays None here."""
     out = detail.get(block)
     if not isinstance(out, Mapping) or set(out) != {"sc", "sp", "lc", "lp"}:
         raise ReceiptError(f"detail.{block} must hold the four legs sc, sp, lc, lp")
     legs = {}
     for n, q in out.items():
+        if q is None and n in may_be_unquoted:
+            legs[n] = None
+            continue
         if not (isinstance(q, (list, tuple)) and len(q) == 2
                 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in q)):
             raise ReceiptError(f"detail.{block}.{n} has no readable bid/ask")
@@ -210,10 +219,14 @@ def _legs(detail: Mapping[str, Any], block: str) -> dict[str, tuple[float, float
     return legs
 
 
-def fly_net(entry: Mapping[str, tuple[float, float]], exit_: Mapping[str, tuple[float, float]]) -> tuple[float, float]:
-    """(credit, net) per share from stored quotes: shorts sold at bid and bought back at ask, wings the reverse."""
+def fly_net(entry: Mapping[str, tuple[float, float]], exit_: Mapping[str, tuple[float, float] | None]) -> tuple[float, float]:
+    """(credit, net) per share from stored quotes: shorts sold at bid and bought back at ask, wings the reverse.
+
+    An exit wing that is None had no quote and is sold for ``FLY_MISSING_WING_VALUE``, the registered rule.
+    """
+    wing = {n: FLY_MISSING_WING_VALUE if exit_[n] is None else exit_[n][0] for n in FLY_WINGS}
     credit = round(entry["sc"][0] + entry["sp"][0] - entry["lc"][1] - entry["lp"][1], 4)
-    cost = exit_["sc"][1] + exit_["sp"][1] - exit_["lc"][0] - exit_["lp"][0]
+    cost = exit_["sc"][1] + exit_["sp"][1] - wing["lc"] - wing["lp"]
     return credit, round(credit - cost - 8 * FLY_FEE, 4)
 
 
@@ -237,7 +250,9 @@ def _fly_traced(row: Mapping[str, Any]) -> dict[str, Any]:
         raise ReceiptError("detail is not readable JSON") from exc
     if not isinstance(detail, Mapping):
         raise ReceiptError("detail is not a mapping")
-    entry, exit_ = _legs(detail, "in"), _legs(detail, "x2_out")
+    # An unquoted short needs the exit line's spot (intrinsic + 0.05), which no receipt field carries: still refused.
+    entry, exit_ = _legs(detail, "in"), _legs(detail, "x2_out", may_be_unquoted=FLY_WINGS)
+    unquoted = [n for n in FLY_WINGS if exit_[n] is None]
     k = r["k"]
     if not isinstance(k, (int, float)) or isinstance(k, bool):
         raise ReceiptError("the ledger row has no strike")
@@ -260,14 +275,18 @@ def _fly_traced(row: Mapping[str, Any]) -> dict[str, Any]:
             or abs(credit - float(r["credit"])) > NET_TOLERANCE or abs(net - float(r["x2"])) > NET_TOLERANCE):
         raise ReceiptError(f"stored credit/x2 ({r['credit']}/{r['x2']}) do not follow from the stored quotes "
                            f"({credit}/{net})")
+    fills = {"label": MODELED_BBO, "entry": "shorts sold at bid, wings bought at ask",
+             "exit": "shorts bought at ask, wings sold at bid", "fee_per_leg_side": FLY_FEE, "leg_sides": 8}
+    if unquoted:
+        fills["unquoted_exit_wings"] = {"legs": unquoted, "sold_for": FLY_MISSING_WING_VALUE,
+                                        "rule": "registration fe8318a: a wing with no quote is sold for 0.00"}
     return {"session": r["day"], "regime": _regime(r["day"]),
             "quotes": {"entry": {"target": FLY_ENTRY_TARGET, "line_time": r["entry_t"], "line_offset_seconds": off_in,
                                  "legs": {n: list(q) for n, q in entry.items()}, "leg_ids": want_legs},
                        "exit": {"target": FLY_EXIT_TARGET, "line_time": detail["x2_t"], "line_offset_seconds": off_out,
-                                "legs": {n: list(q) for n, q in exit_.items()}, "leg_ids": want_legs},
+                                "legs": {n: None if q is None else list(q) for n, q in exit_.items()}, "leg_ids": want_legs},
                        "leg_quote_time": f"{NOT_STORED}: the minute line's time stands in for each leg"},
-            "fills": {"label": MODELED_BBO, "entry": "shorts sold at bid, wings bought at ask",
-                      "exit": "shorts bought at ask, wings sold at bid", "fee_per_leg_side": FLY_FEE, "leg_sides": 8},
+            "fills": fills,
             "credit": credit, "net": net, "ledger_row_sha256": fly_row_sha256(r), "ledger_row": r}
 
 
