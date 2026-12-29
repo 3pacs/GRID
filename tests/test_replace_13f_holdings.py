@@ -189,6 +189,32 @@ class Cases:
         assert [(k.split(":")[0], n) for k, n in counts.items()] == [("quarters left", 1)]
         assert table(engine) == before
 
+    @pytest.mark.parametrize("sql", [
+        "UPDATE institutional_holdings_rebuild_quarters SET accession = 'A-2' WHERE status = 'read'",
+        "DELETE FROM institutional_holdings_rebuild_quarters WHERE status = 'read'",
+        "INSERT INTO institutional_holdings_checks (cik, report_date, status, before_sha, after_sha, rebuild_sha, run_id, "
+        "checked_at) SELECT cik, report_date, 'unverified', '', '', '', 'other', '2026-12-29' "
+        "FROM institutional_holdings_rebuild_quarters WHERE status = 'read'",
+    ])
+    def test_a_record_that_changes_after_the_list_was_read_is_seen(self, engine, monkeypatch, sql):
+        """The side table's rows stay the same; only the record or the mark is another one."""
+        fill(engine)
+        plan, _ = job(engine).plan()
+        before = table(engine)
+        real = HoldingsReplacement._quarters
+
+        def then_change(conn):
+            quarters = real(conn)
+            conn.execute(text(sql))
+            conn.commit()
+            return quarters
+
+        monkeypatch.setattr(HoldingsReplacement, "_quarters", staticmethod(then_change))
+        counts = job(engine).apply(plan)
+        assert counts.pop("quarters unverified") == 2
+        assert [(k.split(":")[0], n) for k, n in counts.items()] == [("quarters left", 1)]
+        assert table(engine) == before
+
     def test_apply_does_only_what_the_plan_names(self, engine):
         fill(engine)
         plan, _ = job(engine).plan()

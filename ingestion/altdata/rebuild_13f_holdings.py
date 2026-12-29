@@ -323,6 +323,7 @@ class HoldingsRebuild:
     ) -> None:
         filing = outcome.filing
         with self._engine.begin() as conn:
+            live.lock_quarter(conn, cik, report_date)       # replace_13f_holdings.py reads both tables under it
             if outcome.rows:
                 conn.execute(_INSERT_ROW_SQL, [
                     {"cik": cik, "holder": filer.display_name if filer else None, "ticker": row["ticker"],

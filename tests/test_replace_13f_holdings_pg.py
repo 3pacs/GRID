@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from ingestion.altdata import sec_13f_live as live
+from ingestion.altdata.rebuild_13f_holdings import HoldingsRebuild, QuarterOutcome
 from ingestion.altdata.replace_13f_holdings import plan_id
 from tests import test_replace_13f_holdings as shared
 
@@ -88,3 +89,16 @@ class TestPostgres(shared.Cases):
         amended = [({"cusip": "CUSIPSAME", "shares": 7, "value": 70}, "SAME")]     # settled before MISS was put in
         assert writer._upsert_positions(filer, filing, amended) == 0
         assert shared.table(engine) == before
+
+    def test_the_rebuild_records_a_quarter_under_the_same_lock(self, engine):
+        shared.store(engine, shared.READ, shared.FILED, shared.STORED_READ)
+        job = HoldingsRebuild(engine, cusip_map=live.CusipTickerMap(data_dirs=[]))
+        outcome = QuarterOutcome("withheld", "test")
+        thread = threading.Thread(target=job._record, args=(shared.CIK, None, shared.READ, 5, outcome))
+        with engine.begin() as conn:
+            live.lock_quarter(conn, shared.CIK, shared.READ)
+            thread.start()
+            thread.join(1.0)
+            assert thread.is_alive()
+        thread.join(20)
+        assert len(shared.table(engine, "institutional_holdings_rebuild_quarters", "cik")) == 1

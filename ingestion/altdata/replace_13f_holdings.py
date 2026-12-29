@@ -26,7 +26,10 @@ The rebuild kept no fingerprint of what was stored when it read a filing. So a
 quarter is also left alone when any of its rows was written by a later
 transaction than the rebuild's record of it. The live writer updates in place
 without a new ``created_at``, and PostgreSQL's row version (``xmin``) shows it.
-That order is lost when the tables are restored from a dump: rebuild first then.
+This is a surrogate, not a proof: ``xmin`` gives the order in which transactions
+began, not in which they committed, and a restore from a dump loses it. So don't
+run the rebuild or the live writer beside a replacement, and rebuild again after
+a restore.
 
 A quarter is left alone, unmarked and reported as well when rows were added or
 removed since the rebuild, a later filing is stored, it stands under another
@@ -58,14 +61,15 @@ PLAN_FORMAT = "13f-holdings-replacement/1"
 
 _FIELDS = ("cusip", "shares_held", "value_usd", "filed_date")
 
-_QUARTERS_SQL = text(
+_QUARTERS = (
     "SELECT q.cik, q.report_date, q.status, q.reason, q.filed_date, q.rows_written, q.stored_rows, "
     "q.accession, q.rebuilt_at "
     "FROM institutional_holdings_rebuild_quarters q "
     "WHERE NOT EXISTS (SELECT 1 FROM institutional_holdings_checks c "
     "                  WHERE c.cik = q.cik AND c.report_date = q.report_date) "
-    "ORDER BY q.cik, q.report_date DESC"
 )
+_QUARTERS_SQL = text(_QUARTERS + "ORDER BY q.cik, q.report_date DESC")
+_QUARTER_SQL = text(_QUARTERS + "AND q.cik = :cik AND q.report_date = :report_date")
 _STORED = (
     "SELECT id, holder_name, ticker, cusip, shares_held, value_usd, filed_date, source, created_at "
     "FROM institutional_holdings WHERE cik = :cik AND report_date = :report_date AND source = '" + LIVE_SOURCE + "'"
@@ -193,10 +197,18 @@ class HoldingsReplacement:
         counts: Counter[str] = Counter()
         with self._engine.connect() as conn:
             quarters = [q for q in self._quarters(conn) if (q["cik"], str(_date(q["report_date"]))) in planned]
-        for quarter in quarters[:max_quarters]:
-            wanted = planned[quarter["cik"], str(_date(quarter["report_date"]))]
+        for listed in quarters[:max_quarters]:
+            key = {"cik": listed["cik"], "report_date": listed["report_date"]}
+            wanted = planned[key["cik"], str(_date(key["report_date"]))]
             with self._engine.begin() as conn:
-                lock_quarter(conn, quarter["cik"], _date(quarter["report_date"]))
+                lock_quarter(conn, key["cik"], _date(key["report_date"]))
+                # The list is from before the lock: another run may have marked the
+                # quarter since, or a rebuild recorded it again.
+                current = conn.execute(_QUARTER_SQL, key).mappings().first()
+                if current is None:
+                    counts["quarters left: it was marked or its record removed meanwhile"] += 1
+                    continue
+                quarter = dict(current)
                 decision = self._decide(conn, quarter, lock=True)
                 if decision["status"] != LEFT and any(decision[k] != wanted[k] for k in ("status", "before_sha", "rebuild_sha")):
                     decision = {"status": LEFT, "reason": "it is not what the plan saw", "changes": []}
