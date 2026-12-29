@@ -31,8 +31,14 @@ Two independent routes tie symbol S on day D to a file. Tiingo names a file by t
   the log ties to that ticker, and the entity holding the ticker that day must be the file's owner. With no SEC
   holder and no owner at all, the company names must match instead.
 
-Both routes naming one file, or only one route naming one, resolves the member (``basis`` says which). Two different
-files is ``CONFLICT``. Two members never share a file on one day (``SHARED_FILE``).
+Both routes naming one file, or only one route naming one, resolves the member (``basis`` says which). Every other
+member says why it has no price file that day:
+
+* ``NO_PRICE_THAT_DAY``: the id is known, and its file starts later or has ended.
+* ``NO_PRICE_FILE``: the id is known, and the store has no file for it.
+* ``NO_ID``: no company in Tiingo's list could be tied to the member. ``cik`` still names the filer, where SEC data does.
+* ``SHARED_FILE``: the only file found belongs to another member that day (a second share class). Two members never share one.
+* ``CONFLICT``: the routes name different files. ``SEVERAL_FILES``: the SEC route names more than one and the log none.
 
 This is a reference table built in 2026 with later data (renames, the file's last day). It says which company a symbol
 was; it does not prove what was known on D. It is not an admitted D1 input.
@@ -64,7 +70,7 @@ FIRST_DAY = "2010-01-01"
 COUNT_RANGE = (490, 520)          # member counts outside this are a broken download (scripts/build_sp500_membership.py)
 STALE_SECTOR_DAYS = 100           # a sector label older than this on D says so
 STRAY_DAYS = 14                   # an SEC holding this short that contradicts the log is a mistyped filing
-STOP_GRACE_DAYS = 7               # a file "stopped by" a ticker change when its last bar is within this of the change
+STOP_GRACE_DAYS = 10              # a file "stopped by" a ticker change when its last bar is within this of the change
 OUTPUT = ("members.jsonl", "sectors.jsonl", "earnings.jsonl", "summary.json")
 CALENDAR_TAIL = (("factory-xnys-2025-01-01-2026-11-10.json", "8ba2e6ee00506cb60a4128c550d977090518b25f9d571e828122826bb5b7e141"),
                  ("factory-xnys-2026-11-11-2027-12-31.json", "f82a4f593d3625ee1ff6a2732795cf7d3400fe112fcead67e47546c683bba9b4"))
@@ -273,7 +279,22 @@ class Resolver:
         self.store_last = max(f.last for f in files if f.last)
 
     def _owner(self, f: File) -> str | None:
-        return self.identity.owner_of(f.ticker, f.last)
+        """The one entity holding the file's ticker on its last traded day; when nobody holds it that day, the one that
+        held it last, up to ``STOP_GRACE_DAYS`` before (a filing under the next ticker can come before the last trade)."""
+        rows = [r for _, r in self.identity.holders.get(f.ticker, [])]
+        ended = max((r.valid_to for r in rows if r.valid_to and r.valid_to < f.last), default=None)
+        if any(r.holds(f.last) for r in rows) or ended is None or ended < _shift(f.last, -STOP_GRACE_DAYS):
+            return self.identity.owner_of(f.ticker, f.last)
+        return self.identity.owner_of(f.ticker, ended)
+
+    @staticmethod
+    def _one(files: list[File]) -> File | None:
+        """The one file, or, where Tiingo gives one company two ids under one ticker and name (a new place of
+        incorporation, say) with bars on the same days, the one that trades longest."""
+        if len({(f.ticker, company_key(f.name)) for f in files}) != 1 or not (len(files) == 1 or company_key(files[0].name)):
+            return None
+        latest = sorted(files, key=lambda f: f.last)
+        return latest[-1] if len(files) == 1 or latest[-1].last > latest[-2].last else None
 
     def _sec(self, entity: str | None, day: str) -> list[File]:
         if entity is None:
@@ -290,8 +311,9 @@ class Resolver:
                 found = [f for f in found if f.last < _shift(until, STOP_GRACE_DAYS)]
                 if not found:
                     continue
-            tied = [(f, how) for f in found if (how := self._tied(f, ticker, day, until, handed_on))]
-            return tied[0] if len(tied) == 1 else None
+            tied = {f: how for f in found if (how := self._tied(f, ticker, day, until, handed_on))}
+            f = self._one(list(tied))
+            return (f, tied[f]) if f else None
         return None
 
     def _tied(self, f: File, ticker: str, day: str, until: str | None, handed_on: bool) -> str | None:
@@ -315,18 +337,16 @@ class Resolver:
         sec, led = self._sec(entity, day), self._index(s, day)
         pick = led[0] if led else None
         cik = self.cik_of.get(entity)
-        if pick is None and len(sec) == 1:
-            # Without the log, a file under another ticker of the same company may be another share class.
-            f = sec[0]
-            pick, basis = f, "SEC"
+        if pick is None and (only := self._one(sec)):
+            pick, basis = only, "SEC"
         elif pick is None and len(sec) > 1:
             return Answer("SEVERAL_FILES", cik=cik)
         elif pick is None:
+            if (known := self._not_that_day(s, entity, day)) is not None:
+                return Answer("NO_PRICE_THAT_DAY", known.perma, "SEC", cik)
             if (known := self._listed(s, day)) is not None:
                 return Answer("NO_PRICE_FILE", known.perma, "NAME", cik)
-            if not any(f.trades(day) for t in self._names(s, day, entity) for f in self.by_ticker.get(t, [])):
-                return Answer("NO_PRICE_FILE", cik=cik)
-            return Answer("NOT_TIED_TO_A_FILE", cik=cik)
+            return Answer("NO_ID", cik=cik)
         elif sec and pick not in sec:
             if not self._stray(s, entity, day):
                 return Answer("CONFLICT", cik=cik)
@@ -336,6 +356,13 @@ class Resolver:
         if cik is None:
             cik = self.cik_of.get(self._owner(pick))
         return Answer("RESOLVED", pick.perma, basis, cik, pick.ticker == s)
+
+    def _not_that_day(self, symbol: str, entity: str | None, day: str) -> File | None:
+        """The member's own file, when it starts after ``day`` or has already ended: its owner held the symbol on ``day``."""
+        if entity is None:
+            return None
+        return self._one(sorted({f for t, *_ in self.index.walk(symbol, day) for f in self.by_ticker.get(t, [])
+                                 if not f.trades(day) and self._owner(f) == entity}, key=lambda f: f.perma))
 
     def _listed(self, symbol: str, day: str) -> File | None:
         """The one company Tiingo lists without a price file under a ticker the member had, and under its name."""
@@ -366,6 +393,16 @@ class Resolver:
     def _names(self, s: str, day: str, entity: str | None) -> set[str]:
         return {s} | {t for t, *_ in self.index.walk(s, day)} | {r.ticker for r in self.identity.tickers.get(entity, [])}
 
+    def _reach(self, s: str) -> set[str]:
+        """Every ticker the log can lead to from ``s``, on any day."""
+        reach, todo = set(), [s]
+        while todo:
+            t = todo.pop()
+            if t not in reach:
+                reach.add(t)
+                todo += self.index.renamed[t].values()
+        return reach
+
     def cuts(self, span: Span, first: str, until: str) -> list[str]:
         """Every day inside the stay on which an input that decides the answer can change."""
         s = _fold(span.symbol, "member")
@@ -376,13 +413,9 @@ class Resolver:
         entities = {e for e, _ in self.identity.holders.get(s, [])}
         tickers = {s} | {r.ticker for e in entities for r in self.identity.tickers.get(e, [])}
         days = {lo} | {r.valid_from for r in rows} | {_shift(r.valid_to, 1) for r in rows if r.valid_to}
-        reach, todo = set(), [s]
-        while todo:
-            t = todo.pop()
-            if t not in reach:
-                reach.add(t)
-                days |= self.index.breaks[t]
-                todo += self.index.renamed[t].values()
+        reach = self._reach(s)
+        for t in reach:
+            days |= self.index.breaks[t]
         for t in reach | tickers:
             for f in self.by_ticker.get(t, []):
                 days |= {f.first, _shift(f.last, 1), _shift(f.last, STOP_GRACE_DAYS + 1)}

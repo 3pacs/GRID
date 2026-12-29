@@ -121,7 +121,7 @@ def test_one_route_alone_resolves_and_says_so(tmp_path):
     other.mkdir()
     files = [(n, t, "Someone Else", a, b) if n == 5 else (n, t, name, a, b) for n, t, name, a, b in FILES]
     got = on(built(other, held=held, files=files), "GENZ", "2010-01-04")
-    assert (got["status"], got["perma"]) == ("NOT_TIED_TO_A_FILE", None)
+    assert (got["status"], got["perma"]) == ("NO_ID", None)
 
 
 def test_a_company_that_took_the_final_ticker_after_the_member_left_it_is_not_used(tmp_path):
@@ -131,7 +131,7 @@ def test_a_company_that_took_the_final_ticker_after_the_member_left_it_is_not_us
     held = [(7, "LSI", "2006-01-03", "2015-01-01"), (99, "LSI", "2015-02-01", None),
             *(h for h in HELD if h[1] != "LSI")]
     got = on(built(tmp_path, held=held, files=files), "LSI", "2010-01-04")
-    assert (got["status"], got["perma"]) == ("NOT_TIED_TO_A_FILE", None)
+    assert (got["status"], got["perma"]) == ("NO_ID", None)
 
 
 def test_a_new_registrant_keeps_the_file_of_the_old_one(tmp_path):
@@ -194,8 +194,33 @@ def test_the_two_routes_disagreeing_is_refused(tmp_path):
 
 
 def test_no_file_that_day_is_said(tmp_path):
-    files = [f for f in FILES if f[0] != 5]
-    assert on(built(tmp_path, files=files), "GENZ", "2010-01-04")["status"] == "NO_PRICE_FILE"
+    """GENZ is nowhere in the store; the store's LSI file starts in 2012, and its FB file stopped early."""
+    files = [(n, t, name, "2012-01-03" if n == 7 else a, b) for n, t, name, a, b in FILES if n != 5]
+    cl = built(tmp_path, files=files)
+    got = on(cl, "GENZ", "2010-01-04")
+    assert (got["status"], got["perma"], got["cik"], got["price_file"]) == ("NO_ID", None, 5, None)
+    got = on(cl, "LSI", "2010-01-04")
+    assert (got["status"], got["perma"], got["price_file"]) == ("NO_PRICE_THAT_DAY", perma(7), None)
+    assert on(cl, "LSI", "2012-01-03")["status"] == "RESOLVED"
+    assert on(cl, "LSI", "2014-05-07")["status"] == "NO_PRICE_THAT_DAY"   # a member a day after its last trade
+
+
+def test_one_company_with_two_ids_takes_the_one_that_trades_on(tmp_path):
+    files = [*FILES, (76, "TFC", "Truist Financial plc", "2009-01-02", "2024-09-27")]
+    cl = built(tmp_path, files=files)
+    assert {on(cl, s, d)["perma"] for s, d in (("BBT", "2015-06-01"), ("TFC", "2024-09-27"), ("TFC", "2025-01-02"))} == {perma(6)}
+    other = tmp_path / "b"
+    other.mkdir()
+    files[-1] = (76, "TFC", "Some Other Name", "2009-01-02", "2024-09-27")
+    assert on(built(other, files=files), "BBT", "2015-06-01")["status"] == "SEVERAL_FILES"
+
+
+def test_a_last_trade_days_after_the_ticker_row_ends_keeps_the_owner(tmp_path):
+    """CHK: the first filing as EXE came four days before the last trade as CHK."""
+    held = [(7, "LSI", "2006-01-03", "2024-09-30"), (7, "NEWN", "2024-10-01", None), *(h for h in HELD if h[1] != "LSI")]
+    files = [(7, "LSI", "LSI Corp", "2009-01-02", "2024-10-04"), *(f for f in FILES if f[1] != "LSI")]
+    got = on(built(tmp_path, held=held, files=files), "LSI", "2010-01-04")
+    assert (got["perma"], got["basis"]) == (perma(7), "SEC+INDEX")
 
 
 def label(day: str, symbol: str, sector: str, rev: int = 1) -> dict:
