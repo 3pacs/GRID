@@ -249,10 +249,31 @@ def test_the_setting_is_blank_by_default_and_read_stripped(monkeypatch):
 
 # ── the refresh ──────────────────────────────────────────────────────────────
 
-def _refresh(files, text=None, now=NOW, fetch=None):
+REVISION = {"revision": 1392937500, "revision_at": "2026-03-10T03:13:00Z"}
+
+
+def _page(members) -> str:
+    """A page shaped like the real one: text, the constituents table (a header row, one row per member with the
+    symbol in a template and the other cells on their own lines), then more text."""
+    rows = "".join(f"|-\n|| {{{{NyseSymbol|{m}}}}}\n|| [[{m} Inc.]]\n|| Industrials \n|| 1957-03-04 \n"
+                   for m in sorted(members))
+    return ("{{Short description|List}}\nIntro text with a {{template|X999}}.\n\n== S&P 500 component stocks ==\n"
+            '{| class="wikitable sortable" id="constituents"\n|-\n![[Ticker symbol|Symbol]]\n! Security !! Sector\n'
+            + rows + "|}\n\n==See also==\n* [[Other list]]\n")
+
+
+def _never():
+    raise AssertionError("fetched the current list when the run had already failed")
+
+
+def _refresh(files, text=None, now=NOW, fetch=None, rows=ROWS, current=None, fetch_current=None):
+    """One refresh. The history is ``text`` or ``rows`` as CSV; the current list is ``current`` (default: the
+    members of the history's last row, so the two agree)."""
     committed, runtime = files
-    return B.refresh_runtime(fetch or (lambda: _csv() if text is None else text), runtime_path=runtime,
-                             committed_path=committed, now=now)
+    listed = rows[-1][1] if current is None else current
+    return B.refresh_runtime(fetch or (lambda: _csv(rows) if text is None else text),
+                             fetch_current or (lambda: (_page(listed), dict(REVISION))),
+                             runtime_path=runtime, committed_path=committed, now=now)
 
 
 def test_the_first_run_makes_the_runtime_file_from_the_committed_one(files):
@@ -266,7 +287,13 @@ def test_the_first_run_makes_the_runtime_file_from_the_committed_one(files):
     assert (out["covers_to"], out["checked_through"], out["last_count"]) == ("2026-03-09", "2026-03-10", 502)
     doc = json.loads(runtime.read_text())
     assert doc["changes"] == [*COMMITTED["changes"], NEWS] and doc["checked_through"] == "2026-03-10"
-    assert doc["checked"] == {"at": "2026-03-10T21:05:00+00:00", "source": B.URL}
+    history_sha = hashlib.sha256(_csv().encode()).hexdigest()
+    listed = {"source": B.CURRENT_LIST_PAGE, "revision": 1392937500, "revision_at": "2026-03-10T03:13:00Z",
+              "sha256": hashlib.sha256(_page(ROWS[-1][1]).encode()).hexdigest(), "members": 502}
+    assert doc["checked"] == {"at": "2026-03-10T21:05:00+00:00", "source": B.URL, "source_sha256": history_sha,
+                              "source_last_row": "2026-03-09", "current_list": listed}
+    assert out["history"] == {"source": B.URL, "sha256": history_sha, "last_row": "2026-03-09", "members": 502}
+    assert out["current_list"] == listed
     assert doc["appended"] == [{"after": "2026-02-02", "to": "2026-03-09", "source": B.URL,
                                 "at": "2026-03-10T21:05:00+00:00"}]
     assert out["sha256"] == hashlib.sha256(runtime.read_bytes()).hexdigest()
@@ -315,8 +342,8 @@ def test_an_unreachable_source_leaves_the_file_untouched_and_exits_3(files, erro
     def fetch():
         raise error
 
-    code, out = _refresh(files, fetch=fetch, now=NOW + timedelta(days=1))
-    assert code == 3 and out["outcome"] == "source_unreachable" and out["exit"] == 3
+    code, out = _refresh(files, fetch=fetch, fetch_current=_never, now=NOW + timedelta(days=1))
+    assert code == 3 and out["outcome"] == "source_unreachable" and out["exit"] == 3 and out["which"] == "history"
     assert type(error).__name__ in out["reason"] and "sha256" not in out
     assert files[1].read_bytes() == before and files[1].stat().st_mtime_ns == mtime
     assert _select(files).doc["checked_through"] == "2026-03-10"               # readers keep yesterday's file
@@ -326,7 +353,7 @@ def test_an_unreachable_source_on_the_first_run_creates_nothing(files):
     def fetch():
         raise urllib.error.URLError("no route")
 
-    code, out = _refresh(files, fetch=fetch)
+    code, out = _refresh(files, fetch=fetch, fetch_current=_never)
     assert code == 3 and out["outcome"] == "source_unreachable"
     assert not files[1].exists() and list(files[1].parent.iterdir()) == []
     assert _select(files).origin == "committed"
@@ -340,15 +367,159 @@ def test_an_unreachable_source_on_the_first_run_creates_nothing(files):
     (_csv(ROWS[:2]), "does not reach 2026-03-09"),
     (_csv([*ROWS, ("2026-03-12", ROWS[-1][1])]), "not a past date"),
     (_csv([*ROWS[:2], ("2026-03-09", set(CORE[:300]))]), "300 members"),
-    # A name the builder's own checks let through, in a change after the stored ones: the reader's checks refuse it.
-    (_csv([*ROWS, ("2026-03-11", {*CORE, "CCC", "bad ticker"})]), "not a list of tickers"),
-], ids=["empty", "html", "other-columns", "other-members", "short", "future", "thin", "bad-ticker"])
-def test_a_refused_source_leaves_the_file_untouched_and_exits_4(files, text, why):
+], ids=["empty", "html", "other-columns", "other-members", "short", "future", "thin"])
+def test_a_refused_history_leaves_the_file_untouched_and_exits_4(files, text, why):
     _refresh(files)
     before, mtime = files[1].read_bytes(), files[1].stat().st_mtime_ns
-    code, out = _refresh(files, text=text, now=NOW + timedelta(days=1))
-    assert code == 4 and out["outcome"] == "source_refused" and why in out["reason"]
+    code, out = _refresh(files, text=text, fetch_current=_never, now=NOW + timedelta(days=1))
+    assert code == 4 and out["outcome"] == "source_refused" and out["which"] == "history" and why in out["reason"]
     assert files[1].read_bytes() == before and files[1].stat().st_mtime_ns == mtime
+
+
+# ── a day is confirmed only by a fresh current list that agrees ──────────────
+
+def test_an_unchanged_history_alone_never_moves_the_check_day(files):
+    # The stale-source case: the history is reachable and ends where the file ends, day after day, while the index
+    # has in fact changed. Only the current list can say so; the checked day must stay where it was.
+    _refresh(files)                                                            # confirmed 03-10
+    before, mtime = files[1].read_bytes(), files[1].stat().st_mtime_ns
+    changed = (ROWS[-1][1] - {"DDD"}) | {"NEW"}                                # a member swapped since
+    for days, listed in ((1, changed), (2, changed), (3, ROWS[-1][1] - {"DDD"}), (4, ROWS[-1][1] | {"NEW"})):
+        code, out = _refresh(files, current=listed, now=NOW + timedelta(days=days))
+        assert code == 5 and out["outcome"] == "unconfirmed" and out["exit"] == 5
+        assert out["only_in_history"] == sorted(ROWS[-1][1] - listed)
+        assert out["only_in_current_list"] == sorted(listed - ROWS[-1][1])
+        assert out["history"]["last_row"] == "2026-03-09" and out["current_list"]["members"] == len(listed)
+        assert files[1].read_bytes() == before and files[1].stat().st_mtime_ns == mtime
+    stored = json.loads(before)
+    assert stored["checked_through"] == "2026-03-10" and "NEW" not in json.dumps(stored)      # no change invented
+    late = TB.members_on_snapshot(finra_dix.Membership(stored))(date(2026, 3, 11))
+    assert isinstance(late, TB.UnknownMembership) and late.reason == "after membership checked_through 2026-03-10"
+
+
+def test_an_unchanged_history_with_a_matching_current_list_moves_the_check_day(files):
+    _refresh(files)
+    code, out = _refresh(files, now=NOW + timedelta(days=1))
+    assert code == 0 and out["outcome"] == "written" and out["changes_appended"] == 0
+    doc = json.loads(files[1].read_text())
+    assert doc["checked_through"] == "2026-03-11" and doc["checked"]["current_list"]["members"] == 502
+    assert doc["checked"]["source_last_row"] == "2026-03-09"
+
+
+def test_a_new_dated_change_is_appended_only_with_the_current_list_behind_it(files):
+    committed, runtime = files
+    untouched = committed.read_bytes()
+    _refresh(files, rows=ROWS[:2])                                             # the file as committed, confirmed
+    start = runtime.read_bytes()
+    # The history now lists the 03-09 change. A current list still showing the old members does not confirm it,
+    # and neither does one that has moved on again: nothing is appended and the day stays.
+    for listed in (ROWS[1][1], (ROWS[-1][1] - {"CCC"}) | {"NEW"}):
+        code, out = _refresh(files, current=listed, now=NOW + timedelta(days=1))
+        assert code == 5 and out["outcome"] == "unconfirmed" and runtime.read_bytes() == start
+    # With the current list equal to the history's new end, the change and the new day arrive in one replace.
+    code, out = _refresh(files, now=NOW + timedelta(days=1))
+    assert code == 0 and out["outcome"] == "written" and out["changes_appended"] == 1
+    doc = json.loads(runtime.read_text())
+    assert doc["changes"][-1] == NEWS and (doc["covers_to"], doc["checked_through"]) == ("2026-03-09", "2026-03-11")
+    assert doc["appended"][-1]["to"] == "2026-03-09" and committed.read_bytes() == untouched
+
+
+@pytest.mark.parametrize("error", [urllib.error.URLError("no route"), TimeoutError("timed out"),
+                                   urllib.error.HTTPError("u", 429, "Too Many Requests", None, None)],
+                         ids=["url", "timeout", "http-429"])
+def test_a_current_list_that_cannot_be_reached_keeps_the_file_and_says_why(files, error):
+    _refresh(files)
+    before, mtime = files[1].read_bytes(), files[1].stat().st_mtime_ns
+
+    def fetch_current():
+        raise error
+
+    code, out = _refresh(files, fetch_current=fetch_current, now=NOW + timedelta(days=1))
+    assert code == 3 and out["outcome"] == "source_unreachable" and out["which"] == "current_list"
+    assert type(error).__name__ in out["reason"] and out["history"]["last_row"] == "2026-03-09"
+    assert files[1].read_bytes() == before and files[1].stat().st_mtime_ns == mtime
+    code, out = _refresh(files, now=NOW + timedelta(days=2))                   # it comes back: the day moves again
+    assert code == 0 and out["checked_through"] == "2026-03-12"
+
+
+@pytest.mark.parametrize(("page", "why"), [
+    ("#REDIRECT [[Another page]]", "no constituents table"),
+    (_page(ROWS[-1][1]).replace("|| {{NyseSymbol|X007}}", "|| X007"), "does not start with one symbol"),
+    (_page(ROWS[-1][1]).replace("|| {{NyseSymbol|X007}}", "|| {{NyseSymbol|X007}} || [[X007 Inc.]]"),
+     "does not start with one symbol"),
+    (_page(ROWS[-1][1]).replace("{{NyseSymbol|X007}}", "{{NyseSymbol|X008}}"), "repeats a symbol"),
+    (_page(ROWS[-1][1]).replace("{{NyseSymbol|X007}}", "{{NyseSymbol|x007}}"), "not a ticker"),
+    (_page(CORE[:300]), "has 300 members"),
+    (_page(ROWS[-1][1]).replace("\n|}", "\n"), "no constituents table"),
+], ids=["redirect", "bare-symbol", "one-line-row", "repeat", "lower-case", "thin", "unclosed"])
+def test_a_current_list_that_cannot_be_read_whole_is_refused(files, page, why):
+    _refresh(files)
+    before = files[1].read_bytes()
+    code, out = _refresh(files, fetch_current=lambda: (page, dict(REVISION)), now=NOW + timedelta(days=1))
+    assert code == 4 and out["outcome"] == "source_refused" and out["which"] == "current_list" and why in out["reason"]
+    assert files[1].read_bytes() == before
+
+
+def test_a_day_a_hand_run_already_confirmed_gains_the_corroboration(files):
+    committed, runtime = files
+    _write(committed, {**COMMITTED, "checked_through": "2026-03-10", "checked": {"at": "by hand", "source": "s"}})
+    code, out = _refresh(files, rows=ROWS[:2])
+    assert code == 0 and out["outcome"] == "written" and out["checked_through"] == "2026-03-10"
+    note = json.loads(runtime.read_text())["checked"]
+    assert note["at"] == "2026-03-10T21:05:00+00:00" and note["current_list"]["revision"] == 1392937500
+    before = runtime.read_bytes()
+    code, out = _refresh(files, rows=ROWS[:2], now=NOW + timedelta(minutes=90))
+    assert code == 0 and out["outcome"] == "already_current" and runtime.read_bytes() == before
+
+
+def test_the_current_list_is_read_as_the_page_writes_it():
+    members = B.current_members(_page({*CORE, "BRK.B", "BF.B"}).replace(
+        "{{NyseSymbol|BRK.B}}", "{{NyseSymbol|BRK.B}} <!-- DO NOT CHANGE THIS TICKER TO BRK-B -->").replace(
+        "{{NyseSymbol|X001}}", "{{NasdaqSymbol|X001}}").replace("{{NyseSymbol|X002}}", "{{BZX link|X002}}"))
+    assert members == {*CORE, "BRK.B", "BF.B"} and "X999" not in members       # a template outside the table
+
+
+def test_the_current_list_download_returns_the_revision_with_the_text(monkeypatch):
+    page = _page(ROWS[-1][1])
+    reply = {"query": {"pages": [{"title": "List of S&P 500 companies", "revisions": [
+        {"revid": 42, "parentid": 41, "timestamp": "2026-03-10T03:13:00Z", "slots": {"main": {"content": page}}}]}]}}
+    seen = []
+
+    class _Resp:
+        def __init__(self, body): self.body = body
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self, n=-1): return self.body[:n]
+
+    def urlopen(request, timeout):
+        seen.append((request.full_url, request.get_header("User-agent"), timeout))
+        return _Resp(body)
+
+    monkeypatch.setattr(B.urllib.request, "urlopen", urlopen)
+    body = json.dumps(reply).encode()
+    assert B.download_current_list() == (page, {"revision": 42, "revision_at": "2026-03-10T03:13:00Z"})
+    assert seen == [(B.CURRENT_LIST_API, "grid-sp500-membership/1", 120)]
+    assert B.CURRENT_LIST_API.startswith("https://en.wikipedia.org/w/api.php?") and "@" not in B.USER_AGENT
+    for bad in (b"<html>", b"{}", json.dumps({"query": {"pages": [{"missing": True}]}}).encode(),
+                json.dumps({"query": {"pages": [{"revisions": [{"revid": 1, "timestamp": "t", "slots": {"main": {}}}]}]}}).encode(),
+                json.dumps({"query": {"pages": [{"revisions": [{"revid": 1, "timestamp": "t",
+                                                               "slots": {"main": {"content": 7}}}]}]}}).encode()):
+        body = bad
+        with pytest.raises(ValueError, match="not a page revision"):
+            B.download_current_list()
+    monkeypatch.setattr(B, "MAX_CURRENT_LIST_BYTES", 10)
+    body = json.dumps(reply).encode()
+    with pytest.raises(ValueError, match="larger than 10 bytes"):
+        B.download_current_list()
+
+
+def test_a_hand_run_still_confirms_from_the_history_alone_and_says_so():
+    # The default mode (the committed file, a person, a reviewed merge) is unchanged: no current list, and its
+    # ``checked`` note names the history source only, which is how a reader tells the two kinds of check apart.
+    got = B.confirmed(B.appended(COMMITTED, ROWS, "t"), ROWS, "2026-03-10", "t")
+    assert got["checked"] == {"at": "t", "source": B.URL}
+    both = B.confirmed(B.appended(COMMITTED, ROWS, "t"), ROWS, "2026-03-10", "t", B.URL, {"current_list": {"revision": 1}})
+    assert both["checked"] == {"at": "t", "source": B.URL, "current_list": {"revision": 1}}
 
 
 def test_a_download_that_is_too_large_or_not_text_is_refused(files, monkeypatch):
@@ -360,10 +531,10 @@ def test_a_download_that_is_too_large_or_not_text_is_refused(files, monkeypatch)
 
     monkeypatch.setattr(B, "MAX_SOURCE_BYTES", 10)
     monkeypatch.setattr(B.urllib.request, "urlopen", lambda *a, **k: _Resp(b"x" * 50))
-    code, out = _refresh(files, fetch=B.download)
+    code, out = _refresh(files, fetch=B.download, fetch_current=_never)
     assert code == 4 and "larger than 10 bytes" in out["reason"] and not files[1].exists()
     monkeypatch.setattr(B.urllib.request, "urlopen", lambda *a, **k: _Resp(b"\xff\xfe"))
-    code, out = _refresh(files, fetch=B.download)
+    code, out = _refresh(files, fetch=B.download, fetch_current=_never)
     assert code == 4 and out["outcome"] == "source_refused" and not files[1].exists()
 
 
@@ -375,7 +546,7 @@ def test_the_check_day_never_moves_back(files):
     # committed one. Its result would be checked 03-10: before the stored day, so nothing is written.
     assert out["started_from"]["runtime_status"] == "refused"
     assert "checked_through is after today" in out["started_from"]["runtime_reason"]
-    assert code == 4 and out["outcome"] == "source_refused"
+    assert code == 4 and out["outcome"] == "source_refused" and out["which"] == "result"
     assert "checked_through would move back from 2026-03-12 to 2026-03-10" in out["reason"]
     assert files[1].read_bytes() == before and files[1].stat().st_mtime_ns == mtime
     # A broken file that still holds a later day is kept the same way; one with no day to protect is replaced.
@@ -411,7 +582,7 @@ def test_a_newer_committed_file_is_taken_up_by_the_next_refresh(files):
     _write(committed, rewritten)
     assert _select(files).runtime_status == "not_an_extension"
     rows = [ROWS[0], ("2026-02-02", {*CORE, "AAA", "CCC"})]
-    code, out = _refresh(files, text=_csv(rows), now=NOW + timedelta(days=1))
+    code, out = _refresh(files, rows=rows, now=NOW + timedelta(days=1))
     assert code == 0 and out["outcome"] == "written" and out["started_from"]["origin"] == "committed"
     doc = json.loads(runtime.read_text())
     assert doc["changes"] == rewritten["changes"] and doc["checked_through"] == "2026-03-11"
@@ -434,7 +605,7 @@ def test_a_refresh_without_a_usable_path_exits_2_and_fetches_nothing(files, tmp_
     def fetch():
         raise AssertionError("fetched without a place to write")
 
-    code, out = B.refresh_runtime(fetch, runtime_path=make(tmp_path), committed_path=files[0], now=NOW)
+    code, out = B.refresh_runtime(fetch, _never, runtime_path=make(tmp_path), committed_path=files[0], now=NOW)
     assert code == 2 and out["outcome"] == "not_configured" and "GRID_SP500_MEMBERSHIP_PATH" in out["reason"]
     assert list((tmp_path / "state").iterdir()) == []
 
@@ -445,9 +616,50 @@ def test_a_path_inside_the_release_tree_is_refused(files):
 
     for inside in (B.ROOT / "config" / "sp500_membership.json", B.ROOT / "config" / "sp500_runtime.json"):
         before = inside.read_bytes() if inside.exists() else None
-        code, out = B.refresh_runtime(fetch, runtime_path=inside, committed_path=files[0], now=NOW)
+        code, out = B.refresh_runtime(fetch, _never, runtime_path=inside, committed_path=files[0], now=NOW)
         assert code == 2 and "inside the release tree" in out["reason"]
         assert (inside.read_bytes() if inside.exists() else None) == before
+
+
+def test_no_release_tree_or_checkout_may_hold_the_runtime_file(tmp_path, monkeypatch):
+    # The layout a deploy keeps: a releases directory with the running tree and an earlier one, a source checkout,
+    # and a state directory beside them.
+    releases = tmp_path / "grid_release.releases"
+    running, earlier = releases / "bbb", releases / "aaa"
+    checkout, bare, state = tmp_path / "grid_repo", tmp_path / "old_tree", tmp_path / "state"
+    for tree in (running, earlier, bare):
+        (tree / "scripts").mkdir(parents=True)
+        (tree / "config").mkdir()
+        (tree / "scripts" / "build_sp500_membership.py").write_text("")
+        _write(tree / "config" / "sp500_membership.json", COMMITTED)
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / "data").mkdir()
+    state.mkdir()
+    link = tmp_path / "grid_release"
+    link.symlink_to(running)
+    monkeypatch.setattr(B, "ROOT", running)
+
+    def fetch():
+        raise AssertionError("fetched for a path a deploy would replace or remove")
+
+    refused = {
+        running / "config" / "members.json": "inside the release tree",
+        link / "config" / "members.json": "inside the release tree",               # through the live symlink
+        earlier / "config" / "members.json": "in the directory that holds the release trees",
+        releases / "members.json": "in the directory that holds the release trees",
+        checkout / "data" / "members.json": "inside a checkout or another release tree",
+        bare / "config" / "members.json": "inside a checkout or another release tree",   # a tree without .git
+    }
+    for path, why in refused.items():
+        assert why in B.tree_holding(path), path
+        code, out = B.refresh_runtime(fetch, _never, runtime_path=path, committed_path=running / "config" / "sp500_membership.json", now=NOW)
+        assert code == 2 and out["outcome"] == "not_configured" and why in out["reason"], path
+        assert not path.exists()
+    assert B.tree_holding(state / "members.json") is None
+    code, out = B.refresh_runtime(lambda: _csv(), lambda: (_page(ROWS[-1][1]), dict(REVISION)),
+                                  runtime_path=state / "members.json",
+                                  committed_path=running / "config" / "sp500_membership.json", now=NOW)
+    assert code == 0 and out["outcome"] == "written"
 
 
 def test_a_write_that_fails_leaves_the_file_untouched_and_exits_2(files, monkeypatch):
@@ -477,6 +689,7 @@ def test_main_prints_one_json_line_and_returns_the_exit_status(files, monkeypatc
     monkeypatch.setattr(MF, "COMMITTED_PATH", committed)
     monkeypatch.setattr(B, "utc_now", lambda: NOW)
     monkeypatch.setattr(B, "download", _csv)
+    monkeypatch.setattr(B, "download_current_list", lambda: (_page(ROWS[-1][1]), dict(REVISION)))
     assert B.main(["--runtime"]) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out)["outcome"] == "written" and printed.err == ""
@@ -491,30 +704,40 @@ def test_main_prints_one_json_line_and_returns_the_exit_status(files, monkeypatc
     printed = capsys.readouterr()
     assert json.loads(printed.out)["outcome"] == "source_unreachable"
     assert "the runtime file is unchanged" in printed.err and runtime.read_bytes() == before
+    monkeypatch.setattr(B, "download", _csv)
+    monkeypatch.setattr(B, "download_current_list", lambda: (_page(ROWS[1][1]), dict(REVISION)))
+    assert B.main(["--runtime"]) == 5
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["outcome"] == "unconfirmed" and "unconfirmed" in printed.err
+    assert runtime.read_bytes() == before
 
 
-def test_the_default_refresh_uses_the_setting_and_the_download(files, monkeypatch):
+def test_the_default_refresh_uses_the_setting_and_both_downloads(files, monkeypatch):
     committed, runtime = files
     seen = []
+    reply = json.dumps({"query": {"pages": [{"revisions": [
+        {"revid": 7, "timestamp": "2026-03-10T03:13:00Z", "slots": {"main": {"content": _page(ROWS[-1][1])}}}]}]}})
 
     class _Resp:
+        def __init__(self, body): self.body = body
         def __enter__(self): return self
         def __exit__(self, *a): return False
-        def read(self, n=-1): return _csv().encode()
+        def read(self, n=-1): return self.body.encode()
 
     def urlopen(request, timeout):
         seen.append((request.full_url, timeout))
-        return _Resp()
+        return _Resp(_csv() if request.full_url == B.URL else reply)
 
     monkeypatch.setattr(B.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(MF, "configured_runtime_path", lambda: runtime)
     code, out = B.refresh_runtime(committed_path=committed, now=NOW)
-    assert code == 0 and out["outcome"] == "written" and seen == [(B.URL, 120)]
+    assert code == 0 and out["outcome"] == "written" and seen == [(B.URL, 120), (B.CURRENT_LIST_API, 120)]
+    assert json.loads(runtime.read_text())["checked"]["current_list"]["revision"] == 7
     monkeypatch.setattr(MF, "configured_runtime_path", lambda: None)
     code, out = B.refresh_runtime(committed_path=committed, now=NOW)
-    assert code == 2 and out["reason"].startswith("GRID_SP500_MEMBERSHIP_PATH is blank") and len(seen) == 1
+    assert code == 2 and out["reason"].startswith("GRID_SP500_MEMBERSHIP_PATH is blank") and len(seen) == 2
     code, out = B.refresh_runtime(runtime_path=runtime, committed_path=committed.parent / "absent.json", now=NOW)
-    assert code == 2 and out["outcome"] == "committed_unreadable" and len(seen) == 1
+    assert code == 2 and out["outcome"] == "committed_unreadable" and len(seen) == 2
 
 
 # ── the readers ──────────────────────────────────────────────────────────────
@@ -609,8 +832,10 @@ def test_the_docs_name_the_setting_the_units_and_the_exit_codes():
     for text in (record, services):
         assert "GRID_SP500_MEMBERSHIP_PATH" in text and "grid-sp500-membership" in text
         assert "build_sp500_membership.py --runtime" in text
-    for word in ("source_unreachable", "source_refused", "not_an_extension", "membership.origin"):
+    for word in ("source_unreachable", "source_refused", "unconfirmed", "not_an_extension", "membership.origin",
+                 "unconfirmed_estimate", "current list"):
         assert word in record
+    assert "| 5 |" in record and "unconfirmed" in services
     assert os.path.exists(ROOT / "deploy" / "systemd" / "grid-sp500-membership.timer.template")
 
 
@@ -654,6 +879,13 @@ def test_the_record_names_the_member_file_it_read(files, engine, monkeypatch):  
     assert m["checked_through"] == "2025-06-06" and m["view"] == "current"
     assert r["latest_session"]["members"] == 0
     assert r["latest_session"]["reason"] == "after membership checked_through 2025-06-06"
+    assert m["checked"] == {"at": "t", "source": "s"}                          # a hand run's note: no current_list
+    # The receipt, and only the receipt, also says what the carried members would give on that session.
+    guess = r["unconfirmed_estimate"]
+    assert guess["assumes"] == "no index change after 2025-06-06, the member file's last known day; not confirmed"
+    assert guess["sessions_past_last_known_day"] == 2
+    assert guess["session"]["session"] == "2025-06-10" and guess["session"]["members"] == 502
+    assert guess["session"]["pct_above_50ma"] is None and "coverage 0.00" in guess["session"]["reason"]
 
     # 2. The refreshed runtime file: named in the receipt with its own hash, and the session now has its members.
     _write(runtime, _shift(_runtime_doc(checked_through="2026-03-10")))
@@ -664,6 +896,7 @@ def test_the_record_names_the_member_file_it_read(files, engine, monkeypatch):  
     assert m["runtime"]["status"] == "used" and m["runtime"]["sha256"] == m["sha256"]
     assert (m["covers_to"], m["checked_through"]) == ("2025-06-09", "2025-06-10")
     assert r["latest_session"]["members"] == 502 and "coverage 0.000" in r["latest_session"]["reason"]
+    assert r["unconfirmed_estimate"] is None                                   # every session is inside the known days
 
     # 3. The runtime file breaks: the committed file again, the reason and the broken file's hash in the receipt.
     runtime.write_text("{not json")

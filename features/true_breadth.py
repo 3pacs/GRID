@@ -33,7 +33,8 @@ when one is configured and sound (``ingestion/sp500_membership.py``). It returns
 UNKNOWN before the file's ``base_date`` and after its last known day. That day
 is the later of ``covers_to`` (the last change date) and ``checked_through``
 (the last day ``scripts/build_sp500_membership.py`` downloaded the source and
-found no change after ``covers_to``; absent in an older file). From ``covers_to``
+found no change after ``covers_to``, and for the daily refresh also found the
+current list equal to those members; absent in an older file). From ``covers_to``
 to ``checked_through`` the members are the last recorded set, as the source
 showed it on the check day; the source lags S&P, so a change it had not yet
 listed is missed until a later check, and a change the source lists late,

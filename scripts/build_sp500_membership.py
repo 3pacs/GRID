@@ -31,14 +31,25 @@ after ``checked_through``, breadth knows the members up to that change date only
 
 It starts from the file a reader would use now (``ingestion.sp500_membership.select``: the runtime file when it is
 there, passes its checks, extends the committed file and is not older; the committed file otherwise, which is how the
-runtime file is first made and how a newer committed file takes over), downloads the source, appends and confirms as
-above, and replaces the runtime file in one step. It always downloads: ``--csv``, ``--rebuild``, ``--since`` and
+runtime file is first made and how a newer committed file takes over), downloads the source and appends as above.
+
+It then confirms differently from a hand run. The source is a hand-kept list of changes: an unchanged copy says only
+that its keeper has listed nothing new, not that nothing happened. So the refresh also fetches the members as they
+are listed today (:data:`CURRENT_LIST_PAGE`, one page revision through the MediaWiki API) and moves
+``checked_through`` only when that list is exactly the history's last member set. When the two differ, or the
+current list cannot be had, nothing is written: the file keeps its members and its older checked day, and breadth
+reads the later sessions as unknown. A change is never dated from the current list. A confirmed file records both
+reads under ``checked``: the history's sha256 and last row, and the list's revision, its time and its sha256. Two
+sources agreeing is still not S&P's word: both are kept by hand and can be late together.
+
+The runtime file is replaced in one step. ``--runtime`` always downloads: ``--csv``, ``--rebuild``, ``--since`` and
 ``--out`` are refused with it, so ``checked_through`` is never set from a local file. One JSON line says what happened.
 
-Exit status with ``--runtime``: 0 the runtime file is current (written, or already checked today); 2 not configured,
-a refused flag, an unreadable committed file, or the file could not be written; 3 the source could not be reached;
-4 the source or the result was refused, a result that would move ``checked_through`` back included. On 2, 3 and 4
-the runtime file is left exactly as it was.
+Exit status with ``--runtime``: 0 the runtime file is current (written, or already confirmed today); 2 not configured,
+a refused flag, an unreadable committed file, or the file could not be written; 3 the history or the current list
+could not be reached; 4 one of them, or the result, was refused (a result that would move ``checked_through`` back
+included); 5 unconfirmed: the current list is not the history's last member set. On 2, 3, 4 and 5 the runtime file
+is left exactly as it was.
 """
 
 from __future__ import annotations
@@ -50,6 +61,7 @@ import http.client
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import urllib.request
@@ -71,10 +83,20 @@ URL = ("https://raw.githubusercontent.com/fja05680/sp500/master/"
 
 #: Member counts the source has had since 1996 run from 498 to 507. A row far outside is a broken download, not news.
 COUNT_RANGE = MF.COUNT_RANGE
-#: The source is about 7 MB. A body far larger is not the file.
+#: The source is about 1.6 MB. A body far larger is not the file.
 MAX_SOURCE_BYTES = 64_000_000
 
-EXIT_OK, EXIT_CONFIG, EXIT_UNREACHABLE, EXIT_REFUSED = 0, 2, 3, 4
+#: The members as listed today: the page the history's keeper checks against. Read as one revision, so the reply
+#: carries the revision's id and time with its text.
+CURRENT_LIST_PAGE = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+CURRENT_LIST_API = ("https://en.wikipedia.org/w/api.php?action=query&prop=revisions"
+                    "&titles=List_of_S%26P_500_companies&rvprop=ids%7Ctimestamp%7Ccontent&rvslots=main"
+                    "&format=json&formatversion=2")
+#: The page is under 100 kB.
+MAX_CURRENT_LIST_BYTES = 8_000_000
+USER_AGENT = "grid-sp500-membership/1"
+
+EXIT_OK, EXIT_CONFIG, EXIT_UNREACHABLE, EXIT_REFUSED, EXIT_UNCONFIRMED = 0, 2, 3, 4, 5
 
 
 def checked(rows: list[tuple[str, set[str]]], today: str) -> list[tuple[str, set[str]]]:
@@ -143,10 +165,11 @@ def appended(doc: dict, rows: list[tuple[str, set[str]]], at: str, source: str =
             "appended": [*doc.get("appended", []), note]}
 
 
-def confirmed(doc: dict, rows: list[tuple[str, set[str]]], today: str, at: str, source: str = URL) -> dict:
+def confirmed(doc: dict, rows: list[tuple[str, set[str]]], today: str, at: str, source: str = URL,
+              evidence: dict | None = None) -> dict:
     """``doc`` with ``checked_through`` moved to ``today``: the source, downloaded today, ends on ``covers_to`` with
     the stored members, so it lists no later change. ``checked_through`` never moves back, and ``checked`` keeps the
-    time and source of the newest check.
+    time and source of the newest check, with ``evidence`` (what else the caller read to confirm the day) beside them.
 
     Raises ``ValueError`` when the source does not reach ``covers_to`` or ends with other members than the stored ones
     (append first), when ``today`` is before ``covers_to``, or when the stored ``checked_through`` is not a day up to
@@ -162,18 +185,91 @@ def confirmed(doc: dict, rows: list[tuple[str, set[str]]], today: str, at: str, 
         raise ValueError(f"stored checked_through {held!r} is not a day up to {today}")
     if held is not None and held >= today:
         return doc
-    return {**doc, "checked_through": today, "checked": {"at": at, "source": source}}
+    return {**doc, "checked_through": today, "checked": {"at": at, "source": source, **(evidence or {})}}
+
+
+def _get(url: str, limit: int) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=120) as r:
+        body = r.read(limit + 1)
+    if len(body) > limit:
+        raise ValueError(f"the reply is larger than {limit} bytes")
+    return body
 
 
 def download() -> str:
     """The source file's text. Raises ``OSError`` (``URLError`` included) or ``http.client.HTTPException`` when it
     cannot be fetched, ``ValueError`` when the body is too large or is not text."""
-    request = urllib.request.Request(URL, headers={"User-Agent": "grid-sp500-membership/1"})
-    with urllib.request.urlopen(request, timeout=120) as r:
-        body = r.read(MAX_SOURCE_BYTES + 1)
-    if len(body) > MAX_SOURCE_BYTES:
-        raise ValueError(f"the source is larger than {MAX_SOURCE_BYTES} bytes")
-    return body.decode()
+    return _get(URL, MAX_SOURCE_BYTES).decode()
+
+
+def download_current_list() -> tuple[str, dict[str, Any]]:
+    """(the current list's page text, its revision id and time). Raises as :func:`download` does; ``ValueError``
+    also when the reply is not one page revision."""
+    body = _get(CURRENT_LIST_API, MAX_CURRENT_LIST_BYTES)
+    try:
+        revision = json.loads(body)["query"]["pages"][0]["revisions"][0]
+        text = revision["slots"]["main"]["content"]
+        info = {"revision": revision["revid"], "revision_at": revision["timestamp"]}
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise ValueError(f"the current list's reply is not a page revision: {type(exc).__name__}") from exc
+    if not isinstance(text, str):
+        raise ValueError("the current list's reply is not a page revision: no text")
+    return text, info
+
+
+_COMMENT = re.compile(r"<!--.*?-->", re.S)
+_ROW_BREAK = re.compile(r"^\|-.*$", re.M)
+_SYMBOL_CELL = re.compile(r"\|\|?\s*\{\{\s*[^|{}]+?\s*\|\s*([^|{}\s]+)\s*\}\}")
+
+
+def current_members(page: str) -> set[str]:
+    """The tickers of the page's constituents table, spelled as the page spells them (``BRK.B``).
+
+    ``ValueError`` when the table is missing, a row's first cell is not one symbol, a symbol repeats or is not a
+    ticker, or the count is outside :data:`COUNT_RANGE`: a list that cannot be read whole is not compared.
+    """
+    text = _COMMENT.sub("", page)
+    start = text.find('id="constituents"')
+    end = text.find("\n|}", start)
+    if start < 0 or end < 0:
+        raise ValueError("the current list has no constituents table")
+    symbols: list[str] = []
+    for row in _ROW_BREAK.split(text[start:end])[1:]:
+        cells = [c.strip() for c in row.splitlines() if c.strip()]
+        if not cells or cells[0].startswith("!"):        # the header row
+            continue
+        cell = _SYMBOL_CELL.fullmatch(cells[0])
+        if cell is None:
+            raise ValueError(f"a row of the current list does not start with one symbol: {cells[0][:60]!r}")
+        symbols.append(cell.group(1))
+    members = set(symbols)
+    if len(members) != len(symbols):
+        raise ValueError("the current list repeats a symbol")
+    if not all(MF._TICKER.fullmatch(t) for t in members):
+        raise ValueError("the current list has a symbol that is not a ticker")
+    if not COUNT_RANGE[0] <= len(members) <= COUNT_RANGE[1]:
+        raise ValueError(f"the current list has {len(members)} members")
+    return members
+
+
+def tree_holding(path: Path) -> str | None:
+    """Why ``path`` must not hold the runtime file, or None when it may.
+
+    Refused: a path in the running release tree, anywhere in the directory that holds that tree (the other releases
+    are there, and old ones are removed), or under any directory that is a git checkout or holds this script and the
+    committed member file (an earlier release, a source checkout). A deploy replaces or removes such a place.
+    """
+    target, root = path.resolve(), ROOT.resolve()
+    if target.is_relative_to(root):
+        return "inside the release tree, where a deploy would replace it"
+    if target.is_relative_to(root.parent):
+        return "in the directory that holds the release trees"
+    for parent in target.parents:
+        if (parent / ".git").exists() or ((parent / "scripts" / "build_sp500_membership.py").is_file()
+                                          and (parent / "config" / "sp500_membership.json").is_file()):
+            return "inside a checkout or another release tree"
+    return None
 
 
 def parsed(raw: str) -> list[tuple[str, set[str]]]:
@@ -217,16 +313,20 @@ def stored_check_day(path: Path) -> str | None:
         return None
 
 
-def refresh_runtime(fetch: Callable[[], str] | None = None, *, runtime_path: Path | str | None = MF._FROM_SETTINGS,
-                    committed_path: Path | None = None,
+def refresh_runtime(fetch: Callable[[], str] | None = None,
+                    fetch_current: Callable[[], tuple[str, dict[str, Any]]] | None = None, *,
+                    runtime_path: Path | str | None = MF._FROM_SETTINGS, committed_path: Path | None = None,
                     now: datetime | None = None) -> tuple[int, dict[str, Any]]:
     """One daily refresh of the runtime member file: (exit status, what happened).
 
-    The file is replaced only after the download, the source's checks, the append, the confirmation and the result's
-    own checks have all passed. Any failure leaves it exactly as it was. ``fetch`` returns the source's text
-    (default :func:`download`). ``now`` (aware) sets the check day and the times written; the default is the clock.
+    The file is replaced only after the history's download and checks, the append, the current list's download and
+    checks, their exact agreement, the confirmation and the result's own checks have all passed. Any failure
+    leaves it exactly as it was. ``fetch`` returns the history's text (default :func:`download`);
+    ``fetch_current`` the current list's page text with its revision (default :func:`download_current_list`).
+    ``now`` (aware) sets the check day and the times written; the default is the clock.
     """
     fetch = fetch or download
+    fetch_current = fetch_current or download_current_list
     now = now or utc_now()
     today = now.astimezone(ZoneInfo("America/New_York")).date()
     at = now.astimezone(timezone.utc).isoformat(timespec="seconds")
@@ -245,9 +345,9 @@ def refresh_runtime(fetch: Callable[[], str] | None = None, *, runtime_path: Pat
         return done(EXIT_CONFIG, "not_configured",
                     reason=f"{MF.SETTING} must be an absolute path in a directory that exists")
     try:
-        if path.resolve().is_relative_to(ROOT):
-            return done(EXIT_CONFIG, "not_configured",
-                        reason=f"{MF.SETTING} is inside the release tree, where a deploy would replace it")
+        held_by = tree_holding(path)
+        if held_by is not None:
+            return done(EXIT_CONFIG, "not_configured", reason=f"{MF.SETTING} is {held_by}")
         start = MF.select(path, committed_path=committed_path, today=today)
     except (OSError, ValueError) as exc:
         return done(EXIT_CONFIG, "committed_unreadable",
@@ -259,12 +359,44 @@ def refresh_runtime(fetch: Callable[[], str] | None = None, *, runtime_path: Pat
     try:
         raw = fetch()
     except (OSError, http.client.HTTPException) as exc:
-        return done(EXIT_UNREACHABLE, "source_unreachable", reason=f"{type(exc).__name__}: {exc}"[:300])
+        return done(EXIT_UNREACHABLE, "source_unreachable", which="history", reason=f"{type(exc).__name__}: {exc}"[:300])
     except ValueError as exc:
-        return done(EXIT_REFUSED, "source_refused", reason=str(exc)[:300])
+        return done(EXIT_REFUSED, "source_refused", which="history", reason=str(exc)[:300])
     try:
         rows = checked(parsed(raw), today.isoformat())
-        doc = confirmed(appended(start.doc, rows, at, URL), rows, today.isoformat(), at, URL)
+        grown = appended(start.doc, rows, at, URL)
+        ends_with = members_after(grown)
+    except (ValueError, KeyError, TypeError) as exc:
+        return done(EXIT_REFUSED, "source_refused", which="history", reason=f"{type(exc).__name__}: {exc}"[:300])
+    out["history"] = {"source": URL, "sha256": hashlib.sha256(raw.encode()).hexdigest(), "last_row": rows[-1][0],
+                      "members": len(ends_with)}
+    # The history alone cannot confirm a day: an unchanged copy says only that its keeper listed nothing new.
+    try:
+        page, revision = fetch_current()
+    except (OSError, http.client.HTTPException) as exc:
+        return done(EXIT_UNREACHABLE, "source_unreachable", which="current_list",
+                    reason=f"{type(exc).__name__}: {exc}"[:300])
+    except ValueError as exc:
+        return done(EXIT_REFUSED, "source_refused", which="current_list", reason=str(exc)[:300])
+    try:
+        listed = current_members(page)
+    except (ValueError, TypeError) as exc:
+        return done(EXIT_REFUSED, "source_refused", which="current_list", reason=str(exc)[:300])
+    current = {"source": CURRENT_LIST_PAGE, "revision": revision.get("revision"),
+               "revision_at": revision.get("revision_at"), "sha256": hashlib.sha256(page.encode()).hexdigest(),
+               "members": len(listed)}
+    out["current_list"] = current
+    if listed != ends_with:
+        return done(EXIT_UNCONFIRMED, "unconfirmed",
+                    reason="the current list is not the history's last member set; nothing is confirmed or appended",
+                    only_in_history=sorted(ends_with - listed)[:25], only_in_current_list=sorted(listed - ends_with)[:25])
+    try:
+        evidence = {"source_sha256": out["history"]["sha256"], "source_last_row": rows[-1][0], "current_list": current}
+        doc = confirmed(grown, rows, today.isoformat(), at, URL, evidence)
+        if "current_list" not in (doc.get("checked") or {}):
+            # The day was already today's, from a check of the history alone (a hand run, merged the same day).
+            # This run did corroborate it, so the note says so.
+            doc = {**doc, "checked": {"at": at, "source": URL, **evidence}}
         MF.check_doc(doc, today)
         if not MF.extends(doc, start.doc):
             raise ValueError("the result does not extend the file it started from")
@@ -274,7 +406,7 @@ def refresh_runtime(fetch: Callable[[], str] | None = None, *, runtime_path: Pat
             # already refuse that file; it is kept as it is until someone has looked.
             raise ValueError(f"checked_through would move back from {held} to {doc.get('checked_through')}")
     except (ValueError, KeyError, TypeError) as exc:
-        return done(EXIT_REFUSED, "source_refused", reason=f"{type(exc).__name__}: {exc}"[:300])
+        return done(EXIT_REFUSED, "source_refused", which="result", reason=f"{type(exc).__name__}: {exc}"[:300])
     summary = {"covers_to": doc["covers_to"], "checked_through": doc.get("checked_through"),
                "changes": len(doc["changes"]), "changes_appended": len(doc["changes"]) - len(start.doc["changes"]),
                "last_count": doc["last_count"]}

@@ -432,8 +432,8 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
   when one is configured and sound, else the committed `config/sp500_membership.json` (see "Member file" below).
   The file is read once per record: the bytes hashed in the receipt are the members used, even if the file is
   replaced mid-read. A day past the file's last known day (the later of `covers_to` and `checked_through`) has no
-  members and no value. A daily timer moves that day once it is installed; until then it moves only when someone
-  runs the builder.
+  members and no value. A daily timer moves that day once it is installed, on each day a fresh current list
+  agrees with the file; until then it moves only when someone runs the builder.
 - **Unknown, never guessed.** Below 95 % of members observed, the day has no value (478 of 503 passes, 477 does
   not). The variable then shows the last day that had one, and reads `stale` once that is more than 2 sessions old.
   In `source_lineage.member_panel`, `latest_session` gives the record's own session (member count, observed
@@ -448,7 +448,14 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
   `committed`, or `explicit` for a path a caller passed), `membership.file` names it, `membership.runtime` gives
   the setting, what became of the runtime file (`used`, `not_configured`, `absent`, `unreadable`, `refused`,
   `not_an_extension`, `older`), the reason and its sha256 when it was read, and `membership.committed_sha256`
-  is the committed file of the release that ran. It is a fingerprint of what was selected, not custody.
+  is the committed file of the release that ran. `membership.checked` is the file's own note of how
+  `checked_through` was confirmed: a hand run names the change history only; the daily refresh also carries
+  `current_list` (page, revision, revision time, sha256, member count) and the history's sha256 and last row.
+  It is a fingerprint of what was selected, not custody.
+- **Unconfirmed estimate, in the receipt only.** When sessions run past the file's last known day,
+  `source_lineage.member_panel.unconfirmed_estimate` gives the newest such session's breadth with the last known
+  members carried forward, and says what it assumes (no index change since that day). It is null otherwise. The
+  `breadth` variable never takes it: those sessions stay without a value, and the variable goes `stale`.
 - **The member file is a current view.** It keeps only its newest state: it does not say what it listed on an
   earlier day, and a change its source lists late rewrites days already read. The receipt says so (`view:
   current`). A live read may use it. A read that grades a past decision cannot prove these were the members GRID
@@ -488,17 +495,31 @@ Two files hold the member list (`sp500-membership/1`: a start set plus dated cha
   again from the committed file. The checked day a reader sees can therefore step back at such a deploy, to the
   committed file's.
 - **The refresh** (`python scripts/build_sp500_membership.py --runtime`). It starts from the file a reader would
-  use now, downloads the source, appends any change after `covers_to`, moves `checked_through` to today (New York),
-  checks the result, and replaces the runtime file in one step. It never writes the committed file, never rebuilds
-  history, and always downloads, so `checked_through` is never set from a local file and never moves back. One JSON
-  line says what happened.
+  use now, downloads the change history, and works out any change after `covers_to`. It then downloads the current
+  list (the "List of S&P 500 companies" page, one revision through the MediaWiki API) and compares it, symbol for
+  symbol, with the history's last member set. Only when the two are equal does it append, move `checked_through`
+  to today (New York), check the result, and replace the runtime file in one step. It never writes the committed
+  file, never rebuilds history, and always downloads, so `checked_through` is never set from a local file and
+  never moves back. One JSON line says what happened, with both reads (`history`: sha256, last row; `current_list`:
+  revision, revision time, sha256).
+- **Why two sources.** The history is a hand-kept list of changes. A copy that is reachable and unchanged says
+  only that its keeper has listed nothing new; taken alone it would move `checked_through` every day while the
+  index changed, and stale breadth would read as fresh. The current list is the check on that. When they differ
+  the run is `unconfirmed`: nothing is appended, no day moves, and no change is dated from the current list (a
+  snapshot says who is in, not since when). The names on each side are in the JSON line. The usual cause is one
+  source ahead of the other by a day or two; the next run that finds them equal confirms. Both are kept by hand
+  and can be late together, so agreement is corroboration, not S&P's word: `view: current` still applies.
+- **A hand run is not corroborated.** The default mode, which writes the committed file for a reviewed merge,
+  still confirms from the history alone; its `checked` note has no `current_list`, which is how a reader tells the
+  two apart.
 
   | Exit | Meaning | Runtime file |
   |---|---|---|
-  | 0 | current: `written`, or `already_current` (checked today already) | new, or as it was |
-  | 2 | `not_configured` (blank, relative, missing directory, or inside the release tree), a refused flag, `committed_unreadable`, or `write_failed` | as it was |
-  | 3 | `source_unreachable` | as it was |
-  | 4 | `source_refused`: the source fails the builder's checks or disagrees with the stored members, the result fails the reader's checks, or the result's `checked_through` would be before the stored file's (a stored day after today: a wrong clock, or a file something else wrote) | as it was |
+  | 0 | current: `written`, or `already_current` (confirmed today already) | new, or as it was |
+  | 2 | `not_configured` (blank, relative, missing directory, or a path in a release tree, the releases directory or a checkout), a refused flag, `committed_unreadable`, or `write_failed` | as it was |
+  | 3 | `source_unreachable`: the history or the current list (`which` says) | as it was |
+  | 4 | `source_refused`: the history fails the builder's checks or disagrees with the stored members; the current list cannot be read whole (no table, a row without one symbol, a repeat, a count outside 490 to 520); the result fails the reader's checks; or the result's `checked_through` would be before the stored file's (a stored day after today: a wrong clock, or a file something else wrote) | as it was |
+  | 5 | `unconfirmed`: the current list is not the history's last member set | as it was |
 
 - **Schedule.** `deploy/systemd/grid-sp500-membership.{service,timer}.template`: every day at 21:05Z and 22:35Z,
   after every XNYS close, before the 21:15Z provisional record and the 23:15Z decision record, and on the session's
@@ -506,9 +527,10 @@ Two files hold the member list (`sp500-membership/1`: a start set plus dated cha
   operator installs them (`docs/SERVER-SERVICES.md`). A systemd unit rather than a scheduler job, because the
   scheduler is one long-running process on its own release that changes only at an activation, while a unit runs
   from the live release each time, ends with its own exit status, and can be stopped alone.
-- **After a failed run** nothing changes: readers keep the file they had, with its older checked day. A session
-  past that day has no members, so breadth reports the last session that has a value and reads `stale` once that
-  is more than 2 sessions old.
+- **After a failed or unconfirmed run** nothing changes: readers keep the file they had, with its older checked
+  day. A session past that day has no members, so breadth reports the last session that has a value and reads
+  `stale` once that is more than 2 sessions old; the receipt's `unconfirmed_estimate` shows what the carried
+  members would give. The unit ends non-zero, so the failure shows in `systemctl --failed` and the journal.
 - **Who reads which file.**
 
   | Reader | File | Why |

@@ -1,17 +1,20 @@
 # TEMPLATE — NOT INSTALLED, DISABLED BY DEFAULT. The operator installs it; nothing in a deploy does.
 # Daily refresh of the S&P 500 member list (scripts/build_sp500_membership.py --runtime, ingestion/sp500_membership.py).
-# It downloads the source, appends any new change, and moves checked_through to today (New York) in the RUNTIME file
+# It downloads the change history and the current list of members. Only when the current list equals the history's
+# last member set does it append any new change and move checked_through to today (New York) in the RUNTIME file
 # named by GRID_SP500_MEMBERSHIP_PATH. That file is outside the release tree, so a deploy does not replace it. The
-# committed config/sp500_membership.json is never written. No database, no provider key: one download.
+# committed config/sp500_membership.json is never written. No database, no provider key: two public downloads.
 # Why: breadth in the market-state record knows the members only up to the file's last checked day
 # (docs/reference/MARKET_STATE_RECORD.md, "Member file"). Without this unit that day moves only when someone runs
 # the builder by hand, and breadth reads unknown from about the third session after it.
 # Readers: breadth only. The DIX writer and the Tiingo lists keep reading the committed file.
-# Exit status: 0 current (written, or already checked today); 2 not configured or the file could not be written;
-# 3 the source could not be reached; 4 the source or the result was refused (a result that would move the checked
-# day back included). On 2, 3 and 4 the runtime file is left exactly as it was, and readers go on with it (or with
-# the committed file) and its older checked day.
-# Install (on grid-svr), only after an explicit operator decision. <dir> is a directory outside every release tree:
+# Exit status: 0 current (written, or already confirmed today); 2 not configured or the file could not be written;
+# 3 a source could not be reached; 4 a source or the result was refused (a result that would move the checked day
+# back included); 5 unconfirmed: the current list is not the history's last member set. On 2, 3, 4 and 5 the
+# runtime file is left exactly as it was, and readers go on with it (or with the committed file) and its older
+# checked day.
+# Install (on grid-svr), only after an explicit operator decision. <dir> is a directory outside every release tree,
+# the directory that holds them, and every checkout (the refresh refuses those):
 #   sudo install -d -o grid -g grid -m 0755 <dir>
 #   # add this line to the env file named in EnvironmentFile below (the market-state units read the same file):
 #   #   GRID_SP500_MEMBERSHIP_PATH=<dir>/sp500_membership.json
@@ -20,6 +23,8 @@
 #   sudo systemctl daemon-reload
 #   sudo systemctl start grid-sp500-membership.service      # first run: makes the runtime file from the committed one
 #   journalctl -u grid-sp500-membership.service -n 5 --no-pager    # one JSON line: "outcome": "written"
+#   # "unconfirmed" (exit 5) on this first run: no runtime file is made and breadth keeps the committed file;
+#   # enable the timer anyway, the next run that finds the two sources equal makes it.
 #   sudo systemctl enable --now grid-sp500-membership.timer
 # Stop the schedule: sudo systemctl disable --now grid-sp500-membership.timer
 # Back to the committed file: blank GRID_SP500_MEMBERSHIP_PATH in the env file (the next record reads the committed one).
