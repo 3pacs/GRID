@@ -58,7 +58,7 @@ and pacing allow it.
   fsynced rows:
   - a `started` row before the call. It counts for pacing, so a crash mid-call cannot reset the
     pace;
-  - an outcome row after it: `ok`, `limited`, `timeout` or `failed`.
+  - an outcome row after it: `ok`, `limited`, `timeout`, `deadline`, `interrupted` or `failed`.
 
   Reasons are classified, for example `exit 2`, `limit:usage limit` or `timeout`. The ledger
   holds hashes and lengths, never prompt, answer or stderr text. Consecutive `limited` or
@@ -81,7 +81,11 @@ and pacing allow it.
     started. A variable that is already set wins over the file;
   - the child runs in its own process group, which is killed as a group on timeout or on a stop signal.
 - **Sign-in:** a refused or expired login is recorded as `sign-in expired or refused`, not as a
-  usage limit.
+  usage limit. The next call waits 5 minutes, never longer, so that it works soon after the owner
+  signs in.
+- **One data directory per host.** Every caller on a host passes the same `--data-dir`. Another
+  directory has its own ledger, lock and `STOP` file, so it would split the pacing and escape the
+  kill switch.
 - **Haiku and Gemini are enabled; Luna is refused.**
   - Gemini (`agy`) has no flag that turns tools off, and under a shared account's settings it read
     files and ran commands with no approval. So it runs as its own unprivileged user through a
@@ -100,16 +104,22 @@ and pacing allow it.
     only the CLI's auth. Codex's read-only sandbox can still read local secrets and repeat them in
     an answer. Luna's builder work runs in its own Codex panes.
 - **Timeouts:** after the kill, the drain is bounded at 5 s even when a descendant escaped the
-  process group. A child that outlives its kill is left behind rather than waited for.
+  process group. A child that outlives its kill is left behind and backs the agent off.
 
 Code outside this repository uses the same runner through its command line. The prompt goes on
-stdin, and one JSON object with `status`, `reason` and `answer` comes back. Exit 0 means `ok`. A
-caller with a deadline passes `--timeout-s`, because killing the runner itself with SIGKILL would
-leave the CLI running:
+stdin, and one JSON object with `status`, `reason`, `model` and `answer` comes back:
 
 ```bash
 python -m intelligence.setup_agents ask --agent haiku --task <name> --data-dir <dir> --timeout-s 60 < prompt.txt
 ```
+
+- Exit 0 means `ok`; 1 means any other status. Only a wrong command line (exit 2) and a stop signal
+  (128 + the signal) print nothing.
+- `--timeout-s` can only shorten the agent's own limit. A call it cuts off is `deadline`, which does
+  not back the agent off for other callers. Gemini refuses it: its child belongs to another user, so
+  this process cannot end it early.
+- SIGTERM, SIGINT, SIGHUP and SIGQUIT end the CLI and leave an `interrupted` row. SIGKILL cannot be
+  caught and leaves the CLI running, so use `--timeout-s` rather than killing the runner.
 
 Soak commands:
 

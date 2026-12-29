@@ -27,7 +27,8 @@ host settings and PreToolUse hook deny every tool. In addition:
 * the child gets a minimal environment from ``ENV_ALLOWLIST``: no API keys,
   database credentials or tokens reach it (an inherited ``ANTHROPIC_API_KEY``
   would also move Claude from the subscription to per-token billing);
-* the child runs in its own process group, killed as a group on timeout;
+* the child runs in its own process group, killed as a group on timeout and on
+  a stop signal;
 * a ``started`` row is appended before every call and counts for pacing, so
   a crash mid-call cannot reset the pace;
 * a usage limit is never inferred from the model's own words: Haiku's and
@@ -61,7 +62,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -92,10 +93,21 @@ LIMIT_PATTERN = re.compile(
 
 #: The CLI's own notice that its sign-in is missing, expired or refused.
 AUTH_PATTERN = re.compile(
-    r"failed to authenticate|not logged in|please run /login|auth login|setup-token|"
-    r"oauth token|invalid (api key|bearer token|authentication)",
+    r"failed to authenticate|not logged in|please run /login|oauth token (has )?(expired|been revoked|revoked)|"
+    r"invalid (api key|bearer token|authentication)",
     re.IGNORECASE,
 )
+
+#: The reason recorded for a sign-in failure; ``pacing_wait`` reads it back.
+SIGNIN_REASON = "sign-in expired or refused"
+
+#: Outcomes that say nothing about the plan's limits: a caller's own shorter
+#: deadline, and a run that was told to stop. They neither start a backoff nor
+#: end one.
+NEUTRAL_STATUSES = frozenset({"deadline", "interrupted"})
+
+#: First line of ``_call``'s stderr when the child may have outlived its kill.
+STILL_RUNNING = "timed out; the CLI may still be running"
 
 #: Where a host keeps a CLI's long-lived sign-in token, under HOME.
 SECRET_DIR = Path(".config") / "grid-setup-agents"
@@ -124,12 +136,23 @@ class AgentSpec:
     max_calls: int = 100
     backoff_s: float = 900.0
     max_backoff_s: float = 6 * 3600.0
+    #: Wait after a sign-in failure. Flat and short: such a call spends
+    #: nothing, and the next one should work soon after the owner signs in.
+    signin_retry_s: float = 300.0
+    #: False when the child runs as another user, so this process cannot end
+    #: it: a caller may then not ask for a shorter time limit.
+    stoppable: bool = True
     enabled: bool = True
     disabled_reason: str = ""
     env_passthrough: tuple[str, ...] = ()
     #: (variable, file name in SECRET_DIR): a sign-in token for this CLI only,
     #: used when the variable is not already set. See ``secret_env``.
     secret_file: tuple[str, str] | None = None
+
+    @property
+    def model(self) -> str | None:
+        """The model named in ``argv``, or None when the CLI's own settings choose it."""
+        return self.argv[self.argv.index("--model") + 1] if "--model" in self.argv[:-1] else None
 
 
 #: Starting points. Replace with the ceilings the phase-0 soak measures.
@@ -167,6 +190,7 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         argv=("sudo", "-n", "-u", "agyreader", "/opt/agy/agy-reader"),
         output="agy_stream",
         stdin_format="agy_stream",
+        stoppable=False,
         timeout_s=180,
         min_interval_s=60.0,
         max_calls=60,
@@ -199,7 +223,8 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
 
 @dataclass(frozen=True)
 class RunResult:
-    """What one ``run`` did. ``status``: ok | skipped | limited | timeout | failed."""
+    """What one ``run`` did. ``status``: ok | skipped | limited | timeout |
+    deadline | interrupted | failed."""
 
     agent: str
     status: str
@@ -263,7 +288,8 @@ def pacing_wait(spec: AgentSpec, rows: list[dict[str, Any]], now: float) -> tupl
     Derived from the ledger only. ``started`` rows set the interval and the
     window count (a call that crashed before its outcome still counts); the
     run of consecutive ``limited`` / ``timeout`` outcomes at the end sets the
-    backoff; any other outcome (``ok`` or ``failed``) ends that run.
+    backoff. ``ok`` and ``failed`` end that run; ``NEUTRAL_STATUSES`` and
+    sign-in failures are passed over, since they never reached the plan.
     """
     mine = _calls(rows, spec.name)
     starts = [r["ts"] for r in mine if r.get("status") == "started"]
@@ -273,14 +299,17 @@ def pacing_wait(spec: AgentSpec, rows: list[dict[str, Any]], now: float) -> tupl
 
     waits: list[tuple[float, str]] = []
 
-    bad_run = 0
+    bad = []
     for row in reversed(outcomes):
-        if row.get("status") not in BACKOFF_STATUSES:
+        if row.get("status") in BACKOFF_STATUSES:
+            bad.append(row["ts"])
+        elif row.get("status") not in NEUTRAL_STATUSES and row.get("reason") != SIGNIN_REASON:
             break
-        bad_run += 1
-    if bad_run:
-        backoff = min(spec.backoff_s * 2 ** (bad_run - 1), spec.max_backoff_s)
-        waits.append((outcomes[-1]["ts"] + backoff - now, f"backoff x{bad_run}"))
+    if bad:
+        backoff = min(spec.backoff_s * 2 ** (len(bad) - 1), spec.max_backoff_s)
+        waits.append((bad[0] + backoff - now, f"backoff x{len(bad)}"))
+    if outcomes and outcomes[-1].get("reason") == SIGNIN_REASON:
+        waits.append((outcomes[-1]["ts"] + spec.signin_retry_s - now, "sign-in failed"))
 
     if starts:
         # From the end of the last call when it has one, else from its start.
@@ -352,16 +381,68 @@ def secret_env(spec: AgentSpec, environ: dict[str, str] | None = None) -> dict[s
     return {variable: token.decode("ascii")}
 
 
-def find_cli(name: str, environ: dict[str, str] | None = None) -> str | None:
-    """The CLI's path: ``PATH``, then ``~/.local/bin`` (cron's PATH lacks it)."""
+def cli_path(environ: dict[str, str] | None = None) -> str:
+    """The PATH a CLI is looked up on and runs with: the absolute entries of
+    ``PATH``, then ``~/.local/bin`` (cron's PATH lacks it)."""
     source = os.environ if environ is None else environ
-    path = source.get("PATH", os.defpath)
-    if source.get("HOME"):
-        path = os.pathsep.join((path, os.path.join(source["HOME"], ".local", "bin")))
-    return shutil.which(name, path=path)
+    parts = [p for p in source.get("PATH", os.defpath).split(os.pathsep) if os.path.isabs(p)]
+    if os.path.isabs(source.get("HOME", "")):
+        parts.append(os.path.join(source["HOME"], ".local", "bin"))
+    return os.pathsep.join(dict.fromkeys(parts))
+
+
+def find_cli(name: str, environ: dict[str, str] | None = None) -> str | None:
+    """The CLI's path on ``cli_path``, or None."""
+    return shutil.which(name, path=cli_path(environ))
+
+
+class _Stops:
+    """What the stop-signal handler and ``stops_held`` share."""
+
+    held = 0
+    pending: int | None = None
+
+
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT)
+
+
+def _on_stop(signum: int, _frame: object) -> None:
+    # One stop is enough: a second must not interrupt the clean-up.
+    for sig in STOP_SIGNALS:
+        signal.signal(sig, signal.SIG_IGN)
+    if _Stops.held:
+        _Stops.pending = signum
+        return
+    raise SystemExit(128 + signum)
+
+
+def install_stop_handlers() -> None:
+    """For a command-line process: a stop signal ends the CLI and leaves a
+    ledger row, then exits with 128 + the signal. An ignored signal (nohup)
+    stays ignored."""
+    for sig in STOP_SIGNALS:
+        if signal.getsignal(sig) is not signal.SIG_IGN:
+            signal.signal(sig, _on_stop)
+
+
+@contextmanager
+def stops_held() -> Iterator[None]:
+    """Put a stop off until the block is done: a child must not start, and a
+    ledger row must not be written, halfway."""
+    _Stops.held += 1
+    try:
+        yield
+    finally:
+        _Stops.held -= 1
+    if not _Stops.held and _Stops.pending is not None:
+        signum, _Stops.pending = _Stops.pending, None
+        raise SystemExit(128 + signum)
 
 
 def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+    """End the child's process group, if the child has not been reaped yet."""
+    if proc.returncode is not None:
+        return
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -446,54 +527,66 @@ def _call(spec: AgentSpec, prompt: str) -> tuple[int | None, str, str]:
     """Run the CLI once. Returns (exit code or None on timeout, answer, stderr).
 
     The child runs in its own session; on timeout the whole process group is
-    killed, and whatever it printed is returned for limit classification.
+    killed, and whatever it printed is returned for limit classification. Any
+    exception, a stop signal included, kills the group too and carries
+    ``child_ended``: whether the child is known to be gone.
     """
-    with tempfile.TemporaryDirectory(prefix=f"setup_agent_{spec.name}_") as td:
-        out_path = os.path.join(td, "last_message.txt")
-        argv = [out_path if a == OUT_PLACEHOLDER else a for a in spec.argv]
-        argv[0] = find_cli(argv[0]) or argv[0]
-        # Both of these raise before any child starts.
-        payload = stdin_payload(spec, prompt)
-        env = child_env(extra=spec.env_passthrough) | secret_env(spec)
-        # List argv, no shell, prompt on stdin, minimal environment.
-        proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=td,
-            env=env,
-            start_new_session=True,
-        )
-        try:
-            out_b, err_b = proc.communicate(payload, timeout=spec.timeout_s)
-        except subprocess.TimeoutExpired:
-            _kill_group(proc)
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        with tempfile.TemporaryDirectory(prefix=f"setup_agent_{spec.name}_") as td:
+            out_path = os.path.join(td, "last_message.txt")
+            argv = [out_path if a == OUT_PLACEHOLDER else a for a in spec.argv]
+            # Both of these raise before any child starts.
+            payload = stdin_payload(spec, prompt)
+            env = child_env(extra=spec.env_passthrough) | {"PATH": cli_path()} | secret_env(spec)
+            with stops_held():
+                # List argv, no shell, prompt on stdin, minimal environment.
+                proc = subprocess.Popen(
+                    argv,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    cwd=td,
+                    env=env,
+                    start_new_session=True,
+                )
             try:
-                out_b, err_b = proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired as drain:
-                # A descendant that left the group still holds the pipes:
-                # keep what was read, close our ends and reap the child.
-                out_b, err_b = drain.stdout, drain.stderr
-                for pipe in (proc.stdout, proc.stderr):
-                    if pipe is not None:
-                        pipe.close()
+                out_b, err_b = proc.communicate(payload, timeout=spec.timeout_s)
+            except subprocess.TimeoutExpired:
+                _kill_group(proc)
+                note = f"timed out after {spec.timeout_s}s"
                 try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    # Another user's child that outlives its kill. Do not hold
-                    # the agent lock for it: the timeout backoff keeps the
-                    # next call well clear of it.
-                    pass
-            return None, _decode(out_b).strip(), f"timed out after {spec.timeout_s}s\n{_decode(err_b)}"
-        except BaseException:  # Ctrl-C or a stop signal: leave no child behind
+                    out_b, err_b = proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired as drain:
+                    # A descendant that left the group, or a child of another
+                    # user, still holds the pipes: keep what was read, close
+                    # our ends, and do not hold the agent lock for it.
+                    out_b, err_b = drain.stdout, drain.stderr
+                    for pipe in (proc.stdout, proc.stderr):
+                        if pipe is not None:
+                            pipe.close()
+                    _ended(proc)
+                    note = STILL_RUNNING
+                return None, _decode(out_b).strip(), f"{note}\n{_decode(err_b)}"
+            answer = _decode(out_b).strip()
+            if spec.output == "file" and os.path.exists(out_path):
+                with open(out_path, encoding="utf-8", errors="replace") as fh:
+                    answer = fh.read().strip() or answer
+            return proc.returncode, answer, _decode(err_b)
+    except BaseException as exc:
+        if proc is not None:
             _kill_group(proc)
-            raise
-        answer = _decode(out_b).strip()
-        if spec.output == "file" and os.path.exists(out_path):
-            with open(out_path, encoding="utf-8", errors="replace") as fh:
-                answer = fh.read().strip() or answer
-        return proc.returncode, answer, _decode(err_b)
+            exc.child_ended = _ended(proc)  # type: ignore[attr-defined]
+        raise
+
+
+def _ended(proc: subprocess.Popen[bytes]) -> bool:
+    """Reap the child, waiting at most 5 s. False when it is still there."""
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
 
 
 def classify(
@@ -517,7 +610,10 @@ def classify(
         except json.JSONDecodeError:
             doc = None
         if not isinstance(doc, dict) or doc.get("type") != "result":
-            if code != 0 and LIMIT_PATTERN.search(stderr.replace(prompt, " ") if prompt else stderr):
+            shown = stderr.replace(prompt, " ") if prompt else stderr
+            if code != 0 and AUTH_PATTERN.search(shown):
+                return "failed", SIGNIN_REASON, ""
+            if code != 0 and LIMIT_PATTERN.search(shown):
                 return "limited", "limit:cli stderr", ""
             return "failed", f"exit {code}, no structured result", ""
         result = doc.get("result") if isinstance(doc.get("result"), str) else ""
@@ -525,11 +621,15 @@ def classify(
             status_code = doc.get("api_error_status")
             if status_code == 429:
                 return "limited", "limit:api 429", ""
-            if not doc.get("api_error_status") and LIMIT_PATTERN.search(result):
-                # is_error with no API status: the text is the CLI's own notice.
-                return "limited", "limit:cli notice", ""
-            if status_code in (401, 403) or (not status_code and AUTH_PATTERN.search(result)):
-                return "failed", "sign-in expired or refused", ""
+            if status_code == 401:
+                return "failed", SIGNIN_REASON, ""
+            if not status_code or status_code == 403:
+                # The text is the CLI's or the service's own notice. A dead
+                # sign-in that says "try again later" is not a usage limit.
+                if AUTH_PATTERN.search(result):
+                    return "failed", SIGNIN_REASON, ""
+                if LIMIT_PATTERN.search(result):
+                    return "limited", "limit:cli notice", ""
             return "failed", f"cli error {doc.get('subtype') or 'unknown'} {status_code or ''}".strip()[:80], ""
         if code == 0 and result.strip():
             return "ok", "", result.strip()
@@ -554,6 +654,7 @@ def run(
     *,
     task: str,
     data_dir: Path,
+    deadline_s: int | None = None,
     specs: dict[str, AgentSpec] | None = None,
     now: Callable[[], float] = _now,
     caller: Callable[[AgentSpec, str], tuple[int | None, str, str]] = _call,
@@ -561,7 +662,12 @@ def run(
     """Run ``prompt`` through ``agent`` if the kill switch and pacing allow it.
 
     Skips are not written to the ledger (they spend nothing). Every call that
-    reached the CLI gets a ``started`` row before it and an outcome row after.
+    reached the CLI gets a ``started`` row before it and an outcome row after,
+    also when a stop signal ends it.
+
+    ``deadline_s`` is a caller's own shorter time limit. A call it cuts off is
+    ``deadline``, not ``timeout``: one caller's hurry must not back the agent
+    off for the others.
     """
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -572,6 +678,13 @@ def run(
         return RunResult(agent, "skipped", f"spec name {spec.name!r} does not match {agent!r}")
     if not spec.enabled:
         return RunResult(agent, "skipped", f"disabled: {spec.disabled_reason or 'not enabled'}")
+    shortened = deadline_s is not None and deadline_s < spec.timeout_s
+    if deadline_s is not None and deadline_s < 1:
+        return RunResult(agent, "skipped", "the deadline must be at least 1 s")
+    if shortened and not spec.stoppable:
+        return RunResult(agent, "skipped", f"cannot be stopped early: allow at least {spec.timeout_s} s")
+    if shortened:
+        spec = replace(spec, timeout_s=deadline_s)
     if not prompt.strip():
         return RunResult(agent, "skipped", "empty prompt")
     stop = stopped(data_dir, agent)
@@ -590,10 +703,22 @@ def run(
         started = now()
         call_id = _sha(f"{agent}:{started}:{os.getpid()}:{_sha(prompt)}")[:16]
         base = {"schema": LEDGER_SCHEMA, "agent": agent, "task": task, "call_id": call_id}
-        _append_ledger(data_dir, {
-            **base, "ts": started, "utc": datetime.fromtimestamp(started, UTC).isoformat(),
-            "status": "started", "prompt_sha256": _sha(prompt), "prompt_chars": len(prompt),
-        })
+        def outcome(status: str, reason: str, code: int | None, answer: str = "", stderr: str = "") -> float:
+            ended = now()
+            _append_ledger(data_dir, {
+                **base, "ts": ended, "utc": datetime.fromtimestamp(ended, UTC).isoformat(),
+                "status": status, "reason": reason, "exit_code": code,
+                "duration_s": round(max(0.0, ended - started), 3),
+                "answer_sha256": _sha(answer) if answer else None, "answer_chars": len(answer),
+                "stderr_sha256": _sha(stderr) if stderr else None,
+            })
+            return ended
+
+        with stops_held():
+            _append_ledger(data_dir, {
+                **base, "ts": started, "utc": datetime.fromtimestamp(started, UTC).isoformat(),
+                "status": "started", "prompt_sha256": _sha(prompt), "prompt_chars": len(prompt),
+            })
         try:
             code, answer, stderr = caller(spec, prompt)
         except SecretRefused as exc:  # its text is ours and never quotes the file
@@ -602,17 +727,20 @@ def run(
         except Exception as exc:  # noqa: BLE001 - any crash is a recorded failure
             code, answer, stderr = -1, "", ""
             status, reason = "failed", f"runner error {type(exc).__name__}"
+        except BaseException as exc:  # a stop signal: leave the receipt, then go
+            if spec.stoppable and getattr(exc, "child_ended", True):
+                outcome("interrupted", "stopped", None)
+            else:
+                outcome("timeout", "stopped; the CLI may still be running", None)
+            raise
         else:
             status, reason, answer = classify(code, answer, stderr, prompt, spec.output)
-        ended = now()
-
-        _append_ledger(data_dir, {
-            **base, "ts": ended, "utc": datetime.fromtimestamp(ended, UTC).isoformat(),
-            "status": status, "reason": reason, "exit_code": code,
-            "duration_s": round(max(0.0, ended - started), 3),
-            "answer_sha256": _sha(answer) if answer else None, "answer_chars": len(answer),
-            "stderr_sha256": _sha(stderr) if stderr else None,
-        })
+            if status == "timeout" and stderr.startswith(STILL_RUNNING):
+                reason = "timeout; the CLI may still be running"
+            elif status == "timeout" and shortened:
+                status, reason = "deadline", f"no answer within the caller's {deadline_s} s"
+        with stops_held():
+            ended = outcome(status, reason, code, answer, stderr)
 
     if status != "ok":
         log.warning("setup agent {a} {s}: {r}", a=agent, s=status, r=reason)

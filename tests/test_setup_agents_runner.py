@@ -600,6 +600,13 @@ def test_model_text_about_logins_is_ok() -> None:
 
 
 @pytest.mark.unit
+def test_model_is_read_from_argv() -> None:
+    assert R.DEFAULT_SPECS["haiku"].model == "claude-haiku-5-5"
+    assert R.DEFAULT_SPECS["gemini"].model is None
+    assert R.AgentSpec(name="x", argv=("x", "--model")).model is None
+
+
+@pytest.mark.unit
 def test_interval_counts_from_the_end_of_a_long_call(tmp_path: Path) -> None:
     clock = _Clock()
 
@@ -660,34 +667,203 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"%s %0300
 """)
     out = subprocess.run(_ask_argv(tmp_path), input=b"a prompt", capture_output=True, env=env, cwd=ROOT, timeout=60)
     doc = json.loads(out.stdout)
-    assert out.returncode == 0 and doc["status"] == "ok"
+    assert out.returncode == 0 and doc["status"] == "ok" and doc["model"] == "claude-haiku-5-5"
     assert doc["answer"] == "8 " + "0" * 299 + "7"
 
 
 @pytest.mark.unit
-def test_ask_deadline_and_stop_signal_both_end_the_cli(tmp_path: Path) -> None:
+def test_a_callers_deadline_ends_the_cli_and_does_not_block_others(tmp_path: Path) -> None:
     import json
     import subprocess
     import time
     marker = tmp_path / "survived"
-    env = _fake_claude(tmp_path, f'touch "{tmp_path}/started"; sleep 4; touch "{marker}"\n')
+    env = _fake_claude(tmp_path, f'sleep 3; touch "{marker}"\n')
     out = subprocess.run(_ask_argv(tmp_path, "--timeout-s", "1"), input=b"p", capture_output=True,
                          env=env, cwd=ROOT, timeout=60)
-    assert out.returncode == 1 and json.loads(out.stdout)["status"] == "timeout"
-    (tmp_path / "started").unlink()
+    assert out.returncode == 1 and json.loads(out.stdout)["status"] == "deadline"
+    time.sleep(3)
+    assert not marker.exists()
+    rows = R.read_ledger(tmp_path / "data")
+    wait, why = R.pacing_wait(R.DEFAULT_SPECS["haiku"], rows, rows[-1]["ts"])
+    assert (wait, why) == (30.0, "min interval")
 
-    argv = _ask_argv(tmp_path)
-    argv[argv.index(str(tmp_path / "data"))] = str(tmp_path / "data2")
-    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, env=env, cwd=ROOT)
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT"])
+def test_every_stop_signal_ends_the_cli_and_leaves_a_receipt(tmp_path: Path, name: str) -> None:
+    import signal
+    import subprocess
+    import time
+    marker = tmp_path / "survived"
+    env = _fake_claude(tmp_path, f'touch "{tmp_path}/started"; sleep 3; touch "{marker}"\n')
+    proc = subprocess.Popen(_ask_argv(tmp_path), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, env=env, cwd=ROOT,
+                            # A background shell job starts with SIGINT ignored; the runner would keep it so.
+                            preexec_fn=lambda: signal.signal(getattr(signal, name), signal.SIG_DFL))
     proc.stdin.write(b"p")
     proc.stdin.close()
-    for _ in range(200):
+    for _ in range(400):
         if (tmp_path / "started").exists():
             break
-        time.sleep(0.1)
-    proc.terminate()
-    assert proc.wait(timeout=20) == 143
-    time.sleep(4.5)
+        time.sleep(0.05)
+    signum = getattr(signal, name)
+    proc.send_signal(signum)
+    proc.send_signal(signal.SIGTERM)  # a second stop must not cut the clean-up short
+    assert proc.wait(timeout=20) == 128 + signum
+    time.sleep(3.2)
     assert not marker.exists()
-    assert [r["status"] for r in R.read_ledger(tmp_path / "data2")] == ["started"]
+    assert [r["status"] for r in R.read_ledger(tmp_path / "data")] == ["started", "interrupted"]
+
+
+@pytest.mark.unit
+def test_a_stop_is_put_off_until_the_child_is_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(R.signal, "signal", lambda *a: None)
+    with pytest.raises(SystemExit) as stop:
+        with R.stops_held():
+            R._on_stop(15, None)
+            reached = True
+    assert reached and stop.value.code == 143 and R._Stops.pending is None
+
+
+@pytest.mark.unit
+def test_a_stopped_call_that_may_still_run_backs_off(tmp_path: Path) -> None:
+    def stopped(spec, prompt):
+        raise SystemExit(143)
+
+    clock = _Clock()
+    with pytest.raises(SystemExit):
+        _run(tmp_path, clock, stopped, _spec(stoppable=False))
+    assert R.read_ledger(tmp_path)[-1]["status"] == "timeout"
+    assert "backoff" in _run(tmp_path, clock, _caller()).reason
+
+
+@pytest.mark.unit
+def test_deadline_can_only_shorten_and_only_when_the_child_can_be_stopped(tmp_path: Path) -> None:
+    seen: list[int] = []
+
+    def caller(spec, prompt):
+        seen.append(spec.timeout_s)
+        return 0, "ready", ""
+
+    def go(deadline, **kw):
+        spec = _spec(timeout_s=100, min_interval_s=0.0, max_calls=99, **kw)
+        return R.run("haiku", "hi", task="t", data_dir=tmp_path, deadline_s=deadline,
+                     specs={"haiku": spec}, caller=caller)
+
+    assert [go(d).status for d in (None, 20, 100, 5000, 0, -1)] == ["ok"] * 4 + ["skipped"] * 2
+    assert seen == [100, 20, 100, 100]
+    assert "cannot be stopped early" in go(99, stoppable=False).reason
+    assert go(100, stoppable=False).status == "ok"
+    assert [s.name for s in R.DEFAULT_SPECS.values() if not s.stoppable] == ["gemini"]
+
+
+@pytest.mark.unit
+def test_only_a_confirmed_end_counts_as_the_callers_deadline(tmp_path: Path) -> None:
+    def caller(spec, prompt):
+        return None, "", R.STILL_RUNNING + "\n"
+
+    res = R.run("haiku", "hi", task="t", data_dir=tmp_path, deadline_s=5, specs={"haiku": _spec()}, caller=caller)
+    assert res.status == "timeout" and "may still be running" in res.reason
+
+
+@pytest.mark.unit
+def test_a_dead_login_waits_briefly_and_keeps_an_earlier_limit_backoff() -> None:
+    spec = _spec(min_interval_s=0.0, max_calls=99, signin_retry_s=300.0)
+    limited = {"agent": "haiku", "status": "limited", "ts": 1000.0}
+    signin = {"agent": "haiku", "status": "failed", "reason": R.SIGNIN_REASON, "ts": 1100.0}
+    assert R.pacing_wait(spec, [signin], 1100.0) == (300.0, "sign-in failed")
+    assert R.pacing_wait(spec, [signin, {**signin, "ts": 1400.0}], 1400.0)[0] == 300.0  # flat, never doubling
+    assert R.pacing_wait(spec, [limited, signin], 1100.0) == (500.0, "backoff x1")
+    neutral = [{"agent": "haiku", "status": s, "ts": 1100.0} for s in sorted(R.NEUTRAL_STATUSES)]
+    assert R.pacing_wait(spec, [limited, *neutral], 1100.0) == (500.0, "backoff x1")
+    assert R.pacing_wait(spec, [limited, {**signin, "reason": "exit 1"}], 1100.0)[0] == 0.0
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("status", "text", "want"), [
+    (None, "Failed to authenticate, try again later", "failed"),
+    (429, "Not logged in", "limited"),
+    (403, "usage limit reached", "limited"),
+    (403, "Invalid bearer token", "failed"),
+    (None, "You've reached your usage limit. Use /login to switch accounts.", "limited"),
+])
+def test_sign_in_and_limit_notices_are_told_apart(status, text: str, want: str) -> None:
+    out = R.classify(1, _claude_json(is_error=True, api_error_status=status, result=text), "", "p", "claude_json")
+    assert out[0] == want and (want == "limited" or out[1] == R.SIGNIN_REASON)
+
+
+@pytest.mark.unit
+def test_a_403_about_something_else_is_not_a_sign_in_problem() -> None:
+    body = _claude_json(is_error=True, api_error_status=403, result="model not available in your region")
+    assert R.classify(1, body, "", "p", "claude_json")[1] == "cli error success 403"
+
+
+@pytest.mark.unit
+def test_a_sign_in_notice_on_stderr_is_named() -> None:
+    assert R.classify(1, "", "Invalid API key - Please run /login", "p", "claude_json")[1] == R.SIGNIN_REASON
+    assert R.classify(1, "", "echo: not logged in", "not logged in", "claude_json")[1] != R.SIGNIN_REASON
+
+
+@pytest.mark.unit
+def test_no_other_agents_child_gets_the_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, _ = _token_home(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    script = 'cat > /dev/null; printf "%s" "${CLAUDE_CODE_OAUTH_TOKEN:-none}"'
+    for value in (None, TOKEN):
+        if value:
+            monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", value)
+        else:
+            monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+        for name in ("gemini", "luna"):
+            real = R.DEFAULT_SPECS[name]
+            spec = R.AgentSpec(name=name, argv=("sh", "-c", script), timeout_s=10,
+                               env_passthrough=real.env_passthrough, secret_file=real.secret_file)
+            assert R._call(spec, "p")[1] == "none"
+
+
+@pytest.mark.unit
+def test_a_token_file_of_another_user_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, _ = _token_home(tmp_path)
+    me = R.os.geteuid()
+    monkeypatch.setattr(R.os, "geteuid", lambda: me + 1)
+    with pytest.raises(R.SecretRefused):
+        R.secret_env(R.DEFAULT_SPECS["haiku"], {"HOME": str(home)})
+
+
+@pytest.mark.unit
+def test_the_child_runs_the_found_cli_with_its_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bindir = tmp_path / ".local" / "bin"
+    bindir.mkdir(parents=True)
+    for name, body in (("cli-for-test", "#!/usr/bin/env helper-for-test\n"),
+                       ("helper-for-test", "#!/bin/sh\ncat > /dev/null; echo from-helper\n")):
+        (bindir / name).write_text(body)
+        (bindir / name).chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    assert R._call(R.AgentSpec(name="x", argv=("cli-for-test",), timeout_s=10), "p")[:2] == (0, "from-helper")
+
+
+@pytest.mark.unit
+def test_a_cli_in_the_current_directory_is_not_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "claude-for-test").write_text("#!/bin/sh\n")
+    (tmp_path / "claude-for-test").chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    for path in ("", ".", ":/usr/bin", "bin:/usr/bin"):
+        assert R.find_cli("claude-for-test", {"PATH": path, "HOME": ""}) is None
+
+
+@pytest.mark.unit
+def test_ask_always_answers_with_one_json_object(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    env = _fake_claude(tmp_path, "cat > /dev/null; exit 3\n")
+    (tmp_path / "file").write_text("")
+    bad_dir = _ask_argv(tmp_path)
+    bad_dir[bad_dir.index(str(tmp_path / "data"))] = str(tmp_path / "file")
+    cases = [(_ask_argv(tmp_path), b"\xff\xfe", "failed"), (_ask_argv(tmp_path), b"", "skipped"),
+             (_ask_argv(tmp_path, "--timeout-s", "0"), b"p", "skipped"), (bad_dir, b"p", "failed")]
+    procs = [subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env=env, cwd=ROOT) for argv, _, _ in cases]
+    for proc, (_, stdin, want) in zip(procs, cases, strict=True):
+        out, _ = proc.communicate(stdin, timeout=60)
+        assert proc.returncode == 1 and json.loads(out)["status"] == want

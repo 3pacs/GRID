@@ -13,3 +13,11 @@
     config` reason is capped.
 - Not changed: Luna stays refused, nothing schedules itself, no caps moved.
 - Left: the owner's sign-in on the host, then a Haiku probe there.
+- Red team at 1f161e50 (ACCEPT_WITH_NOTES) and a second source review, fixed in the next commit:
+  - a caller's own deadline is `deadline` and backs nobody off; Gemini refuses one it cannot keep;
+  - every stop signal ends the CLI and leaves an `interrupted` row; a second signal changes nothing;
+  - `ask` prints one JSON object for bad input and a bad data directory too;
+  - sign-in text is read before limit text, a 403 needs sign-in text, and a dead login waits 5 minutes
+    flat without clearing an earlier limit backoff;
+  - the child's PATH includes the directory the CLI was found in; relative PATH entries are ignored;
+  - tests for each guarantee the reviewer could break without a failing test.

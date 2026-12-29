@@ -15,12 +15,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import signal
 import sys
-from dataclasses import replace
 from pathlib import Path
 
-from .runner import DEFAULT_SPECS, run, usage_summary
+from .runner import DEFAULT_SPECS, RunResult, install_stop_handlers, run, usage_summary
 
 PROBE_PROMPT = "Reply with exactly the word: ready"
 
@@ -36,7 +34,8 @@ def main(argv: list[str] | None = None) -> int:
     ask.add_argument("--task", required=True, help="a short name for the ledger")
     ask.add_argument("--data-dir", required=True, type=Path)
     ask.add_argument("--timeout-s", type=int, help="a shorter limit than the agent's own; a caller with a "
-                     "deadline sets it here, so that the CLI is stopped and the call is ledgered")
+                     "deadline sets it here, so that the CLI is stopped and the call is ledgered. "
+                     "Refused for an agent that cannot be stopped early")
     usage = sub.add_parser("usage", help="calls per agent from the ledger")
     usage.add_argument("--data-dir", required=True, type=Path)
     usage.add_argument("--hours", type=float, default=24.0)
@@ -44,18 +43,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd in ("probe", "ask"):
         probing = args.cmd == "probe"
-        prompt = PROBE_PROMPT if probing else sys.stdin.buffer.read().decode("utf-8")
-        task = "probe" if probing else args.task
-        spec = DEFAULT_SPECS[args.agent]
-        if not probing and args.timeout_s is not None:
-            if args.timeout_s < 1:
-                parser.error("--timeout-s must be at least 1")
-            spec = replace(spec, timeout_s=min(args.timeout_s, spec.timeout_s))
-        # A stop signal ends the CLI too, not just this process.
-        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-        result = run(args.agent, prompt, task=task, data_dir=args.data_dir, specs={args.agent: spec})
+        install_stop_handlers()
+        try:
+            prompt = PROBE_PROMPT if probing else sys.stdin.buffer.read().decode("utf-8")
+            result = run(
+                args.agent, prompt, task="probe" if probing else args.task, data_dir=args.data_dir,
+                deadline_s=None if probing else args.timeout_s,
+            )
+        except Exception as exc:  # noqa: BLE001 - the caller reads JSON, not a traceback
+            result = RunResult(args.agent, "failed", f"runner error {type(exc).__name__}")
         print(json.dumps({
-            "agent": result.agent, "status": result.status, "reason": result.reason,
+            "agent": result.agent, "model": DEFAULT_SPECS[args.agent].model, "status": result.status, "reason": result.reason,
             "answer": result.text[:200] if probing else result.text, "duration_s": round(result.duration_s, 2),
             "retry_after_s": round(result.retry_after_s, 1),
         }, indent=2))
