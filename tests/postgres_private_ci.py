@@ -17,6 +17,10 @@ A cluster listens on its own Unix socket only, unless its test needs TCP; then
 it listens on ``127.0.0.1`` at a port the system picks. It never touches a
 server it did not start, and it refuses to run as root (PostgreSQL does too).
 
+Run it from a clean clone. It refuses a checkout that holds a ``.env``, because
+``config.py`` loads that file in every test process. The tests get no other
+database setting from the caller, and Langfuse is off with its keys removed.
+
     python -m tests.postgres_private_ci list
     python -m tests.postgres_private_ci run --bindir /usr/lib/postgresql/15/bin \
         [--report-dir DIR] [--only tests/test_x.py ...]
@@ -46,6 +50,8 @@ ROOT = pgci.ROOT
 BASELINE = "7e4dfecce247"
 #: The database role GRID runs as. Some migrations grant to it only where it exists, as on the real server.
 APPLICATION_ROLE = "grid"
+#: Where every database setting points unless the entry's own cluster listens on TCP.
+NO_SERVER = "no-database.invalid"
 COMMAND_TIMEOUT_SECONDS = 120
 
 
@@ -107,19 +113,28 @@ ENTRIES: tuple[PrivateEntry, ...] = (
 )
 
 
-def settings_environment(database: str, user: str, port: int) -> dict[str, str]:
-    """GRID's own database settings, naming this cluster. ``config.Settings`` refuses an empty password."""
+def settings_environment(host: str, port: int, database: str, user: str) -> dict[str, str]:
+    """GRID's own settings and libpq's, naming one database. ``config.Settings`` refuses an empty password."""
     return {
-        "DB_HOST": "127.0.0.1", "DB_PORT": str(port), "DB_NAME": database, "DB_USER": user,
-        "DB_PASSWORD": "unused-trust-auth",
+        "DB_HOST": host, "DB_PORT": str(port), "DB_NAME": database, "DB_USER": user, "DB_PASSWORD": "unused-trust-auth",
+        # no PGUSER: a socket URL without a user must keep meaning the account that runs the tests
+        "PGHOST": host, "PGPORT": str(port), "PGDATABASE": database,
     }
 
 
 def clean_environment(base: dict[str, str] | None = None) -> dict[str, str]:
-    """A copy of the environment that names no database: no libpq, ``DB_*`` or test-database variable."""
+    """A copy of the environment that names no database and can send nothing to Langfuse.
+
+    Taking a setting out is not enough: ``config.Settings``, the ``pg_engine`` fixture and libpq all fall back
+    to a server on this machine. So each of them is given a host that can't exist (``.invalid`` never resolves).
+    """
     source = os.environ if base is None else base
     own = {entry.variable for entry in ENTRIES} | {"DATABASE_URL"}
-    return {k: v for k, v in source.items() if not k.startswith(("PG", "DB_")) and k not in own}
+    env = {k: v for k, v in source.items() if not k.startswith(("PG", "DB_", "LANGFUSE_")) and k not in own}
+    env |= settings_environment(NO_SERVER, 1, "no_database", "nobody")
+    env["GRID_TEST_DB_URL"] = f"postgresql://nobody@{NO_SERVER}:1/no_database"
+    env["LANGFUSE_ENABLED"] = "false"
+    return env
 
 
 def _run(command: list[str], *, env: dict[str, str] | None = None) -> None:
@@ -180,18 +195,23 @@ def private_cluster(entry: PrivateEntry, bindir: Path) -> Iterator[dict[str, str
 
 def _migrate(entry: PrivateEntry, psql: list[str], user: str, port: int) -> None:
     """The documented new-database steps, as postgres-tests.yml runs them."""
-    env = clean_environment() | settings_environment(str(entry.database), user, port)
+    env = clean_environment() | settings_environment("127.0.0.1", port, str(entry.database), user)
     _run([*psql, "-d", str(entry.database), "-f", str(ROOT / "schema.sql")])
     _run([sys.executable, "-m", "alembic", "stamp", BASELINE], env=env)
     _run([*psql, "-d", str(entry.database), "-c", "CREATE ROLE grid_d1_writer NOLOGIN"])
     _run([sys.executable, "-m", "alembic", "upgrade", "head"], env=env)
 
 
+def child_environment(entry: PrivateEntry, values: dict[str, str], base: dict[str, str] | None = None) -> dict[str, str]:
+    """What the entry's pytest sees: the one variable it reads and, for a cluster on TCP, settings that name it."""
+    env = clean_environment(base)
+    if entry.database is not None and entry.port is None:
+        env |= settings_environment("127.0.0.1", int(values["port"]), entry.database, entry.role or values["user"])
+    return env | {entry.variable: entry.value.format(**values)}
+
+
 def _pytest(entry: PrivateEntry, values: dict[str, str], junit: Path) -> pgci.Verdict:
-    env = clean_environment() | {entry.variable: entry.value.format(**values)}
-    if entry.database is not None:
-        # A cluster on a socket has nothing at this port, so an application engine built by mistake can't connect.
-        env |= settings_environment(entry.database, entry.role or values["user"], int(values["port"]))
+    env = child_environment(entry, values)
     done = subprocess.run(
         pgci.pytest_command((entry.file,), junit), cwd=ROOT, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False,
@@ -237,6 +257,13 @@ def run(bindir: Path, report_dir: Path, only: list[str]) -> int:
     return 1 if problems else 0
 
 
+def check_checkout(root: Path = ROOT) -> str | None:
+    """Why this checkout can't be used, or None. ``config.py`` loads ``.env`` into every process that imports it."""
+    if (root / ".env").exists():
+        return f"{root / '.env'} exists and GRID would load it, live credentials included: run this from a clean clone"
+    return None
+
+
 def check_bindir(bindir: Path) -> str | None:
     """Why these PostgreSQL programs can't be used, or None."""
     if not bindir.is_absolute():
@@ -258,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
         for entry in ENTRIES:
             print(f"{entry.file}  {entry.database or 'starts its own cluster'}{'  migrated' if entry.migrated else ''}")
         return 0
-    refusal = check_bindir(args.bindir)
+    refusal = check_checkout() or check_bindir(args.bindir)
     if refusal is None and os.geteuid() == 0:
         refusal = "run this as an ordinary account: PostgreSQL refuses to start as root"
     if refusal:
