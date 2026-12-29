@@ -299,6 +299,68 @@ def test_a_missing_exit_leg_makes_no_traceable_receipt(drop):
         X.fly_traceable_receipt(fly_row(detail=json.dumps(d)))
 
 
+def _unquoted_exit(*names, x2):
+    d = copy.deepcopy(DETAIL)
+    for n in names:
+        d["x2_out"][n] = None
+    return fly_row(x2=x2, detail=json.dumps(d))
+
+
+@pytest.mark.parametrize("wings, x2", [(["lc"], 1.2576), (["lp"], 1.2676), (["lc", "lp"], 1.2476)])
+def test_an_unquoted_exit_wing_is_sold_for_zero_and_the_receipt_says_so(wings, x2):
+    # NET 1.2776 less the bid each missing wing would have fetched (lc 0.02, lp 0.01)
+    rec = X.fly_traceable_receipt(_unquoted_exit(*wings, x2=x2))
+    assert X.verify_receipt(rec) == [] and rec["net"] == x2
+    assert all(rec["quotes"]["exit"]["legs"][n] is None for n in wings)
+    assert rec["fills"]["unquoted_exit_wings"]["legs"] == wings
+    assert rec["fills"]["unquoted_exit_wings"]["sold_for"] == 0.0
+    # neither a made-up quote nor a dropped disclosure survives resealing
+    assert X.verify_receipt(_edit(rec, "quotes", "exit", "legs", wings[0], value=[0.0, 0.0]))
+    hidden = copy.deepcopy(rec)
+    del hidden["fills"]["unquoted_exit_wings"]
+    assert X.verify_receipt(reseal(hidden))
+
+
+def test_a_fully_quoted_receipt_carries_no_substitution_field():
+    assert "unquoted_exit_wings" not in X.fly_traceable_receipt(fly_row())["fills"]
+
+
+def test_an_unquoted_wing_still_has_to_reproduce_the_stored_net():
+    with pytest.raises(X.ReceiptError, match="do not follow"):
+        X.fly_traceable_receipt(_unquoted_exit("lc", x2=NET))
+
+
+@pytest.mark.parametrize("block, leg", [("x2_out", "sc"), ("x2_out", "sp"), ("in", "sc"), ("in", "sp"), ("in", "lc"),
+                                        ("in", "lp")])
+def test_an_unquoted_short_at_exit_or_any_unquoted_entry_leg_is_refused(block, leg):
+    d = copy.deepcopy(DETAIL)
+    d[block][leg] = None
+    with pytest.raises(X.ReceiptError, match="no readable bid/ask"):
+        X.fly_traceable_receipt(fly_row(detail=json.dumps(d)))
+
+
+def test_the_missing_wing_rule_agrees_with_the_grader_parity_fixture():
+    """The fixture was produced by the fly-shadow/1 grader itself, so this is not our own arithmetic twice."""
+    path = Path(__file__).parent / "fixtures" / "e2_options" / "fly_shadow_parity_synthetic.json"
+    case = next(c for c in _cases(json.loads(path.read_text())) if c["name"] == "exit_missing_wing_sold_for_zero")
+    quoted = case["exit_1555"]["quotes"]
+    exit_ = {n: tuple(quoted[n]) if quoted.get(n) else None for n in ("sc", "sp", "lc", "lp")}
+    assert [n for n, q in exit_.items() if q is None] == ["lp"]
+    entry = {n: tuple(q) for n, q in case["entry"]["quotes"].items()}
+    assert X.fly_net(entry, exit_) == (case["fly_shadow"]["credit"], case["fly_shadow"]["x2"])
+
+
+def _cases(o):
+    if isinstance(o, dict):
+        if "fly_shadow" in o and "name" in o:
+            yield o
+        for v in o.values():
+            yield from _cases(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from _cases(v)
+
+
 def test_a_fly_receipt_fails_if_the_net_the_label_or_the_row_is_altered():
     rec = X.fly_traceable_receipt(fly_row())
     net = copy.deepcopy(rec)
