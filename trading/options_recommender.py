@@ -32,7 +32,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from ingestion.market_calendar import last_trading_day
-from oracle.entry_price_policy import freeze_entry_reference
+from oracle.entry_price_policy import entry_reference, read_entry_quotes
 from store.feature_ids import feature_ids
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, VISIBLE_SNAPSHOTS, visible_sql
 from trading.trade_ticket_generator import MAX_KELLY_PER_TICKET
@@ -679,8 +679,8 @@ class OptionsRecommendation:
     sanity_status: dict = field(default_factory=dict)
     generated_at: str = ""
     model_version: str = "grid-options-v2"
-    # The stock quote receipt held at the decision (oracle.entry_price_policy.freeze_entry_reference).
-    # Stored to grade the signals later; it decides nothing here. None when it could not be read.
+    # The stock quote receipt read before the decision (oracle.entry_price_policy.entry_reference).
+    # Stored to grade the signals later; it decides nothing here. None when quotes could not be read.
     entry_reference: dict | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -932,6 +932,10 @@ class OptionsRecommender:
             ``self.last_rejection_counts`` and ``self.last_run_summary``.
         """
         db = engine or self.engine
+        # Before the decision is stamped, so that each receipt proves what was readable by then. A
+        # run for a given date or instant has no such read.
+        live = run_date is None and decision_ts is None
+        entry_quotes = self._read_entry_quotes(db, tickers) if live else None
         decided_at = decision_time(run_date, decision_ts)
         effective_run_date = run_date or date.today()
         self.last_rejection_counts = {}
@@ -970,7 +974,7 @@ class OptionsRecommender:
             try:
                 rec = self._build_recommendation(
                     opp, gex_engine, db, run_date=effective_run_date,
-                    decision_ts=decided_at,
+                    decision_ts=decided_at, entry_quotes=entry_quotes,
                 )
                 if rec is not None:
                     recommendations.append(rec)
@@ -1075,6 +1079,7 @@ class OptionsRecommender:
         db: Engine,
         run_date: date | None = None,
         decision_ts: datetime | None = None,
+        entry_quotes: dict[str, dict] | None = None,
     ) -> OptionsRecommendation | None:
         """Build a single recommendation from a scanner opportunity.
 
@@ -1306,23 +1311,20 @@ class OptionsRecommender:
                 self._record_rejection(ticker, "sanity_failed")
             return None
 
-        rec.entry_reference = self._freeze_entry_reference(db, rec, decided_at)
+        if entry_quotes is not None and decided_at is not None:
+            rec.entry_reference = entry_reference(
+                entry_quotes.get(ticker), underlying_price=rec.underlying_price, decided_at=decided_at,
+            )
         return rec
 
     @staticmethod
-    def _freeze_entry_reference(
-        db: Engine, rec: OptionsRecommendation, decided_at: datetime | None,
-    ) -> dict | None:
-        """The receipt of the stock quote held now, or None. Never raises: it can't stop an idea."""
-        if decided_at is None:  # a date-only replay has no decision instant
-            return None
+    def _read_entry_quotes(db: Engine, tickers: list[str] | None) -> dict[str, dict] | None:
+        """The stock quotes readable now, or None. Never raises: they can't stop an idea."""
         try:
             with db.connect() as conn:
-                return freeze_entry_reference(
-                    conn, rec.ticker, underlying_price=rec.underlying_price, decided_at=decided_at,
-                )
+                return read_entry_quotes(conn, tickers)
         except Exception as exc:
-            log.warning("{t}: entry reference not stored: {e}", t=rec.ticker, e=str(exc))
+            log.warning("Stock quotes not read, entry references stay empty: {e}", e=str(exc))
             return None
 
     # ── Joint Strike & Expiry Selection ──────────────────────────────

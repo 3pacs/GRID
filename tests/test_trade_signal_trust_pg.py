@@ -87,7 +87,6 @@ def test_trust_stops_at_zero(pg):
 
 
 DECISION = datetime(2026, 11, 9, 15, tzinfo=timezone.utc)
-READ_AT = DECISION + timedelta(seconds=2)
 FRIDAY, EXPIRY = date(2026, 11, 6), date(2026, 11, 13)
 
 
@@ -96,12 +95,9 @@ class _AnyDatetime(type(datetime)):
         return isinstance(value, datetime)
 
 
-class _ReadClock(datetime, metaclass=_AnyDatetime):
-    """``datetime`` whose now() is ``READ_AT``."""
-
-    @classmethod
-    def now(cls, tz=None):
-        return READ_AT
+def _clock_at(instant: datetime) -> type:
+    """``datetime`` whose now() is ``instant``."""
+    return _AnyDatetime("_Clock", (datetime,), {"now": classmethod(lambda _cls, tz=None: instant)})
 
 
 def _market(pg, *, registered: datetime) -> None:
@@ -132,8 +128,8 @@ def _market(pg, *, registered: datetime) -> None:
             )
 
 
-def _recommend(pg, monkeypatch, *, frozen: bool):
-    """The recommender's own freeze and insert on a table the migration widened; returns what is stored."""
+def _recommend(pg, monkeypatch, *, read_at: datetime | None):
+    """The recommender's own read and insert on a table the migration widened; returns what is stored."""
     spec = importlib.util.spec_from_file_location("opt_rec_entry_ref", REFERENCE_MIGRATION)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
@@ -147,28 +143,32 @@ def _recommend(pg, monkeypatch, *, frozen: bool):
         migration.upgrade()
     rec = OptionsRecommendation(ticker="SPY", direction="CALL", strike=105.0, expiry=EXPIRY.isoformat(),
                                 entry_price=1.0, underlying_price=90.0, generated_at=DECISION.isoformat())
-    if frozen:
+    if read_at is not None:
         with monkeypatch.context() as m:
-            m.setattr(policy, "datetime", _ReadClock)
-            rec.entry_reference = OptionsRecommender._freeze_entry_reference(pg, rec, DECISION)
-        assert rec.entry_reference["frozen_at"] == READ_AT.isoformat()
+            m.setattr(policy, "datetime", _clock_at(read_at))
+            quotes = OptionsRecommender._read_entry_quotes(pg, None)
+        rec.entry_reference = policy.entry_reference(quotes.get("SPY"), underlying_price=90.0, decided_at=DECISION)
     assert OptionsRecommender._persist_recommendations(None, pg, [rec]) == 1
     with pg.connect() as conn:
         return conn.execute(text("SELECT generated_at, entry_reference FROM options_recommendations")).one()
 
 
-@pytest.mark.parametrize("frozen,registered,basis,lowered", [
-    (True, DECISION - timedelta(minutes=3), "signal_time_quote", {"max_pain": (Decimal("0.47"), 1)}),
-    # Nothing was frozen: the registry has the quote, but not that it was readable at the decision.
-    (False, DECISION - timedelta(minutes=3), "reconstructed_signal_reference", {}),
+BEFORE = DECISION - timedelta(seconds=1)
+
+
+@pytest.mark.parametrize("read_at,registered,basis,lowered", [
+    (BEFORE, DECISION - timedelta(minutes=3), "signal_time_quote", {"max_pain": (Decimal("0.47"), 1)}),
+    # Registered before the decision but seen only after it: it may have been committed in between.
+    (DECISION + timedelta(seconds=1), DECISION - timedelta(minutes=3), "reconstructed_signal_reference", {}),
+    (None, DECISION - timedelta(minutes=3), "reconstructed_signal_reference", {}),
     # The capture landed after the decision, so only Friday's close is left.
-    (True, DECISION + timedelta(seconds=1), "prior_settled_close", {}),
-], ids=["frozen", "reconstructed", "quote-came-after"])
+    (BEFORE, DECISION + timedelta(seconds=1), "prior_settled_close", {}),
+], ids=["read-before", "read-after", "not-read", "quote-came-after"])
 def test_a_losing_trade_is_graded_from_stored_prices_and_lowers_only_the_wrong_signal(
-        pg, monkeypatch, frozen, registered, basis, lowered):
+        pg, monkeypatch, read_at, registered, basis, lowered):
     """Recommender to ``trade_signal_trust``: a call expired worthless on a stock that rose since the signal."""
     _market(pg, registered=registered)
-    decided_at, reference = _recommend(pg, monkeypatch, frozen=frozen)
+    decided_at, reference = _recommend(pg, monkeypatch, read_at=read_at)
     pm = PostMortem(
         trade_id=7, ticker="SPY", direction="CALL", outcome="EXPIRED", actual_return=-1.0,
         data_at_decision={"decision_signals": [{"name": "pcr", "direction": "CALL"}],
@@ -195,17 +195,17 @@ def test_a_losing_trade_is_graded_from_stored_prices_and_lowers_only_the_wrong_s
         ["stock 90 (2026-11-09 14:55+0000) -> 94 (2026-11-13)"] if lowered else [])
 
 
-@pytest.mark.parametrize("frozen", [True, False])
-def test_the_column_is_not_dropped_while_a_reference_is_stored(pg, monkeypatch, frozen):
+@pytest.mark.parametrize("stored", [True, False])
+def test_the_column_is_not_dropped_while_a_reference_is_stored(pg, monkeypatch, stored):
     _market(pg, registered=DECISION - timedelta(minutes=3))
-    _recommend(pg, monkeypatch, frozen=frozen)
+    _recommend(pg, monkeypatch, read_at=BEFORE if stored else None)
     spec = importlib.util.spec_from_file_location("opt_rec_entry_ref", REFERENCE_MIGRATION)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     with pg.connect() as conn:
         monkeypatch.setattr(migration, "op", SimpleNamespace(
             execute=lambda sql: conn.execute(text(sql)), get_bind=lambda: conn))
-        if frozen:
+        if stored:
             with pytest.raises(RuntimeError, match="1 options_recommendations rows"):
                 migration.downgrade()
         else:

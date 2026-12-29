@@ -128,10 +128,10 @@ SCORED = datetime(2026, 11, 14, 7, 0, tzinfo=UTC)
 NOW = datetime(2026, 11, 20, 15, 0, tzinfo=UTC)
 QUOTED = ENTERED - timedelta(minutes=5)
 NO_QUOTE = "no timestamped options quote was available at decision time"
-FROZEN = object()  # the receipt frozen at the decision carries the same price as the lookup
+FROZEN = object()  # the receipt read before the decision carries the same price as the lookup
 
 
-def _receipt(price: float, decided: datetime, *, read_after: timedelta = timedelta(seconds=2), **over) -> dict:
+def _receipt(price: float, decided: datetime, *, read_after: timedelta = timedelta(seconds=-2), **over) -> dict:
     return {
         "status": "measured", "policy": QUOTE_REFERENCE_POLICY, "ticker": "SPY", "source": "options_capture_batches",
         "basis": "raw_spot", "provider": "cboe", "capture_batch_id": "b1", "capture_source": "options_puller",
@@ -147,8 +147,7 @@ def _receipt(price: float, decided: datetime, *, read_after: timedelta = timedel
 def _reference(price: float, decided: datetime = ENTERED, *, receipt: dict | None = None, **over) -> dict:
     return {
         "policy": ENTRY_REFERENCE_POLICY, "underlying_price": price, "decided_at": decided.isoformat(),
-        "frozen_at": (decided + timedelta(seconds=3)).isoformat(), "receipt": receipt or _receipt(price, decided),
-        **over,
+        "receipt": receipt or _receipt(price, decided), **over,
     }
 
 
@@ -262,7 +261,7 @@ def test_without_a_price_at_signal_time_the_grade_is_a_diagnostic_and_lowers_no_
     assert record["entry_receipt"] is None
 
 
-def test_the_frozen_receipt_wins_over_a_different_quote_looked_up_later(monkeypatch):
+def test_the_stored_receipt_wins_over_a_different_quote_looked_up_later(monkeypatch):
     # Decided at 90, then 94 at expiry: up. A batch that became visible later says 110: down.
     closes, reference = _week(100, 91, 92, 93, 93, 94), _reference(90.0)
     record, sent = _lose(monkeypatch, closes, quote=110.0, reference=reference)
@@ -272,7 +271,7 @@ def test_the_frozen_receipt_wins_over_a_different_quote_looked_up_later(monkeypa
     record, sent = _lose(monkeypatch, closes, quote=110.0, reference=None)
     assert sent is None
     assert (record["wrong"], record["entry_basis"]) == (["pcr", "charm"], "reconstructed_signal_reference")
-    assert "no entry reference was frozen" in record["entry_note"]
+    assert "no entry reference was stored" in record["entry_note"]
     # The clocks say when it was registered and that it was only read now.
     assert record["entry_receipt"] == {
         "provider": "cboe", "capture_batch_id": "b1", "market_at": QUOTED.isoformat(),
@@ -288,24 +287,24 @@ OTHER = ENTERED - timedelta(minutes=1)
     ("not json", "no entry reference"),
     (_reference(100.0, policy="something_else"), "no entry reference"),
     (_reference(100.0, OTHER), "not of this decision"),
-    (_reference(100.0, frozen_at=OTHER.isoformat()), "not of this decision"),
-    (_reference(100.0, frozen_at=None), "not of this decision"),
+    (_reference(100.0, decided_at=None), "not of this decision"),
     # The recommendation was decided on another price than the quote says.
     (_reference(98.0, receipt=_receipt(100.0, ENTERED)), "not the price"),
     (_reference(None, receipt=_receipt(100.0, ENTERED)), "not the price"),
     (_reference(100.0, receipt=_receipt(100.0, ENTERED, ticker="QQQ")), "ticker does not match"),
     (_reference(100.0, receipt=_receipt(100.0, ENTERED, backfilled=True)), "unqualified"),
-    # Read only after it was frozen: a reconstruction.
-    (_reference(100.0, receipt=_receipt(100.0, ENTERED, read_after=timedelta(days=3))), "not observed"),
-    # Too old by the time the recommendation was made.
-    (_reference(100.0, frozen_at=(ENTERED + timedelta(minutes=16)).isoformat()), "20-minute"),
+    # Registered before the decision, read just after it: it may have been committed in between.
+    (_reference(100.0, receipt=_receipt(100.0, ENTERED, read_after=timedelta(milliseconds=1))), "not observed"),
+    (_reference(100.0, receipt=_receipt(100.0, ENTERED, read_observed_at=None)), "not observed"),
     (_reference(100.0, receipt=_receipt(
-        100.0, ENTERED, available_at=(ENTERED + timedelta(seconds=1)).isoformat())), "registered after"),
+        100.0, ENTERED, market_at=(ENTERED - timedelta(minutes=21)).isoformat())), "20-minute"),
+    (_reference(100.0, receipt=_receipt(
+        100.0, ENTERED, available_at=(ENTERED + timedelta(seconds=1)).isoformat())), "clock is future"),
     (_reference(100.0, receipt={"status": "unavailable", "policy": QUOTE_REFERENCE_POLICY, "reason": NO_QUOTE}),
      NO_QUOTE),
-], ids=["garbage", "policy", "other-decision", "frozen-before", "no-clock", "other-price", "no-price", "other-ticker",
-        "backfilled", "read-later", "aged-out", "registered-later", "no-quote"])
-def test_an_unsound_frozen_receipt_lowers_no_trust(monkeypatch, reference, why):
+], ids=["garbage", "policy", "other-decision", "no-clock", "other-price", "no-price", "other-ticker",
+        "backfilled", "read-later", "never-read", "aged-out", "registered-later", "no-quote"])
+def test_an_unsound_stored_receipt_lowers_no_trust(monkeypatch, reference, why):
     record, sent = _lose(monkeypatch, FALL, reference=reference)
     assert sent is None and why in record["entry_note"]
     assert (record["entry_basis"], record["wrong"]) == ("reconstructed_signal_reference", ["pcr", "charm"])

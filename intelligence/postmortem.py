@@ -1521,7 +1521,7 @@ def _grade_losing_trade(
     has no postmortem, so nothing is recorded for it.
 
     ``entry_basis`` says what the entry price is. Only a grade from ``SIGNAL_TIME_QUOTE``, the receipt
-    frozen with the recommendation (``entry_reference``), may lower trust. The other two bases can have
+    read before the decision (``entry_reference``), may lower trust. The other two bases can have
     the wrong sign, so their grades stay on the record as diagnostics (:func:`_emit_trade_postmortem`).
     """
     from intelligence.trust_scorer import MOVE_THRESHOLD_PCT, grade_signal_on_stock_move
@@ -1631,7 +1631,7 @@ def _emit_trade_postmortem(
         is_options_trade=True,
     )
 
-    # Only a signal graded from the price frozen at signal time travels, because the event lowers
+    # Only a signal graded from the price read by signal time travels, because the event lowers
     # trust. The record keeps the ungraded ones, and the diagnostics.
     graded = pm.signal_grades if verdict == "MISS" and realized < 0 else None
     grades = None
@@ -2705,7 +2705,7 @@ def _last_settled_session(ticker: str, clock: datetime) -> date | None:
 
 
 # What the entry price of a graded trade is (``signal_grades["entry_basis"]``).
-SIGNAL_TIME_QUOTE = "signal_time_quote"                        # frozen with the recommendation
+SIGNAL_TIME_QUOTE = "signal_time_quote"                        # read before the decision, stored with it
 RECONSTRUCTED_REFERENCE = "reconstructed_signal_reference"     # looked up afterwards: diagnostic
 PRIOR_SETTLED_CLOSE = "prior_settled_close"                    # before the overnight gap: diagnostic
 _RECEIPT_KEYS = ("provider", "capture_batch_id", "market_at", "registered_at", "read_observed_at")
@@ -2716,7 +2716,7 @@ def _load_signal_quote(
 ) -> tuple[str, dict[str, Any] | None, str | None]:
     """``(entry_basis, quote receipt, why it may not lower trust)`` for a trade decided at ``clock``.
 
-    The receipt frozen with the recommendation, when it is sound. Otherwise the quote the capture
+    The receipt read before the decision and stored with it, when it is sound. Otherwise the quote the capture
     registry holds for that instant today: a raw quote of the same session, at most 20 minutes old,
     registered by then (:func:`oracle.entry_price_policy.load_quote_reference`). It can differ from the
     one the decision used, or have become visible only after it. Otherwise no receipt.
