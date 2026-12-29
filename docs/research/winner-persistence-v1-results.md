@@ -36,9 +36,32 @@ This is an exploratory description. It promotes nothing and changes no score.
 
 307 cells over 78 models and 8,248 calls, refreshed 2026-12-29 02:30 UTC. 236 of the 307 cells hold fewer than 30 calls.
 
-## Still open
+The table is rebuilt nightly by `grid-confidence-calibration.timer` (02:30 UTC). It groups calls by their
+stored confidence, which the table has already adjusted, while the engine looks a cell up by the raw
+value. The raw value is stored nowhere. So the table feeds on its own output. That is from reading the
+code; its effect was not measured.
 
-- Part B compares each call with all tickers of the same day and expiry, its own included. In groups with
-  few tickers that pulls the skill figure toward zero. A leave-one-out check is being run and will be
-  labelled as added after the results were seen. The rank correlation does not have this problem.
-- Why no call above 0.85 passed the filters is being checked.
+## Added after the results were seen
+
+These checks were asked for after Parts A to C were read. They are not part of the frozen rules.
+
+**Skill against the other tickers only.** Part B's base rate included the call's own ticker. Without it,
+in groups of 10 or more tickers, errors clustered by created day:
+
+| Band | Calls | Days | Direction right | Other tickers | Skill (points) | SE |
+|---|---:|---:|---:|---:|---:|---:|
+| Below 0.50 | 2,695 | 21 | 50.02% | 49.88% | +0.14 | 0.33 |
+| 0.50 to 0.55 | 137 | 14 | 60.58% | 60.16% | +0.42 | 3.23 |
+| 0.55 to 0.85 | 2,553 | 17 | 65.80% | 65.75% | +0.06 | 0.47 |
+| All | 5,385 | 21 | 57.77% | 57.67% | +0.10 | 0.17 |
+
+The conclusion does not change: no band shows skill at picking direction.
+
+**The calls above 0.85 were graded too early.** Issue #1421 reports a 16.8% hit rate on 678 calls above
+0.85. All 678 carry a grading time before 16:00 New York on their expiry day (148 on the day, 530 the day
+before), and none has a rescore. In the 0.55 to 0.85 band, the 603 early-graded calls hit 25.2% and the
+2,596 fairly graded ones 58.9%, on different days. So 16.8% is not a fair measure of the top band. It
+does not show the top band is good either: there is no fairly graded call in it.
+
+**Coverage.** Predictions created from 2026-12-03 are private-use rows, which the public cohort leaves
+out. Part B and the calibration table therefore stop at predictions created in November.
