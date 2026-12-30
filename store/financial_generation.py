@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Iterable
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -84,34 +85,64 @@ def register_scope(conn: Any, actor_ids: Iterable[str]) -> str:
     return sid
 
 
-def record_list_build(
-    conn: Any, list_name: str, sector: str, sid: str, generation: str, rows_served: int,
-) -> None:
-    """Add one finished sector build. Call it in the transaction that wrote the rows."""
+class ListBuildSuperseded(RuntimeError):
+    """A build of the same sector and day, started at the same time or later, is stored.
+
+    ``same_sources``: that build used the companies and SEC data of this one, so
+    nothing is left to do. Otherwise the work is not done.
+    """
+
+    def __init__(self, same_sources: bool) -> None:
+        super().__init__("A newer build of this sector and day is already stored")
+        self.same_sources = same_sources
+
+
+def start_list_build(
+    conn: Any, list_name: str, sector: str, actor_ids: Iterable[str], generation: str,
+    *, as_of: date, computed_at: datetime, rows_served: int,
+) -> tuple[int, str]:
+    """Record one sector build and return ``(build id, scope id)`` for its rows.
+
+    Call it in the transaction that writes the rows: the build and its rows then
+    appear together or not at all, and the views serve no row without its build.
+    One build of a sector commits at a time, and an attempt that started earlier
+    cannot replace one that started later, so the highest id is the latest data.
+    """
     conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"sec_financial_list_builds|{list_name}|{sector}"})
+    sid = register_scope(conn, actor_ids)
+    newer = conn.execute(
+        text("SELECT scope_id, sec_generation FROM sec_financial_list_builds "
+             "WHERE list_name = :list AND sector = :sector AND as_of = :as_of "
+             "AND computed_at >= :computed_at ORDER BY id DESC LIMIT 1"),
+        {"list": list_name, "sector": sector, "as_of": as_of, "computed_at": computed_at},
+    ).fetchone()
+    if newer is not None:
+        raise ListBuildSuperseded(same_sources=tuple(newer) == (sid, generation))
+    build_id = conn.execute(
         text("INSERT INTO sec_financial_list_builds "
-             "(list_name, sector, scope_id, sec_generation, rows_served) "
-             "VALUES (:list, :sector, :sid, :generation, :n)"),
-        {"list": list_name, "sector": sector, "sid": sid,
-         "generation": generation, "n": rows_served},
-    )
+             "(list_name, sector, as_of, scope_id, sec_generation, rows_served, computed_at) "
+             "VALUES (:list, :sector, :as_of, :sid, :generation, :n, :computed_at) RETURNING id"),
+        {"list": list_name, "sector": sector, "as_of": as_of, "sid": sid,
+         "generation": generation, "n": rows_served, "computed_at": computed_at},
+    ).scalar_one()
+    return build_id, sid
 
 
 def list_build_state(conn: Any, list_name: str) -> dict[str, dict[str, Any]]:
-    """Per sector: its latest build, and whether the sources are still the same."""
+    """Per sector: its newest build, and whether its SEC data is still the same."""
     rows = conn.execute(
-        text("""
-            WITH latest AS (
-                SELECT DISTINCT ON (sector) sector, scope_id, sec_generation, rows_served, built_at
-                FROM sec_financial_list_builds
-                WHERE list_name = :list
-                ORDER BY sector, id DESC
-            )
-            SELECT l.sector, l.scope_id, l.rows_served, l.built_at,
-                   l.sec_generation = g.generation AS current
-            FROM latest l JOIN sec_financial_scope_generation g ON g.scope_id = l.scope_id
-        """),
+        text("SELECT sector, scope_id, as_of, rows_served, computed_at, current "
+             "FROM sec_financial_list_editions WHERE list_name = :list AND newest"),
         {"list": list_name},
     ).fetchall()
-    return {r[0]: {"scope_id": r[1], "rows_served": r[2], "built_at": r[3], "current": bool(r[4])}
-            for r in rows}
+    return {r[0]: {"scope_id": r[1], "as_of": r[2], "rows_served": r[3],
+                   "computed_at": r[4], "current": bool(r[5])} for r in rows}
+
+
+def latest_list_build(conn: Any, list_name: str) -> int:
+    """Id of the list's last finished build; 0 before the first. For cache keys."""
+    return int(conn.execute(
+        text("SELECT COALESCE(MAX(id), 0) FROM sec_financial_list_builds WHERE list_name = :list"),
+        {"list": list_name}).scalar_one())

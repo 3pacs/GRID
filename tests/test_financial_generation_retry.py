@@ -8,6 +8,7 @@ import pytest
 
 from intelligence import fundamental_divergence as fd
 from intelligence import sector_health as sh
+from store.financial_generation import ListBuildSuperseded
 
 
 A = "a" * 32
@@ -29,6 +30,7 @@ def divergence_job(monkeypatch):
     monkeypatch.setattr(fd, "_table_exists", lambda *args: True)
     monkeypatch.setattr(fd, "get_financial_generation", generation)
     monkeypatch.setattr(fd, "_upsert_divergence_chunk", writer)
+    monkeypatch.setattr(fd, "start_list_build", lambda *args, **kwargs: (1, "c" * 32))
     return engine, writer, generation
 
 
@@ -113,6 +115,7 @@ def sector_job(monkeypatch):
     compute = MagicMock(return_value=sector_result())
     monkeypatch.setattr(sh, "get_financial_generation", generation)
     monkeypatch.setattr(sh, "compute_sector_health", compute)
+    monkeypatch.setattr(sh, "start_list_build", lambda *args, **kwargs: (1, "c" * 32))
     return engine, conn, generation, compute
 
 
@@ -133,18 +136,39 @@ def test_sector_compute_generation_failure_is_not_no_eligible(sector_job):
     conn.execute.assert_not_called()
 
 
-@pytest.mark.parametrize("replacement", [None, B])
-def test_sector_zero_write_without_current_replacement_is_retryable(sector_job, replacement):
+def test_sector_zero_write_without_current_replacement_is_retryable(sector_job):
     engine, conn, _generation, _compute = sector_job
     conn.execute.return_value.rowcount = 0
-    conn.execute.return_value.scalar_one_or_none.return_value = replacement
     with pytest.raises(sh.FinancialGenerationRetry, match="replacement"):
         sh.snapshot_all_sectors(engine)
+    # The build record is rolled back with it.
+    assert engine.begin.return_value.__exit__.call_args.args[0] is sh.FinancialGenerationRetry
 
 
-def test_sector_same_generation_replacement_is_genuinely_superseded(sector_job):
-    engine, conn, _generation, _compute = sector_job
-    conn.execute.return_value.rowcount = 0
+def _superseded(same_sources):
+    return MagicMock(side_effect=ListBuildSuperseded(same_sources=same_sources))
+
+
+def test_newer_build_of_other_sources_leaves_the_sector_due(sector_job, divergence_job, monkeypatch):
+    for module in (sh, fd):
+        monkeypatch.setattr(module, "start_list_build", _superseded(False))
+    with pytest.raises(sh.FinancialGenerationRetry, match="newer build"):
+        sh.snapshot_all_sectors(sector_job[0])
+    with pytest.raises(fd.FinancialGenerationRetry, match="newer build"):
+        fd.snapshot_all(divergence_job[0])
+
+
+def test_divergence_same_sources_replacement_is_genuinely_superseded(divergence_job, monkeypatch):
+    engine, writer, _generation = divergence_job
+    monkeypatch.setattr(fd, "start_list_build", _superseded(True))
+    result = fd.snapshot_all(engine)
+    assert (result["superseded_sectors"], result["written"]) == (1, 0)
+    writer.assert_not_called()
+
+
+def test_sector_same_generation_replacement_is_genuinely_superseded(sector_job, monkeypatch):
+    engine, _conn, _generation, _compute = sector_job
+    monkeypatch.setattr(sh, "start_list_build", _superseded(True))
     result = sh.snapshot_all_sectors(engine)
     assert result["snapshots_stale_skipped"] == 1
     assert result["snapshots_written"] == 0

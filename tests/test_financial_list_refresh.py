@@ -74,6 +74,9 @@ def test_timed_out_worker_is_told_to_stop(monkeypatch):
         release.set()
 
 
+DAY = date(2026, 12, 30)
+
+
 @pytest.mark.parametrize("built, status, waiting", [
     ({}, "withheld", ["Energy", "Tech"]),
     ({"Tech": (True, "t")}, "partial", ["Energy"]),
@@ -83,12 +86,14 @@ def test_timed_out_worker_is_told_to_stop(monkeypatch):
     ({"Tech": (True, "t"), "Energy": (True, "e")}, "current", []),
 ])
 def test_list_status_tells_waiting_from_nothing_qualified(monkeypatch, built, status, waiting):
-    monkeypatch.setattr(flr, "_expected_scopes", lambda: {"x": {"Tech": "t", "Energy": "e"}})
+    monkeypatch.setattr(flr, "expected_scopes", lambda _name: {"Tech": "t", "Energy": "e"})
     monkeypatch.setattr(flr, "list_build_state", lambda *_: {
-        k: {"current": current, "scope_id": sid} for k, (current, sid) in built.items()})
+        k: {"current": current, "scope_id": sid, "as_of": DAY, "rows_served": 3} for k, (current, sid) in built.items()})
     got = flr.list_status(None, "x")
     assert (got["status"], got["sectors_waiting"]) == (status, waiting)
     assert (got["reason"] is None) == (not waiting)
+    assert got["rows_total"] == 3 * (2 - len(waiting))
+    assert got["newest_as_of"] == (None if status == "withheld" else "2026-12-30")
 
 
 def test_scope_is_the_same_for_the_same_companies():
@@ -98,9 +103,23 @@ def test_scope_is_the_same_for_the_same_companies():
 
 def test_every_sector_has_a_scope_for_both_lists():
     from analysis.sector_map import SECTOR_MAP
-    expected = flr._expected_scopes()
-    assert set(expected["sector_health_snapshots"]) == set(SECTOR_MAP)
-    assert set(expected["fundamental_divergence"]) <= set(SECTOR_MAP)
+    assert set(flr.expected_scopes("sector_health_snapshots")) == set(SECTOR_MAP)
+    assert set(flr.expected_scopes("fundamental_divergence")) <= set(SECTOR_MAP)
+    with pytest.raises(ValueError):
+        flr.expected_scopes("other")
+
+
+def test_a_stopped_rebuild_is_neither_rebuilt_nor_a_failure(monkeypatch):
+    from intelligence import fundamental_divergence as fd
+    states = iter([["Tech"], []])
+    monkeypatch.setattr(flr, "list_status", lambda *_: {"sectors_waiting": next(states)})
+    stop = MagicMock(return_value=True)
+    snapshot = MagicMock(return_value={"written": 1, "aborted_stale": True})
+    monkeypatch.setattr(fd, "snapshot_all", snapshot)
+    out = flr.refresh_stale_lists(MagicMock(), as_of=DAY, snapshot_date=DAY,
+                                  computed_at=MagicMock(), should_continue=stop)
+    assert out["fundamental_divergence"]["status"] == "stopped" and out["failed"] is False
+    assert snapshot.call_args.kwargs["should_continue"] is stop
 
 
 def test_one_list_failing_does_not_stop_the_other(monkeypatch):

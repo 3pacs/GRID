@@ -40,10 +40,11 @@ from loguru import logger as log
 from sqlalchemy import text
 
 from store.financial_generation import (
+    ListBuildSuperseded,
     SECTOR_HEALTH_LIST,
     get_financial_generation,
-    record_list_build,
-    register_scope,
+    scope_id,
+    start_list_build,
     verified_financial_actors,
 )
 from sqlalchemy.engine import Engine
@@ -419,11 +420,12 @@ def _trend_from_snapshots(conn: Any, sector_name: str, latest_score: float) -> s
             SELECT score
             FROM sector_health_snapshots_current
             WHERE sector_name = :s
+              AND sec_scope_id = :scope
               AND snapshot_date <= (CURRENT_DATE - INTERVAL '25 days')
             ORDER BY snapshot_date DESC
             LIMIT 1
             """
-        ).bindparams(s=sector_name)
+        ).bindparams(s=sector_name, scope=scope_id(_sector_tickers(sector_name)))
     ).fetchone()
 
     if row is None or row[0] is None:
@@ -703,10 +705,16 @@ def snapshot_all_sectors(
                 # is not taken for a list that is waiting for a rebuild.
                 try:
                     with engine.begin() as conn:
-                        sid = register_scope(conn, tickers)
-                        record_list_build(
-                            conn, SECTOR_HEALTH_LIST, sector_name, sid, attempt_generation, 0)
+                        _require_generation(conn, attempt_generation, tickers)
+                        start_list_build(
+                            conn, SECTOR_HEALTH_LIST, sector_name, tickers, attempt_generation,
+                            as_of=today, computed_at=computed_at, rows_served=0)
+                except ListBuildSuperseded:
+                    pass  # A later attempt already has this sector and day.
+                except FinancialGenerationRetry as exc:
+                    retry[sector_name] = str(exc)
                 except Exception as exc:
+                    upsert_failed += 1
                     log.warning("snapshot_all_sectors: build record failed for {s}: {e}",
                                 s=sector_name, e=str(exc))
             continue
@@ -728,13 +736,16 @@ def snapshot_all_sectors(
         try:
             with engine.begin() as conn:
                 _require_generation(conn, attempt_generation, tickers)
-                sid = register_scope(conn, tickers)
+                build_id, sid = start_list_build(
+                    conn, SECTOR_HEALTH_LIST, sector_name, tickers, attempt_generation,
+                    as_of=today, computed_at=computed_at, rows_served=1)
                 upsert_result = conn.execute(
                     text(
                         """
                         INSERT INTO sector_health_snapshots
-                            (sector_name, score, components, snapshot_date, as_of, sec_generation, sec_scope_id)
-                        SELECT :s, :sc, CAST(:c AS JSONB), :d, :as_of, :sec_generation, :sid
+                            (sector_name, score, components, snapshot_date, as_of, sec_generation,
+                             sec_scope_id, sec_build_id)
+                        SELECT :s, :sc, CAST(:c AS JSONB), :d, :as_of, :sec_generation, :sid, :build_id
                         WHERE :sec_generation = (
                             SELECT generation FROM sec_financial_scope_generation WHERE scope_id = :sid)
                         ON CONFLICT (sector_name, snapshot_date) DO UPDATE
@@ -742,7 +753,8 @@ def snapshot_all_sectors(
                             components = EXCLUDED.components,
                             as_of = EXCLUDED.as_of,
                             sec_generation = EXCLUDED.sec_generation,
-                            sec_scope_id = EXCLUDED.sec_scope_id
+                            sec_scope_id = EXCLUDED.sec_scope_id,
+                            sec_build_id = EXCLUDED.sec_build_id
                         WHERE sector_health_snapshots.as_of IS NULL
                            OR sector_health_snapshots.as_of < EXCLUDED.as_of
                         """
@@ -754,37 +766,27 @@ def snapshot_all_sectors(
                         as_of=computed_at,
                         sec_generation=result["sec_generation"],
                         sid=sid,
+                        build_id=build_id,
                     )
                 )
                 _require_generation(conn, attempt_generation, tickers)
-                if upsert_result.rowcount == 0:
-                    # A generation rejection is not evidence that another job
-                    # completed the work. Only a current-source replacement
-                    # qualifies as an older/equal-attempt supersession.
-                    replacement = conn.execute(text(
-                        "SELECT sec_generation FROM sector_health_snapshots "
-                        "WHERE sector_name=:s AND snapshot_date=:d AND sec_scope_id=:sid"
-                    ).bindparams(s=sector_name, d=today, sid=sid)).scalar_one_or_none()
-                    if replacement != attempt_generation:
-                        raise FinancialGenerationRetry(
-                            "Sector write rejected without a current-generation replacement"
-                        )
-                elif upsert_result.rowcount != 1:
-                    raise FinancialGenerationRetry("Sector write outcome could not be verified")
-                record_list_build(
-                    conn, SECTOR_HEALTH_LIST, sector_name, sid, attempt_generation, 1)
+                if upsert_result.rowcount != 1:
+                    # The build record goes with it: no build without its row.
+                    raise FinancialGenerationRetry(
+                        "Sector write rejected without a current-generation replacement")
 
             # Catch a source change between the statement snapshot and commit.
             with engine.connect() as conn:
                 _require_generation(conn, attempt_generation, tickers)
-            if upsert_result.rowcount == 1:
-                written += 1
-            else:
+            written += 1
+        except ListBuildSuperseded as exc:
+            # Only a build of the same companies and SEC data has done this work.
+            if exc.same_sources:
                 stale_skipped += 1
-                log.info(
-                    "snapshot_all_sectors: {s} superseded by a current-generation row",
-                    s=sector_name,
-                )
+                log.info("snapshot_all_sectors: {s} superseded by a current-generation row",
+                         s=sector_name)
+            else:
+                retry[sector_name] = str(exc)
         except FinancialGenerationRetry as exc:
             retry[sector_name] = str(exc)
         except Exception as exc:

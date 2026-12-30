@@ -744,6 +744,7 @@ def _apply_output_migration(engine):
 def _drop_test_outputs(engine):
     with engine.begin() as conn:
         for name in ("fundamental_divergence_current", "sector_health_snapshots_current",
+                     "sec_financial_list_editions",
                      "sec_financial_scope_generation", "sec_financial_generation"):
             conn.execute(text("DROP VIEW IF EXISTS " + name))
         for name in ("fundamental_divergence", "sector_health_snapshots", "sec_financial_list_builds",
@@ -775,13 +776,22 @@ def _scope_generation(engine, *actors):
         return register_scope(conn, actors), get_financial_generation(conn, actors)
 
 
-def _divergence_candidate(generation, *, ticker="NVDA", score=70, actors=("nvda",)):
-    from datetime import date
+def _build(conn, list_name, sector, generation, *actors, minute=0):
+    """One finished build with a row, for tests that write the row themselves."""
+    from datetime import date, datetime, timezone
+    from store.financial_generation import start_list_build
+    return start_list_build(conn, list_name, sector, actors, generation, as_of=date(2026, 11, 1),
+                            computed_at=datetime(2026, 11, 1, 0, minute, tzinfo=timezone.utc), rows_served=1)[0]
+
+
+def _divergence_candidate(generation, *, ticker="NVDA", score=70, actors=("nvda",), build=None):
+    from datetime import date, datetime, timezone
     from store.financial_generation import scope_id
     return dict(ticker=ticker, as_of=date(2026, 11, 1), sector="Technology",
                 fundamental_score=score, price_score=50, divergence=score-50,
                 classification="long_candidate", narrative="Synthetic financial test",
-                sec_generation=generation, sec_scope_id=scope_id(actors))
+                sec_generation=generation, sec_scope_id=scope_id(actors), sec_build_id=build,
+                computed_at=datetime(2026, 11, 1, tzinfo=timezone.utc))
 
 
 def test_pg_output_generation_tracks_heads_reobservations_and_peers(output_db):
@@ -845,11 +855,13 @@ def test_pg_unchanged_refetch_with_moving_fx_keeps_reports_current(output_db):
     generation = _generation(output_db)
     sid, scoped = _scope_generation(output_db, "nvda")
     with output_db.begin() as conn:
-        assert _upsert_divergence_chunk(conn, [_divergence_candidate(scoped)]) == 1
+        build = _build(conn, "fundamental_divergence", "Technology", scoped, "nvda")
+        assert _upsert_divergence_chunk(conn, [_divergence_candidate(scoped, build=build)]) == 1
         conn.execute(text("""INSERT INTO sector_health_snapshots
-            (sector_name,snapshot_date,score,sec_generation,sec_scope_id)
-            VALUES ('Technology','2026-11-01',70,:generation,:sid)"""),
-            {"generation": scoped, "sid": sid})
+            (sector_name,snapshot_date,score,sec_generation,sec_scope_id,sec_build_id)
+            VALUES ('Technology','2026-11-01',70,:generation,:sid,:build)"""),
+            {"generation": scoped, "sid": sid,
+             "build": _build(conn, "sector_health_snapshots", "Technology", scoped, "nvda")})
 
     later = prepare_snapshot(
         source_body=first.source_body, actor_id=first.actor_id, cik=first.cik,
@@ -904,16 +916,20 @@ def test_pg_output_views_hide_stale_and_unbound_rows_preserving_raw(output_db):
     sid, current = _scope_generation(output_db, "nvda")
     with output_db.begin() as conn:
         # OLDSTYLE is what every row written before the per-sector match looks like.
-        for ticker, generation, scope in (("UNBOUND", None, None), ("STALE", "f" * 32, sid),
-                                          ("OLDSTYLE", _generation(output_db), None),
-                                          ("CURRENT", current, sid)):
-            params = {"ticker": ticker, "generation": generation, "sid": scope}
+        div, sec = (_build(conn, name, "Technology", current, "nvda")
+                    for name in ("fundamental_divergence", "sector_health_snapshots"))
+        for ticker, generation, scope, bound in (
+                ("UNBOUND", None, None, False), ("STALE", "f" * 32, sid, True),
+                ("OLDSTYLE", _generation(output_db), None, False), ("NOBUILD", current, sid, False),
+                ("CURRENT", current, sid, True)):
+            params = {"ticker": ticker, "generation": generation, "sid": scope,
+                      "div": div if bound else None, "sec": sec if bound else None}
             conn.execute(text("""INSERT INTO fundamental_divergence
-                (ticker,as_of,fundamental_score,sec_generation,sec_scope_id)
-                VALUES (:ticker,'2026-11-01',70,:generation,:sid)"""), params)
+                (ticker,as_of,fundamental_score,sec_generation,sec_scope_id,sec_build_id)
+                VALUES (:ticker,'2026-11-01',70,:generation,:sid,:div)"""), params)
             conn.execute(text("""INSERT INTO sector_health_snapshots
-                (sector_name,snapshot_date,score,sec_generation,sec_scope_id)
-                VALUES (:ticker,'2026-11-01',70,:generation,:sid)"""), params)
+                (sector_name,snapshot_date,score,sec_generation,sec_scope_id,sec_build_id)
+                VALUES (:ticker,'2026-11-01',70,:generation,:sid,:sec)"""), params)
         assert conn.execute(text("SELECT ticker FROM fundamental_divergence_current")).scalars().all() == ["CURRENT"]
         assert conn.execute(text("SELECT sector_name FROM sector_health_snapshots_current")).scalars().all() == ["CURRENT"]
         before_div = conn.execute(text("SELECT * FROM fundamental_divergence ORDER BY id")).all()
@@ -939,9 +955,10 @@ def test_pg_divergence_upsert_filters_stale_unbound_and_mixed_candidates(output_
         assert _upsert_divergence_chunk(conn, [_divergence_candidate(None, ticker="UNBOUND")]) == 0
         assert _upsert_divergence_chunk(conn, [_divergence_candidate(current, ticker="NOSCOPE", actors=("zzz",))]) == 0
         assert conn.execute(text("SELECT fundamental_score FROM fundamental_divergence WHERE ticker='NVDA'")).scalar_one() == 70
+        build = _build(conn, "fundamental_divergence", "Technology", current, "nvda")
         assert _upsert_divergence_chunk(conn, [
-            _divergence_candidate(old_generation, ticker="STALE"),
-            _divergence_candidate(current, score=80),
+            _divergence_candidate(old_generation, ticker="STALE", build=build),
+            _divergence_candidate(current, score=80, build=build),
         ]) == 1
         rows = conn.execute(text("SELECT ticker,fundamental_score,sec_generation FROM fundamental_divergence_current")).all()
         assert rows == [("NVDA", 80, current)]
@@ -950,22 +967,24 @@ def test_pg_divergence_upsert_filters_stale_unbound_and_mixed_candidates(output_
 
 def test_pg_output_migration_clean_bootstrap_role_grants(output_db):
     from store.financial_generation import (
-        get_financial_generation, list_build_state, record_list_build, register_scope)
+        get_financial_generation, latest_list_build, list_build_state, scope_id)
     from intelligence.fundamental_divergence import _upsert_divergence_chunk
     with output_db.begin() as conn:
         conn.execute(text("SET LOCAL ROLE grid"))
-        sid = register_scope(conn, ["nvda"])
         generation = get_financial_generation(conn, ["nvda"])
-        assert _upsert_divergence_chunk(conn, [_divergence_candidate(generation)]) == 1
+        build = _build(conn, "fundamental_divergence", "Technology", generation, "nvda")
+        assert latest_list_build(conn, "fundamental_divergence") == build
+        assert _upsert_divergence_chunk(conn, [_divergence_candidate(generation, build=build)]) == 1
         # A replacement keeps the earlier row, also under the runtime role.
-        assert _upsert_divergence_chunk(conn, [_divergence_candidate(generation, score=60)]) == 1
+        assert _upsert_divergence_chunk(conn, [_divergence_candidate(generation, score=60, build=build)]) == 1
         assert conn.execute(text(
             "SELECT old_row->>'fundamental_score' FROM sec_financial_list_versions")).scalars().all() == ["70"]
-        record_list_build(conn, "fundamental_divergence", "Technology", sid, generation, 1)
         assert list_build_state(conn, "fundamental_divergence")["Technology"]["current"] is True
         conn.execute(text("""INSERT INTO sector_health_snapshots
-            (sector_name,snapshot_date,score,sec_generation,sec_scope_id)
-            VALUES ('Technology','2026-11-01',70,:g,:sid)"""), {"g": generation, "sid": sid})
+            (sector_name,snapshot_date,score,sec_generation,sec_scope_id,sec_build_id)
+            VALUES ('Technology','2026-11-01',70,:g,:sid,:build)"""),
+            {"g": generation, "sid": scope_id(["nvda"]),
+             "build": _build(conn, "sector_health_snapshots", "Technology", generation, "nvda")})
         assert conn.execute(text("SELECT count(*) FROM fundamental_divergence_current")).scalar_one() == 1
         assert conn.execute(text("SELECT count(*) FROM sector_health_snapshots_current")).scalar_one() == 1
 
@@ -987,8 +1006,8 @@ def test_pg_output_migration_preserves_preexisting_report_rows(snapshot_db):
         with snapshot_db.connect() as conn:
             after_div = conn.execute(text("SELECT row_to_json(d) FROM fundamental_divergence d")).scalar_one()
             after_sector = conn.execute(text("SELECT row_to_json(s) FROM sector_health_snapshots s")).scalar_one()
-            for row, added in ((after_div, ("sec_generation", "sec_scope_id", "computed_at")),
-                               (after_sector, ("sec_generation", "sec_scope_id"))):
+            for row, added in ((after_div, ("sec_generation", "sec_scope_id", "sec_build_id", "computed_at")),
+                               (after_sector, ("sec_generation", "sec_scope_id", "sec_build_id"))):
                 for column in added:
                     assert row.pop(column) is None
             assert after_div == before_div
@@ -1043,7 +1062,8 @@ def test_pg_late_divergence_write_is_hidden_after_head_advance(output_db):
 
     def late_write():
         with output_db.begin() as conn:
-            return _upsert_divergence_chunk(conn, [_divergence_candidate(old_generation)])
+            build = _build(conn, "fundamental_divergence", "Technology", old_generation, "nvda")
+            return _upsert_divergence_chunk(conn, [_divergence_candidate(old_generation, build=build)])
 
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -1243,6 +1263,154 @@ def test_pg_failed_write_is_reported_and_leaves_no_build(two_sectors, monkeypatc
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM sec_financial_list_builds "
                                  "WHERE list_name='fundamental_divergence'")).scalar_one() == 0
+
+
+def _snapshot_divergence(engine, day=1, **kwargs):
+    from datetime import date
+    from intelligence.fundamental_divergence import snapshot_all
+    return snapshot_all(engine, as_of=date(2026, 11, day), **kwargs)
+
+
+def _divergence_api(engine):
+    from api.routers.divergence import _read_divergence_list
+    out = _read_divergence_list("aligned", 20, engine)
+    return [r["ticker"] for r in out["rows"]], out["coverage"]
+
+
+@pytest.mark.parametrize("day", [1, 2])
+def test_pg_rebuild_with_no_rows_replaces_the_earlier_build(two_sectors, monkeypatch, day):
+    """Same SEC data, same or next day: what the rebuild left out is not served."""
+    from intelligence import fundamental_divergence as fd
+    engine, _seen = two_sectors
+    _snapshot_divergence(engine)
+    assert _divergence_api(engine)[0] == ["NVDA", "XOM"]
+    real = fd.compute_divergence
+    monkeypatch.setattr(fd, "compute_divergence",
+                        lambda *args, **kw: [r for r in real(*args, **kw) if r["ticker"] != "NVDA"])
+    _snapshot_divergence(engine, day)
+    rows, coverage = _divergence_api(engine)
+    assert rows == ["XOM"]
+    assert (coverage["status"], coverage["rows_total"]) == ("current", 1)
+    assert _served(engine)[0] == ["XOM"]
+    with engine.connect() as conn:  # the earlier row is kept, not served
+        assert conn.execute(text("SELECT count(*) FROM fundamental_divergence WHERE ticker='NVDA'")).scalar_one() == 1
+
+
+def test_pg_partly_failed_sector_write_keeps_the_whole_earlier_build(two_sectors, monkeypatch):
+    from intelligence import fundamental_divergence as fd
+    from store.sec_financial_snapshots import write_snapshot
+    engine, _seen = two_sectors
+    write_snapshot(engine, snapshot(actor="oldco"))
+    _snapshot_divergence(engine)
+    with engine.connect() as conn:
+        before = conn.execute(text("SELECT * FROM fundamental_divergence WHERE sector='Technology' ORDER BY id")).all()
+        builds = conn.execute(text("SELECT count(*) FROM sec_financial_list_builds WHERE sector='Technology'")).scalar_one()
+    monkeypatch.setattr(fd, "_DIVERGENCE_UPSERT_CHUNK_SIZE", 1)
+    real, calls = fd._upsert_divergence_chunk, []
+
+    def second_technology_chunk_fails(conn, chunk):
+        if chunk[0]["sector"] == "Technology":
+            calls.append(chunk[0]["ticker"])
+            if len(calls) == 2:
+                conn.execute(text("SELECT 1/0"))
+        return real(conn, chunk)
+
+    monkeypatch.setattr(fd, "_upsert_divergence_chunk", second_technology_chunk_fails)
+    with pytest.raises(fd.DivergenceWriteError, match="unfinished for 1 sector"):
+        _snapshot_divergence(engine)
+    assert len(calls) == 2
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT * FROM fundamental_divergence WHERE sector='Technology' ORDER BY id")).all() == before
+        assert conn.execute(text("SELECT count(*) FROM sec_financial_list_builds WHERE sector='Technology'")).scalar_one() == builds
+    assert _divergence_api(engine)[0] == ["NVDA", "OLDCO", "XOM"]
+
+
+def test_pg_changed_company_list_hides_the_sector_before_any_rebuild(two_sectors, monkeypatch):
+    """The SEC data is identical; only the companies of the sector changed."""
+    from api.routers.divergence import _read_actor_divergence
+    from fastapi import HTTPException
+    from oracle.engine import OracleEngine
+    engine, _seen = two_sectors
+    _refresh(engine, 0)
+    oracle = OracleEngine.__new__(OracleEngine)
+    oracle.engine = engine
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE sector_health_snapshots SET score = 90"))
+    assert oracle._get_sector_health_routing("Technology")["equity"] > 1
+
+    monkeypatch.setattr("analysis.sector_map.SECTOR_MAP", _map(Technology=["OLDCO"], Energy=["XOM"], Empty=[]))
+    rows, coverage = _divergence_api(engine)
+    assert rows == ["XOM"] and coverage["sectors_waiting"] == ["Technology"]
+    with pytest.raises(HTTPException) as gone:
+        _read_actor_divergence("NVDA", engine)
+    assert gone.value.status_code == 404
+    assert _read_actor_divergence("XOM", engine)["actor"]["ticker"] == "XOM"
+    assert oracle._get_sector_health_routing("Technology") == {}
+    assert oracle._get_sector_health_routing("Energy")["equity"] > 1
+
+    _refresh(engine, 5)
+    assert _served(engine)[0] == ["XOM"]  # the view itself drops the old list too
+    assert _divergence_api(engine)[1]["status"] == "current"
+
+
+def test_pg_edition_too_far_behind_is_not_served_and_counts_as_waiting(two_sectors):
+    engine, _seen = two_sectors
+    _snapshot_divergence(engine, 1)
+    _snapshot_divergence(engine, 3, sectors=["Energy"])
+    rows, coverage = _divergence_api(engine)
+    assert rows == ["XOM"]
+    assert (coverage["status"], coverage["sectors_waiting"], coverage["rows_total"]) == ("partial", ["Technology"], 1)
+    assert (coverage["newest_as_of"], coverage["oldest_as_of"]) == ("2026-11-03", "2026-11-03")
+
+
+def test_pg_sector_health_with_nothing_to_score_stops_oracle_using_yesterday(two_sectors, monkeypatch):
+    from intelligence import sector_health as sh
+    from oracle.engine import OracleEngine
+    engine, _seen = two_sectors
+    _refresh(engine, 0)
+    oracle = OracleEngine.__new__(OracleEngine)
+    oracle.engine = engine
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE sector_health_snapshots SET score = 90"))
+    assert oracle._get_sector_health_routing("Energy")["equity"] > 1
+    monkeypatch.setattr(sh, "_SCORERS", {key: lambda _s, _t: None for key in sh.WEIGHTS})
+    from datetime import date, datetime, timezone
+    sh.snapshot_all_sectors(engine, date(2026, 11, 2), computed_at=datetime(2026, 11, 2, 5, tzinfo=timezone.utc))
+    assert oracle._get_sector_health_routing("Energy") == {}
+
+
+def test_pg_older_attempt_cannot_replace_a_newer_build(two_sectors):
+    """An abandoned worker that finishes late adds no build and no row."""
+    from datetime import date, datetime, timezone
+    from store.financial_generation import ListBuildSuperseded, get_financial_generation, start_list_build
+    from store.sec_financial_snapshots import write_snapshot
+    engine, _seen = two_sectors
+
+    def build(minute):
+        with engine.begin() as conn:
+            return start_list_build(
+                conn, "fundamental_divergence", "Energy", ["XOM"], get_financial_generation(conn, ["XOM"]),
+                as_of=date(2026, 11, 1), rows_served=0,
+                computed_at=datetime(2026, 11, 1, 5, minute, tzinfo=timezone.utc))
+
+    build(10)
+    for minute in (5, 10):
+        with pytest.raises(ListBuildSuperseded) as late:
+            build(minute)
+        assert late.value.same_sources is True
+    write_snapshot(engine, snapshot(actor="xom", second=10, empty=True))
+    with pytest.raises(ListBuildSuperseded) as late:
+        build(5)
+    assert late.value.same_sources is False  # the stored build used other data: work is left
+    build(11)
+
+
+def test_pg_divergence_rebuild_stops_when_told(two_sectors):
+    engine, _seen = two_sectors
+    answers = iter([True, False])
+    out = _snapshot_divergence(engine, should_continue=lambda: next(answers))
+    assert out["aborted_stale"] is True and out["written"] == 1
+    assert _divergence_api(engine)[1]["status"] == "partial"
 
 
 def test_pg_sector_flows_match_the_view_in_one_statement(two_sectors):

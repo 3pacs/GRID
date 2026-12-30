@@ -40,6 +40,7 @@ assert against them and future tuning stays explicit.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -50,15 +51,19 @@ from sqlalchemy import text
 from store.financial_generation import (
     DIVERGENCE_LIST,
     get_financial_generation,
-    record_list_build,
-    register_scope,
+    ListBuildSuperseded,
     scope_id,
+    start_list_build,
     verified_financial_actors,
 )
 from sqlalchemy.engine import Engine
 
 class FinancialGenerationRetry(RuntimeError):
     """Financial sources changed or could not be verified; retry this job."""
+
+
+class DivergenceWriteError(RuntimeError):
+    """A sector could not be written. Its earlier build is still in place."""
 
 
 class DivergenceInputLoadError(RuntimeError):
@@ -882,20 +887,15 @@ def compute_divergence(
 # VALUES tuples/placeholders varies with chunk size, so this stays a
 # parameterized statement per security.md's SQL-safety rule.
 #
-# Trade-off disclosed (same shape as the batched loaders above): a
-# chunk failure is fail-soft at chunk granularity, not per-ticker —
-# log + skip that chunk's ``written`` credit — trading the old code's
-# per-ticker isolation for eliminating the N+1 write pattern. Chunk
-# size 500 keeps that blast radius small (worst case: 500 of ~1,268
-# tickers skipped for one cycle) while keeping statement count O(1)
-# rather than O(n).
+# A failed chunk rolls back its whole sector: a sector is served complete or
+# from its earlier build, never in part (GRID #1990).
 
 _DIVERGENCE_UPSERT_CHUNK_SIZE: int = 500
 
 _DIVERGENCE_UPSERT_COLUMNS: tuple[str, ...] = (
     "ticker", "as_of", "sector", "fundamental_score",
     "price_score", "divergence", "classification", "narrative", "sec_generation",
-    "sec_scope_id",
+    "sec_scope_id", "sec_build_id", "computed_at",
 )
 
 
@@ -912,15 +912,15 @@ def _build_divergence_upsert_sql(n_rows: int) -> str:
     values_sql = ", ".join(
         "(:ticker{i}, :as_of{i}, :sector{i}, :fundamental_score{i}, "
         ":price_score{i}, :divergence{i}, :classification{i}, "
-        ":narrative{i}, :sec_generation{i}, :sec_scope_id{i}, now())".format(i=i)
+        ":narrative{i}, :sec_generation{i}, :sec_scope_id{i}, CAST(:sec_build_id{i} AS BIGINT), :computed_at{i})".format(i=i)
         for i in range(n_rows)
     )
     return (
         "INSERT INTO fundamental_divergence "
         "(ticker, as_of, sector, fundamental_score, price_score, "
-        "divergence, classification, narrative, sec_generation, sec_scope_id, computed_at) "
+        "divergence, classification, narrative, sec_generation, sec_scope_id, sec_build_id, computed_at) "
         "SELECT * FROM (VALUES " + values_sql + ") AS candidate "
-        "(ticker, as_of, sector, fundamental_score, price_score, divergence, classification, narrative, sec_generation, sec_scope_id, computed_at) "
+        "(ticker, as_of, sector, fundamental_score, price_score, divergence, classification, narrative, sec_generation, sec_scope_id, sec_build_id, computed_at) "
         "WHERE candidate.sec_generation = (SELECT g.generation FROM sec_financial_scope_generation g "
         "WHERE g.scope_id = candidate.sec_scope_id) "
         "ON CONFLICT (ticker, as_of) DO UPDATE SET "
@@ -932,6 +932,7 @@ def _build_divergence_upsert_sql(n_rows: int) -> str:
         "narrative = EXCLUDED.narrative, "
         "sec_generation = EXCLUDED.sec_generation, "
         "sec_scope_id = EXCLUDED.sec_scope_id, "
+        "sec_build_id = EXCLUDED.sec_build_id, "
         "computed_at = EXCLUDED.computed_at"
     )
 
@@ -949,18 +950,23 @@ def _upsert_divergence_chunk(conn: Any, chunk: list[dict[str, Any]]) -> int:
 
 def snapshot_all(
     engine: Engine, as_of: date | None = None, *, sectors: list[str] | None = None,
+    should_continue: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Compute + upsert divergence rows into ``fundamental_divergence``.
 
-    Each sector is written in its own transaction with a record of the build,
-    so SEC data that moves in one sector costs that sector only. When any
-    sector could not be finished on stable data, the others are kept and
-    ``FinancialGenerationRetry`` is raised at the end, so the job stays due.
+    Each sector is one transaction: its build record and all of its rows, or
+    nothing. The other sectors are kept when one can't be finished. Then the
+    job raises at the end, so it stays due: ``DivergenceWriteError`` when a
+    write failed, ``FinancialGenerationRetry`` when only the SEC data moved.
+
+    ``should_continue`` is asked before each sector's write. On False the run
+    stops and returns ``aborted_stale``; sectors already written stay.
 
     Returns a summary dict with per-classification counts. Safe to run
     daily from the hermes scheduler; ``sectors`` limits a rebuild.
     """
     as_of = as_of or date.today()
+    computed_at = datetime.now(timezone.utc)
     run: dict[str, Any] = {}
     rows = [r for r in compute_divergence(engine, as_of=as_of, sectors=sectors, run=run)
             if isinstance(r.get("sec_generation"), str) and len(r["sec_generation"]) == 32]
@@ -1005,55 +1011,59 @@ def snapshot_all(
     # trading signal after the next SEC head change. Keep this path closed
     # until downstream generation-aware reads and invalidation exist.
     members_of = _sector_members()
+    failed: dict[str, str] = {}
+    superseded = 0
+    aborted_stale = False
     for sector_name, sec_generation in generations.items():
+        if should_continue is not None and not should_continue():
+            aborted_stale = True
+            break
         actors = members_of.get(sector_name, [])
         sector_rows = rows_of.get(sector_name, [])
-        sector_written = 0
-        failed_chunks = 0
         try:
             with engine.begin() as conn:
                 _require_generation(conn, sec_generation, actors)
-                sid = register_scope(conn, actors)
+                build_id, _sid = start_list_build(
+                    conn, DIVERGENCE_LIST, sector_name, actors, sec_generation,
+                    as_of=as_of, computed_at=computed_at, rows_served=len(sector_rows))
+                for r in sector_rows:
+                    r["sec_build_id"], r["computed_at"] = build_id, computed_at
                 # ONE multi-row statement per chunk covers the whole write phase —
                 # no per-ticker SQL. See "Batched snapshot write" comment above.
                 for chunk in _chunked(sector_rows, _DIVERGENCE_UPSERT_CHUNK_SIZE):
-                    try:
-                        # A failed chunk must not poison the statements after it.
-                        with conn.begin_nested():
-                            chunk_written = _upsert_divergence_chunk(conn, chunk)
-                    except Exception as exc:
-                        failed_chunks += 1
-                        log.warning(
-                            "fundamental_divergence: upsert chunk failed "
-                            "({n} tickers, first={t}): {e}",
-                            n=len(chunk), t=chunk[0]["ticker"], e=str(exc),
-                        )
-                        continue
-                    if chunk_written != len(chunk):
+                    if _upsert_divergence_chunk(conn, chunk) != len(chunk):
                         raise FinancialGenerationRetry(
                             "Divergence write rejected stale financial generation")
-                    sector_written += chunk_written
-                if not failed_chunks:
-                    record_list_build(
-                        conn, DIVERGENCE_LIST, sector_name, sid, sec_generation, sector_written)
                 _require_generation(conn, sec_generation, actors)
-            written += sector_written
+            written += len(sector_rows)
             # A head can advance after the INSERT's snapshot but before commit.
             # Current views hide that output; the job must also remain retryable.
             with engine.connect() as conn:
                 _require_generation(conn, sec_generation, actors)
+        except ListBuildSuperseded as exc:
+            if exc.same_sources:
+                superseded += 1
+            else:
+                retry[sector_name] = str(exc)
         except FinancialGenerationRetry as exc:
             retry[sector_name] = str(exc)
+        except Exception as exc:
+            failed[sector_name] = f"{type(exc).__name__}: {exc}"
+            log.warning("fundamental_divergence: {s} not written, its earlier build stays: {e}",
+                        s=sector_name, e=str(exc))
 
-    if retry:
-        raise FinancialGenerationRetry(
-            f"Divergence unfinished for {len(retry)} sector(s), {written} rows kept: "
-            + "; ".join(f"{name}: {why}" for name, why in sorted(retry.items())))
+    if (retry or failed) and not aborted_stale:
+        unfinished = {**retry, **failed}
+        raise (DivergenceWriteError if failed else FinancialGenerationRetry)(
+            f"Divergence unfinished for {len(unfinished)} sector(s), {written} rows kept: "
+            + "; ".join(f"{name}: {why}" for name, why in sorted(unfinished.items())))
 
     summary = {
         "as_of": as_of.isoformat(),
         "rows": len(rows),
         "written": written,
+        "superseded_sectors": superseded,
+        "aborted_stale": aborted_stale,
         "counts": counts,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }

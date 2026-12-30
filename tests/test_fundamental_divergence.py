@@ -27,8 +27,7 @@ from intelligence import fundamental_divergence as fd
 def stable_source_generation(monkeypatch):
     monkeypatch.setattr(fd, "get_financial_generation", lambda conn, actor_ids: "a" * 32)
     monkeypatch.setattr(fd, "verified_financial_actors", lambda conn, tickers: set(tickers))
-    monkeypatch.setattr(fd, "register_scope", lambda conn, actor_ids: "b" * 32)
-    monkeypatch.setattr(fd, "record_list_build", lambda *args: None)
+    monkeypatch.setattr(fd, "start_list_build", lambda *args, **kwargs: (1, "b" * 32))
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -594,10 +593,9 @@ def test_snapshot_all_write_phase_statement_count_is_chunked_not_per_ticker():
     assert summary_large["counts"]["aligned"] == n_large
 
 
-def test_snapshot_all_chunk_failure_is_fail_soft_and_does_not_abort_run():
-    """A statement error in one chunk should be caught, logged, and
-    should not prevent other chunks (or the emit fanout) from running —
-    same fail-soft contract the batched loaders document."""
+def test_snapshot_all_chunk_failure_fails_the_whole_sector():
+    """A sector is written complete or not at all (GRID #1990): a statement error
+    in one chunk stops the sector and is raised, never reported as written."""
     chunk = fd._DIVERGENCE_UPSERT_CHUNK_SIZE
     n = chunk + 10  # exactly 2 chunks
     as_of = date(2026, 4, 11)
@@ -630,9 +628,7 @@ def test_snapshot_all_chunk_failure_is_fail_soft_and_does_not_abort_run():
 
     with patch.object(fd, "compute_divergence", return_value=rows), \
          patch.object(fd, "_emit_divergence_signal"):
-        summary = fd.snapshot_all(engine, as_of=as_of)
+        with pytest.raises(fd.DivergenceWriteError, match="1 sector.*0 rows kept"):
+            fd.snapshot_all(engine, as_of=as_of)
 
-    # First chunk failed (chunk-size rows lost), second chunk succeeded.
-    assert summary["written"] == n - chunk
-    # Counts still reflect ALL computed rows, not just written ones.
-    assert summary["counts"]["aligned"] == n
+    assert calls["upserts"] == 1  # the second chunk is not tried

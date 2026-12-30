@@ -24,16 +24,26 @@ from store.financial_generation import (
 )
 
 
-def _expected_scopes() -> dict[str, dict[str, str]]:
-    """List name to {sector: scope id} under today's sector map."""
-    from analysis.sector_map import SECTOR_MAP
-    from intelligence.fundamental_divergence import _sector_members
-    from intelligence.sector_health import _sector_tickers
+#: A sector whose newest day is further behind the list's newest day is not served.
+MAX_EDITION_LAG_DAYS = 1
 
-    return {
-        DIVERGENCE_LIST: {s: scope_id(t) for s, t in _sector_members().items()},
-        SECTOR_HEALTH_LIST: {s: scope_id(_sector_tickers(s)) for s in SECTOR_MAP},
-    }
+
+def expected_scopes(list_name: str) -> dict[str, str]:
+    """{sector: scope id} under today's sector map.
+
+    Every reader passes these to its query. A sector map that changed since the
+    last build then hides the old rows at once, before any rebuild.
+    """
+    if list_name == DIVERGENCE_LIST:
+        from intelligence.fundamental_divergence import _sector_members
+
+        return {s: scope_id(t) for s, t in _sector_members().items()}
+    if list_name == SECTOR_HEALTH_LIST:
+        from analysis.sector_map import SECTOR_MAP
+        from intelligence.sector_health import _sector_tickers
+
+        return {s: scope_id(_sector_tickers(s)) for s in SECTOR_MAP}
+    raise ValueError(f"Unknown list {list_name!r}")
 
 
 def list_status(conn: Any, list_name: str) -> dict[str, Any]:
@@ -41,19 +51,27 @@ def list_status(conn: Any, list_name: str) -> dict[str, Any]:
 
     ``status`` is ``current`` (every sector), ``partial`` or ``withheld``
     (none). An empty list is a real "nothing qualified" only when ``current``.
+    ``rows_total`` counts the rows that the served sectors' builds stored, over
+    all classifications. A sector counts as served by the same rule that the
+    readers use: current SEC data, today's companies, and not too far behind.
     """
-    expected = _expected_scopes()[list_name]
-    built = list_build_state(conn, list_name)
-    waiting = sorted(
-        sector for sector, sid in expected.items()
-        if not (sector in built and built[sector]["current"] and built[sector]["scope_id"] == sid)
-    )
-    status = "current" if not waiting else "partial" if len(waiting) < len(expected) else "withheld"
+    expected = expected_scopes(list_name)
+    built = {s: b for s, b in list_build_state(conn, list_name).items()
+             if s in expected and b["current"] and b["scope_id"] == expected[s]}
+    newest = max((b["as_of"] for b in built.values()), default=None)
+    served = {s: b for s, b in built.items()
+              if (newest - b["as_of"]).days <= MAX_EDITION_LAG_DAYS}
+    waiting = sorted(set(expected) - set(served))
+    status = "current" if not waiting else "partial" if served else "withheld"
     return {
         "status": status,
         "sectors_total": len(expected),
         "sectors_waiting": waiting,
-        "reason": None if not waiting else "SEC data changed after the last build; rebuild pending",
+        "rows_total": sum(b["rows_served"] for b in served.values()),
+        "newest_as_of": newest.isoformat() if newest else None,
+        "oldest_as_of": min(b["as_of"] for b in served.values()).isoformat() if served else None,
+        "reason": None if not waiting else
+        "SEC data or the sector's companies changed after the last build; rebuild pending",
     }
 
 
@@ -80,7 +98,8 @@ def refresh_stale_lists(
         }
     out: dict[str, Any] = {"failed": False}
     builders: dict[str, Callable[[list[str]], dict[str, Any]]] = {
-        DIVERGENCE_LIST: lambda s: fd.snapshot_all(engine, as_of=as_of, sectors=s),
+        DIVERGENCE_LIST: lambda s: fd.snapshot_all(
+            engine, as_of=as_of, sectors=s, should_continue=should_continue),
         SECTOR_HEALTH_LIST: lambda s: sh.snapshot_all_sectors(
             engine, snapshot_date=snapshot_date, computed_at=computed_at,
             should_continue=should_continue, sectors=s),
@@ -94,7 +113,7 @@ def refresh_stale_lists(
         try:
             summary = builders[name](sectors)
             entry["written"] = summary.get("written", summary.get("snapshots_written"))
-            entry["status"] = "rebuilt"
+            entry["status"] = "stopped" if summary.get("aborted_stale") else "rebuilt"
         except (fd.FinancialGenerationRetry, sh.FinancialGenerationRetry) as exc:
             entry.update(status="sources_moved", detail=str(exc))
         except Exception as exc:
@@ -106,6 +125,8 @@ def refresh_stale_lists(
                 left = set(list_status(conn, name)["sectors_waiting"]) & set(sectors)
             if left:
                 entry.update(status="failed", detail=f"no finished build for {sorted(left)}")
+        if entry["status"] == "stopped":
+            entry["detail"] = "a newer attempt took over or the time was up"
         out["failed"] = out["failed"] or entry["status"] == "failed"
         level = log.warning if entry["status"] == "failed" else log.info
         level("financial_list_refresh: {n} {st} for {k} sector(s) {d}",

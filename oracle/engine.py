@@ -1585,14 +1585,23 @@ class OracleEngine:
         if not sector:
             return {}
         try:
+            from intelligence.financial_list_refresh import expected_scopes
+            from store.financial_generation import SECTOR_HEALTH_LIST
+
+            # Only the sector's newest build, for the companies it has today.
+            scope = expected_scopes(SECTOR_HEALTH_LIST).get(sector)
+            if scope is None:
+                return {}
             with self.engine.connect() as conn:
                 row = conn.execute(
                     text(
-                        "SELECT score, snapshot_date "
-                        "FROM sector_health_snapshots_current "
-                        "WHERE sector_name = :s "
-                        "ORDER BY snapshot_date DESC LIMIT 1"
-                    ).bindparams(s=sector),
+                        "SELECT c.score, c.snapshot_date "
+                        "FROM sector_health_snapshots_current c "
+                        "JOIN sec_financial_list_editions e "
+                        "  ON e.build_id = c.sec_build_id AND e.newest "
+                        "WHERE c.sector_name = :s AND c.sec_scope_id = :scope "
+                        "ORDER BY c.snapshot_date DESC LIMIT 1"
+                    ).bindparams(s=sector, scope=scope),
                 ).fetchone()
         except Exception as exc:
             log.debug(

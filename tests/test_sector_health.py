@@ -26,8 +26,7 @@ from intelligence import sector_health as sh
 def stable_source_generation(monkeypatch):
     monkeypatch.setattr(sh, "get_financial_generation", lambda conn, actor_ids: "a" * 32)
     monkeypatch.setattr(sh, "verified_financial_actors", lambda conn, tickers: {t.upper() for t in tickers})
-    monkeypatch.setattr(sh, "register_scope", lambda conn, actor_ids: "b" * 32)
-    monkeypatch.setattr(sh, "record_list_build", lambda *args: None)
+    monkeypatch.setattr(sh, "start_list_build", lambda *args, **kwargs: (1, "b" * 32))
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -201,7 +200,7 @@ def test_snapshot_all_sectors_skips_unavailable(monkeypatch):
     """An unavailable sector must never be persisted as a 50.0 snapshot row."""
     engine = MagicMock()
     builds = MagicMock()
-    monkeypatch.setattr(sh, "record_list_build", builds)
+    monkeypatch.setattr(sh, "start_list_build", builds)
     monkeypatch.setattr(
         sh, "compute_sector_health",
         lambda _engine, name: sh._unavailable(name, "no underlying data for any component"),
@@ -217,7 +216,7 @@ def test_snapshot_all_sectors_skips_unavailable(monkeypatch):
         assert entry["status"] == "unavailable"
     # Nothing to score is recorded as a finished build with no rows, so the
     # rebuild step does not take it for a list that still waits.
-    assert [c.args[-1] for c in builds.call_args_list] == [0] * len(out["sectors"])
+    assert [c.kwargs["rows_served"] for c in builds.call_args_list] == [0] * len(out["sectors"])
     assert not any("sector_health_snapshots" in str(c) for c in engine.mock_calls)
 
 

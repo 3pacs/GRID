@@ -93,6 +93,7 @@ def schema_engine(pg_engine):
                         as_of           TIMESTAMPTZ DEFAULT NOW(),
                         sec_generation  TEXT,
                         sec_scope_id    TEXT,
+                        sec_build_id    BIGINT,
                         UNIQUE (sector_name, snapshot_date)
                     )
                     """
@@ -105,7 +106,8 @@ def schema_engine(pg_engine):
             conn.execute(text("CREATE VIEW sec_financial_scope_generation AS "
                               "SELECT scope_id, repeat('a',32)::text AS generation FROM sec_financial_scopes"))
             conn.execute(text("CREATE TABLE sec_financial_list_builds (id BIGSERIAL PRIMARY KEY, list_name TEXT, "
-                              "sector TEXT, scope_id TEXT, sec_generation TEXT, rows_served INTEGER)"))
+                              "sector TEXT, as_of DATE, scope_id TEXT, sec_generation TEXT, rows_served INTEGER, "
+                              "computed_at TIMESTAMPTZ, built_at TIMESTAMPTZ DEFAULT now())"))
         yield engine
     finally:
         try:

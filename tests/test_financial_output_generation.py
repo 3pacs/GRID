@@ -63,7 +63,9 @@ def test_divergence_api_uses_current_views(monkeypatch):
     assert payload["rows"] == []
     assert payload["coverage"] == waiting  # empty, and it says why
     sql = str(conn.execute.call_args.args[0])
-    assert sql.count("FROM fundamental_divergence_current") == 2
+    assert sql.count("FROM fundamental_divergence_current") == 1
+    # Only builds for today's companies; the newest day counts builds without rows.
+    assert "sec_scope_id = ANY(:scopes)" in sql and "FROM sec_financial_list_editions" in sql
     assert "current_current" not in sql
 
 

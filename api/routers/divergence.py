@@ -19,16 +19,14 @@ from sqlalchemy import text
 
 from api.auth import require_auth
 from api.dependencies import get_db_engine
-from intelligence.financial_list_refresh import list_status
-from store.financial_generation import DIVERGENCE_LIST
+from intelligence.financial_list_refresh import MAX_EDITION_LAG_DAYS, expected_scopes, list_status
+from store.financial_generation import DIVERGENCE_LIST, latest_list_build
 from utils.ttl_cache import TTLCache
 from utils.financial_cache import FinancialCacheUnavailable, get_cached_financial
 
 router = APIRouter(prefix="/api/v1", tags=["divergence"])
 
 _CACHE: TTLCache = TTLCache(ttl=300.0, max_size=64)
-
-_MAX_EDITION_LAG_DAYS: int = 1
 
 _VALID_CLASSIFICATIONS: frozenset[str] = frozenset(
     {"long_candidate", "short_candidate", "aligned"}
@@ -89,27 +87,26 @@ def _read_divergence_list(
                 }
                 return payload
 
-            # Sectors are rebuilt one by one, so the newest day can hold only
-            # some of them. Take each sector's own newest day, at most
-            # _MAX_EDITION_LAG_DAYS behind the newest of all.
+            # The view holds each sector's newest build only. Sectors are rebuilt
+            # one by one, so their days can differ by MAX_EDITION_LAG_DAYS. The
+            # newest day comes from the builds, because a build can have no rows.
+            scopes = list(expected_scopes(DIVERGENCE_LIST).values())
             rows = conn.execute(
                 text(
                     """
-                    WITH editions AS (
-                        SELECT sector, MAX(as_of) AS as_of
-                        FROM fundamental_divergence_current GROUP BY sector
-                    )
                     SELECT d.ticker, d.as_of, d.sector, d.fundamental_score,
                            d.price_score, d.divergence, d.classification, d.narrative
                     FROM fundamental_divergence_current d
-                    JOIN editions e ON e.sector = d.sector AND e.as_of = d.as_of
                     WHERE d.classification = :c
-                      AND e.as_of >= (SELECT MAX(as_of) FROM editions)
-                                     - CAST(:lag AS INTEGER)
+                      AND d.sec_scope_id = ANY(:scopes)
+                      AND d.as_of >= (SELECT MAX(as_of) FROM sec_financial_list_editions
+                                      WHERE list_name = :list AND newest AND current
+                                        AND scope_id = ANY(:scopes)) - CAST(:lag AS INTEGER)
                     ORDER BY ABS(d.divergence) DESC, d.ticker
                     LIMIT :lim
                     """
-                ).bindparams(c=classification, lim=limit, lag=_MAX_EDITION_LAG_DAYS)
+                ).bindparams(c=classification, lim=limit, lag=MAX_EDITION_LAG_DAYS, list=DIVERGENCE_LIST,
+                             scopes=scopes)
             ).fetchall()
             coverage = list_status(conn, DIVERGENCE_LIST)
     except Exception as exc:
@@ -158,10 +155,15 @@ def _read_actor_divergence(
                            price_score, divergence, classification, narrative
                     FROM fundamental_divergence_current
                     WHERE ticker = ANY(:ids)
+                      AND sec_scope_id = ANY(:scopes)
+                      AND as_of >= (SELECT MAX(as_of) FROM sec_financial_list_editions
+                                    WHERE list_name = :list AND newest AND current
+                                      AND scope_id = ANY(:scopes)) - CAST(:lag AS INTEGER)
                     ORDER BY as_of DESC
                     LIMIT 1
                     """
-                ).bindparams(ids=variants)
+                ).bindparams(ids=variants, lag=MAX_EDITION_LAG_DAYS, list=DIVERGENCE_LIST,
+                             scopes=list(expected_scopes(DIVERGENCE_LIST).values()))
             ).fetchone()
     except HTTPException:
         raise
@@ -191,6 +193,15 @@ def _read_actor_divergence(
 
 
 
+def _list_version(engine: Any) -> int:
+    """The last finished build, so that a cached answer ends with its build."""
+    try:
+        with engine.connect() as conn:
+            return latest_list_build(conn, DIVERGENCE_LIST)
+    except Exception as exc:
+        raise FinancialCacheUnavailable("Divergence build unavailable") from exc
+
+
 @router.get("/divergence/{classification}")
 def list_divergence(classification: str, limit: int = Query(20, ge=1, le=200),
                     _token: str = Depends(require_auth)) -> dict[str, Any]:
@@ -198,7 +209,7 @@ def list_divergence(classification: str, limit: int = Query(20, ge=1, le=200),
         raise HTTPException(status_code=400, detail=f"Invalid classification {classification!r}")
     engine = get_db_engine()
     try:
-        return get_cached_financial(_CACHE, f"list|{classification}|{limit}", engine,
+        return get_cached_financial(_CACHE, f"list|{_list_version(engine)}|{classification}|{limit}", engine,
             lambda: _read_divergence_list(classification, limit, engine),
             # A list that waits for a rebuild must not outlive the rebuild.
             cache_if=lambda result: result.get('provenance', {}).get('source') == 'db'
@@ -211,7 +222,7 @@ def list_divergence(classification: str, limit: int = Query(20, ge=1, le=200),
 def get_actor_divergence(actor_id: str, _token: str = Depends(require_auth)) -> dict[str, Any]:
     engine = get_db_engine()
     try:
-        return get_cached_financial(_CACHE, f"actor|{actor_id}", engine,
+        return get_cached_financial(_CACHE, f"actor|{_list_version(engine)}|{actor_id}", engine,
             lambda: _read_actor_divergence(actor_id, engine))
     except FinancialCacheUnavailable as exc:
         raise HTTPException(status_code=503, detail="Current financial source unavailable") from exc
