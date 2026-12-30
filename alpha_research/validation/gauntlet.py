@@ -108,6 +108,8 @@ class GauntletResult:
     # The luck test, which ROBUST requires, and the rule that produced it.
     max_sharpe_passed: bool = False
     luck_test_version: str | None = None
+    # The luck test's 95% does not hold for returns this serially dependent: a pass is provisional.
+    calibration_limited: bool = False
 
 
 class PermutationResult(NamedTuple):
@@ -392,6 +394,20 @@ class MaxSharpeTest:
     n_bootstrap: int | None = None
 
 
+def dependence_is_capped(basis: dict[str, Any], overlap_depth: int = 0) -> bool:
+    """True where serial dependence is too strong for the block to cover (:func:`autocorrelation_block`).
+
+    The ``MIN_BLOCKS`` cap bound the block, and the declared overlap alone (a
+    lag-1 autocorrelation of ``d / (d + 1)``) does not explain the dependence.
+    Measured there, a 95% luck test passed 10% of noise (95% CI 7.7-12.9%), so
+    a pass is provisional.
+    """
+    if not str(basis.get("caveat", "")).startswith("block capped"):
+        return False
+    explained = overlap_depth / (overlap_depth + 1) + basis["band_2se"]
+    return abs(basis["acf1"]) > explained if overlap_depth else True
+
+
 def effective_observations(returns: Sequence[float], overlap_depth: int = 0) -> float:
     """``T`` less what positive serial dependence costs a mean's standard error.
 
@@ -640,6 +656,7 @@ def run_gauntlet(
     # The luck test decides; the DSR and its bar are reported beside it.
     dsr: DeflatedSharpe | None = None
     luck: MaxSharpeTest | None = None
+    limited = False
     dsr_note = None
     if len(returns_arr) < 2:
         dsr_note = "fewer than 2 long-short returns"
@@ -661,6 +678,9 @@ def run_gauntlet(
         )
     if dsr is not None:
         n_effective = max(2.0, effective_observations(returns_arr, overlap_depth))
+        limited = dependence_is_capped(
+            autocorrelation_block(returns_arr, int(overlap_depth))[1], int(overlap_depth)
+        )
         luck = max_sharpe_test(per_period_sr, n_models_tested, n_effective, skew, kurt)
 
     # 3. Subsample stability
@@ -696,6 +716,10 @@ def run_gauntlet(
                 f"luck test failed ({luck.confidence:.4f} <= {luck.required:.2f} that it beats "
                 f"the best of {luck.n_trials} worthless trials)"
             )
+    if base_robust_ok and luck_passed and limited:
+        downgrades.append(
+            "luck test provisional: the returns are too serially dependent for its 95% to hold"
+        )
     if base_robust_ok and net_blocked is not None:
         downgrades.append(net_blocked)
     verdict_downgrade_reason: str | None = None
@@ -760,4 +784,5 @@ def run_gauntlet(
         permutation_block=perm.block,
         max_sharpe_passed=luck_passed,
         luck_test_version=None if luck is None else LUCK_TEST_VERSION,
+        calibration_limited=limited,
     )

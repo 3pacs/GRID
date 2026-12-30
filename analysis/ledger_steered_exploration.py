@@ -140,7 +140,9 @@ Overfitting gate (W2-3, mandatory before any research promotion)
 :func:`record_overfit_gate` runs CPCV, PBO (CSCV) and the luck test
 (:mod:`alpha_research.validation.overfitting`) on a *trial matrix* of
 per-period returns and appends an ``overfit_gate`` record for every outcome:
-``pass``, ``fail`` (with the numbers) or ``refused`` (with the reasons), so
+``pass``, ``provisional`` (every check held, but a trial trends too strongly for
+the luck test's 95% to hold; it does not satisfy the gate), ``fail`` (with the
+numbers) or ``refused`` (with the reasons), so
 negatives are kept. The trial matrix comes only from this ledger:
 
 * its columns must be **exactly** the ``tested`` trials of every recorded
@@ -1944,7 +1946,7 @@ def ingest_forward_log(
 # --- overfitting gate (W2-3) --------------------------------------------------------
 
 OVERFIT_GATE_KIND = "overfit_gate"
-OVERFIT_GATE_RESULTS = ("pass", "fail", "refused")
+OVERFIT_GATE_RESULTS = ("pass", "provisional", "fail", "refused")
 # The pre-registration the gate runs under; its digest is pinned below and
 # written into every gate record. Changing a value is a new gate version.
 OVERFIT_GATE_PREREG = {
@@ -1955,7 +1957,8 @@ OVERFIT_GATE_PREREG = {
         "trial returns (White 2000), B=4999, seed 20261230, block = max autocorrelation_block "
         "of the mean trial and every column, each recorded with its cap; every declared trial "
         "without a column adds Phi(-t/s) to p (union bound); pass iff 1 - p > 0.95 for every "
-        "candidate trial; rule max-sharpe/1"
+        "candidate trial; rule max-sharpe/1; provisional, not pass, where MIN_BLOCKS caps a "
+        "series' block beyond what the declared overlap explains"
     ),
     "dsr": "Bailey & Lopez de Prado (2014) via alpha_research.validation.gauntlet; reported only",
     "cpcv": "N=10 groups, k=2 test groups (45 splits, 9 paths), purge + embargo; reported",
@@ -1964,7 +1967,7 @@ OVERFIT_GATE_PREREG = {
     "n_trials": "every trial declared by every S11 allocation (abandoned, untestable included)",
     "stale": "a gate is void once the ledger declares a trial after it",
 }
-OVERFIT_GATE_PREREG_SHA256 = "b6ff42764db84da77743ff1f102e29283e56719bbb3cb857d0ed6006a93e546c"
+OVERFIT_GATE_PREREG_SHA256 = "b1a07fe3c381fdd83b41df1c94ecfceb80dcf29dc0c290769300f7e03012afb0"
 
 
 class OverfitGateRefused(ValueError):
@@ -2021,7 +2024,10 @@ def evaluate_overfit_gate(
     config=None,
     as_of: str | None = None,
 ) -> dict:
-    """The gate's verdict, without writing: ``pass``, ``fail`` or ``refused``.
+    """The gate's verdict, without writing: ``pass``, ``provisional``, ``fail`` or ``refused``.
+
+    ``provisional``: every check held, but some trial is too serially dependent
+    for the luck test's 95% to hold. It does not satisfy the gate.
 
     ``trial_returns``: per-period returns, one column per ledgered trial id,
     on a common tz-aware index whose last row is not after ``as_of`` (default
@@ -2116,7 +2122,8 @@ def evaluate_overfit_gate(
             return _finite(
                 {
                     **result,
-                    "result": "pass" if numbers["passed"] else "fail",
+                    "result": "pass" if numbers["passed"]
+                    else "provisional" if numbers["provisional"] else "fail",
                     **numbers,
                 }
             )

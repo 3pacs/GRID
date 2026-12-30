@@ -234,11 +234,25 @@ class TestRecordedLuckTest:
         for detail, metrics in (({"overfit_gate": record}, {}), ({}, record)):
             assert gates._check_recorded_overfitting(detail, metrics)[0] is False
 
-    @pytest.mark.parametrize("version", [None, "max-sharpe/99", 1, ["max-sharpe/1"]])
-    def test_an_unknown_or_missing_version_keeps_the_dsr_veto(self, version):
-        record = {**self.V2, "dsr_passed": False, "luck_test_version": version}
-        passed, reason = gates._check_recorded_overfitting({"overfit_gate": record}, {})
-        assert passed is False and "dsr_passed" in reason
+    @pytest.mark.parametrize("nested", [True, False])
+    @pytest.mark.parametrize("dsr", [{}, {"dsr_passed": True}, {"dsr_passed": False}])
+    @pytest.mark.parametrize("version", ["missing", None, "max-sharpe/99", 1, ["max-sharpe/1"]])
+    def test_an_unknown_or_missing_rule_refuses_whatever_the_dsr_says(self, version, dsr, nested):
+        record = {**self.V2, **dsr, "luck_test_version": version}
+        if version == "missing":
+            del record["luck_test_version"]
+        args = ({"overfit_gate": record}, {}) if nested else ({}, record)
+        passed, reason = gates._check_recorded_overfitting(*args)
+        assert passed is False and "luck_test_version" in reason
+
+    @pytest.mark.parametrize("limited", [True, None, "no"])
+    def test_a_provisional_pass_does_not_promote(self, limited):
+        record = {**self.V2, "calibration_limited": limited}
+        for args in (({"overfit_gate": record}, {}), ({}, record)):
+            passed, reason = gates._check_recorded_overfitting(*args)
+            assert passed is False and "provisional" in reason
+        record["calibration_limited"] = False
+        assert gates._check_recorded_overfitting({"overfit_gate": record}, {}) == (True, None)
 
     def test_records_from_before_the_luck_test_are_read_as_before(self):
         old = {"passed": True, "pbo_passed": True}
@@ -905,7 +919,24 @@ class TestGauntletCalibrationAndVerdict:
             calendar=dates,
         )
         assert res_pass.deflated_sharpe_passed is True and res_pass.max_sharpe_passed is True
-        assert res_pass.verdict == "ROBUST"
+        assert res_pass.verdict == "ROBUST" and res_pass.calibration_limited is False
+
+        # 4. The same pass on returns too serially dependent for the 95% -> provisional, MARGINAL
+        with patch.object(gauntlet, "dependence_is_capped", return_value=True):
+            res_limited = gauntlet.run_gauntlet(
+                signal,
+                fwd,
+                n_models_tested=1,
+                top_n=3,
+                cost_bps=0.0,
+                n_permutations=39,
+                n_subsample_splits=10,
+                seed=42,
+                calendar=dates,
+            )
+        assert res_limited.max_sharpe_passed is True and res_limited.calibration_limited is True
+        assert res_limited.verdict == "MARGINAL"
+        assert "provisional" in res_limited.details["verdict_downgrade_reason"]
 
 
 # ===========================================================================

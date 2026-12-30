@@ -71,6 +71,7 @@ from alpha_research.validation.gauntlet import (
     DeflatedSharpe,
     MaxSharpeTest,
     deflated_sharpe_ratio,
+    dependence_is_capped,
     trial_sharpe_variance,
 )
 from analysis.offline_research_proof import autocorrelation_block
@@ -548,6 +549,8 @@ def luck_block(matrix: pd.DataFrame, overlap_depth: int = 0) -> tuple[int, dict[
     The receipt lists every column's block and lag-1 autocorrelation, which
     series set the block, and the columns whose block hit the ``MIN_BLOCKS`` cap
     or whose dependence is too small to see at this length (``caveat``).
+    ``calibration_limited`` names the series too serially dependent for the
+    test's 95% to hold (:func:`dependence_is_capped`).
     """
     values = validate_matrix(matrix)
     series = {"mean trial": values.mean(axis=1), **dict(zip(matrix.columns, values.T, strict=True))}
@@ -556,6 +559,9 @@ def luck_block(matrix: pd.DataFrame, overlap_depth: int = 0) -> tuple[int, dict[
     return int(sized[longest][0]), {
         "block": int(sized[longest][0]),
         "set_by": longest,
+        "calibration_limited": [
+            name for name, (_, basis) in sized.items() if dependence_is_capped(basis, int(overlap_depth))
+        ],
         "columns": {
             name: {"block": int(block), "acf1": basis["acf1"], "caveat": basis.get("caveat")}
             for name, (block, basis) in sized.items()
@@ -655,7 +661,10 @@ def evaluate_trial_matrix(
     """PBO, CPCV and the luck test over the full matrix, with the pass/fail verdict.
 
     Passes iff ``PBO < pbo_max`` and every candidate beats the best of
-    ``n_trials`` worthless trials with confidence above ``dsr_min``. Each
+    ``n_trials`` worthless trials with confidence above ``dsr_min``. When every
+    check holds but some series is too serially dependent for that confidence to
+    mean 95% (``calibration_limited``), the result is ``provisional``, which is
+    not a pass. Each
     candidate's DSR is reported beside it and decides nothing.
     Raises :class:`OverfitInputError` when the matrix cannot support the checks.
     """
@@ -684,6 +693,7 @@ def evaluate_trial_matrix(
     pbo_passed = pbo.pbo < config.pbo_max
     if not pbo_passed:
         reasons.append(f"PBO {pbo.pbo:.4f} >= {config.pbo_max}")
+    luck_receipt = luck_block(matrix, int(overlap_depth))[1]
     luck = matrix_max_sharpe(
         matrix,
         candidates,
@@ -697,6 +707,13 @@ def evaluate_trial_matrix(
                 f"luck test of {candidate[:12]}: {test.confidence:.4f} <= {config.dsr_min} "
                 f"that it beats the best of {test.n_trials} worthless trials"
             )
+    limited = luck_receipt["calibration_limited"]
+    provisional = bool(limited) and not reasons
+    if limited:
+        reasons.append(
+            f"provisional: {len(limited)} series too serially dependent for the luck test's "
+            f"95% to hold ({', '.join(name[:12] for name in limited[:3])})"
+        )
     dsr: dict[str, dict[str, Any]] = {}
     for candidate in candidates:
         try:
@@ -728,7 +745,9 @@ def evaluate_trial_matrix(
         "pbo": pbo.as_dict(),
         "pbo_passed": pbo_passed,
         "luck_test_version": LUCK_TEST_VERSION,
-        "max_sharpe_block": luck_block(matrix, int(overlap_depth))[1],
+        "calibration_limited": bool(limited),
+        "provisional": provisional,
+        "max_sharpe_block": luck_receipt,
         "max_sharpe": {c: asdict(test) for c, test in luck.items()},
         "max_sharpe_passed": all(test.passed for test in luck.values()),
         "dsr": dsr,

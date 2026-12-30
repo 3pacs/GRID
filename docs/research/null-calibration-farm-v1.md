@@ -252,7 +252,9 @@ fifteen rows have nothing to find. In the last five, a pass counts only when the
 all-noise batches, which is what its 95% level says. In the overfit gate PBO < 0.5 must hold too.
 
 **Known limit.** With strong dependence (AR(1) 0.8) the block hits the `MIN_BLOCKS` cap, eight blocks are left, and
-the test passes 10% of noise, not 5%. The receipt's `caveat` names every column where the cap binds.
+the test passes 10% of noise, not 5%. A batch holding such a series (`calibration_limited`: the cap binds and the
+declared overlap does not explain it) is `provisional`: its numbers are kept, and it does not satisfy the gate. A
+studentized or HAC bootstrap, checked on fresh synthetic worlds, is the way to lift that.
 
 **The recorded ensemble looks, rescored** (`docs/reports/high-sharpe-ensemble-v*-look-*.json`; summary figures only,
 so by `max_sharpe_test`, whose bound is loose for correlated trials). The frozen records and

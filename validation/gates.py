@@ -148,19 +148,28 @@ _DSR_KEYS = ("dsr_passed", "deflated_sharpe_passed")
 
 
 def _luck_test_refusal(record: dict[str, Any]) -> str | None:
-    """Why a recorded luck test refuses, or None. A named rule without a verdict refuses too."""
-    if record.get("max_sharpe_passed") is True:
+    """Why a recorded luck test refuses, or None when it passed or was never recorded.
+
+    A record with either luck-test key must name a known rule, have passed it
+    exactly, and not be provisional (``calibration_limited``: the trials trend
+    too strongly for the rule's 95% to hold).
+    """
+    keys = ("max_sharpe_passed", "luck_test_version")
+    if not any(key in record for key in keys):
         return None
-    if "max_sharpe_passed" in record or record.get("luck_test_version") is not None:
+    version = record.get("luck_test_version")
+    if not isinstance(version, str) or version not in _LUCK_TEST_VERSIONS:
+        return f"luck_test_version={version!r} is not a known rule"
+    if record.get("max_sharpe_passed") is not True:
         return f"max_sharpe_passed={record.get('max_sharpe_passed')!r}"
+    if record.get("calibration_limited", False) is not False:
+        return f"calibration_limited={record['calibration_limited']!r} (provisional)"
     return None
 
 
 def _dsr_vetoes(record: dict[str, Any]) -> tuple[str, ...]:
-    """The deflated-Sharpe keys that may still refuse this record."""
-    version = record.get("luck_test_version")
-    known = isinstance(version, str) and version in _LUCK_TEST_VERSIONS
-    return () if known and record.get("max_sharpe_passed") is True else _DSR_KEYS
+    """The deflated-Sharpe keys that may refuse: none once a recorded luck test has passed."""
+    return () if "max_sharpe_passed" in record else _DSR_KEYS
 
 
 def _check_recorded_overfitting(
@@ -171,8 +180,9 @@ def _check_recorded_overfitting(
 
     A record that names its luck test (``luck_test_version``) and passed it is
     judged on that test: the deflated Sharpe beside it is a report, not a veto.
-    Every other record keeps the older rule, where a False DSR refuses. A luck
-    test that is recorded must be exactly True, whatever else passed.
+    A record with neither luck-test key keeps the older rule, where a False DSR
+    refuses. A luck test that is recorded must name a known rule, be exactly
+    True and not provisional, whatever else passed.
 
     Returns:
         ``(None, None)`` if no overfitting check is recorded,

@@ -405,7 +405,35 @@ def test_planted_candidate_passes_and_is_recorded(ledger):
     assert record["n_trials_tested"] == declared - 2 == record["matrix"]["columns"]
     assert record["prereg_sha256"] == lse.OVERFIT_GATE_PREREG_SHA256
     assert lse.require_overfit_gate(ledger, [candidate])["result"] == "pass"
-    assert lse.summarize(ledger)["overfit_gates"] == {"pass": 1, "fail": 0, "refused": 0}
+    assert lse.summarize(ledger)["overfit_gates"] == {
+        "pass": 1, "provisional": 0, "fail": 0, "refused": 0,
+    }
+
+
+def test_a_batch_with_a_strongly_trending_trial_is_provisional_not_a_pass(ledger):
+    ids = sorted(lse.ledgered_tested_trials(ledger))
+    matrix = trial_matrix(ledger, ids[3])
+    trend = np.random.default_rng(8).normal(0, 0.01, len(matrix))
+    for t in range(1, len(trend)):
+        trend[t] += 0.8 * trend[t - 1]
+    matrix[ids[5]] = trend - trend.mean() - 0.002
+    record = lse.record_overfit_gate(ledger, [ids[3]], matrix, recorded_at=LATER)["record"]
+    assert record["max_sharpe_passed"] is True and record["pbo_passed"] is True
+    assert record["result"] == "provisional" and record["passed"] is False
+    assert record["max_sharpe_block"]["calibration_limited"] == [ids[5]]
+    assert record["max_sharpe"][ids[3]]["confidence"] > 0.95  # the research value is kept
+    with pytest.raises(lse.OverfitGateRefused, match="provisional"):
+        lse.require_overfit_gate(ledger, [ids[3]])
+    assert _check_recorded_overfitting({"overfit_gate": record}, {})[0] is False
+
+
+def test_overlap_the_caller_declared_is_not_a_calibration_limit():
+    noise_ = np.random.default_rng(9).normal(0, 0.01, (1004, 6)).cumsum(axis=0)
+    overlapping = noise_[4:] - np.vstack([np.zeros((1, 6)), noise_[:-5]])
+    index = pd.bdate_range("2003-01-01", periods=1000, tz="UTC")
+    matrix = pd.DataFrame(overlapping, index=index, columns=list("abcdef"))
+    assert ovf.luck_block(matrix, 4)[1]["calibration_limited"] == []
+    assert ovf.luck_block(matrix, 0)[1]["calibration_limited"]  # undeclared, it is
 
 
 def test_noise_candidate_fails_with_numbers_and_is_kept(ledger):
