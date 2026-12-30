@@ -83,11 +83,11 @@ _HIDDEN_SQL = text("""
     WHERE rs.id = ANY(:ids)
     GROUP BY rr.run_tag
 """)
-# The row a latest-vintage read serves for each day today.
+# The row a latest-vintage read serves for each day today, as if the ``without`` rows were hidden.
 _SERVED_SQL = text("""
     SELECT DISTINCT ON (rs.feature_id, rs.obs_date) rs.feature_id, rs.obs_date, rs.id
     FROM resolved_series rs
-    WHERE rs.feature_id = ANY(:fids) AND rs.obs_date = ANY(:days)
+    WHERE rs.feature_id = ANY(:fids) AND rs.obs_date = ANY(:days) AND rs.id <> ALL(:without)
       AND NOT EXISTS (
           SELECT 1 FROM resolved_series_retractions rr
           WHERE rr.feature_id = rs.feature_id AND rr.obs_date = rs.obs_date
@@ -231,10 +231,12 @@ def _check_rows(conn: Connection, rows: RowList, *, lock: bool) -> tuple[dict[st
     return fids, digest_lines(hide_lines, restore_lines)
 
 
-def _served(conn: Connection, rows: RowList, fids: dict[str, int]) -> dict[tuple[int, date], int]:
+def _served(conn: Connection, rows: RowList, fids: dict[str, int],
+            without: list[int] | None = None) -> dict[tuple[int, date], int]:
     days = sorted({r.obs_date for r in rows.hide} | {d.obs_date for d in rows.restore})
     return {(r.feature_id, r.obs_date): r.id
-            for r in conn.execute(_SERVED_SQL, {"fids": sorted(set(fids.values())), "days": days})}
+            for r in conn.execute(_SERVED_SQL, {"fids": sorted(set(fids.values())), "days": days,
+                                                "without": without or []})}
 
 
 def _state(conn: Connection, rows: RowList, fids: dict[str, int]) -> str:
@@ -264,10 +266,13 @@ def _expected_change(rows: RowList, fids: dict[str, int], served: dict[tuple[int
     return out
 
 
-def _dark(rows: RowList, fids: dict[str, int], served: dict[tuple[int, date], int]) -> dict[str, int]:
+def _check_dark(rows: RowList, fids: dict[str, int], served: dict[tuple[int, date], int]) -> dict[str, int]:
+    """Listed days per feature that have no price in ``served``."""
     out = dict.fromkeys(rows.left_dark, 0)
     for feature, day in {(r.feature, r.obs_date) for r in rows.hide}:
         out[feature] += (fids[feature], day) not in served
+    if out != rows.left_dark:
+        raise Refused(f"days left without a price: listed {rows.left_dark}, found {out}")
     return out
 
 
@@ -288,6 +293,8 @@ def run(engine: Engine, rows: RowList, *, apply: bool, expect_digest: str | None
         if _state(conn, rows, fids) == "ALREADY_APPLIED":
             return out | {"result": "ALREADY_APPLIED", "hidden": 0, "restored": 0}
         out["days_served_price_changes"] = _expected_change(rows, fids, _served(conn, rows, fids))
+        out["days_left_without_price"] = _check_dark(
+            rows, fids, _served(conn, rows, fids, without=[r.row_id for r in rows.hide]))
         if not apply:
             return out | {"result": "DRY_RUN", "hidden": 0, "restored": 0}
 
@@ -305,16 +312,14 @@ def run(engine: Engine, rows: RowList, *, apply: bool, expect_digest: str | None
         if (hidden, restored) != (len(rows.hide), len(rows.restore)):
             raise Refused(f"wrote {hidden} and {restored} rows, expected {len(rows.hide)} and {len(rows.restore)}")
         after = _served(conn, rows, fids)
-        dark = _dark(rows, fids, after)
-        if dark != rows.left_dark:
-            raise Refused(f"days left without a price: listed {rows.left_dark}, found {dark}")
+        _check_dark(rows, fids, after)
         if set(after.values()) & {r.row_id for r in rows.hide}:
             raise Refused("a listed row is still served")
         if any((fids[d.feature], d.obs_date) not in after for d in rows.restore):
             raise Refused("a restored day still has no price")
         check_window(now())
     return out | {"result": "APPLIED", "hidden": hidden, "restored": restored,
-                  "days_left_without_price": dark, "vintage_date": today.isoformat(),
+                  "vintage_date": today.isoformat(),
                   "finished_at": now().isoformat(timespec="seconds")}
 
 

@@ -200,9 +200,18 @@ def test_anything_that_differs_from_the_review_writes_nothing(book, sql):
         stmt = text(sql)
         conn.execute(stmt, {k: v for k, v in params.items() if k in stmt._bindparams})
     n = _counts(book)
-    with pytest.raises(tool.Refused):
-        _apply(book)
+    for apply in (False, True):  # the dry run already says so
+        with pytest.raises(tool.Refused):
+            _apply(book, apply=apply)
     assert _counts(book) == n
+
+
+def test_the_committed_list_is_the_approved_one():
+    rows = tool.load_list(tool.DEFAULT_LIST)
+    assert {f: sum(r.feature == f for r in rows.hide) for f in rows.reasons} == {
+        "gold_full": 67, "hon_full": 140, "mmm_full": 145}
+    assert [(d.feature, d.obs_date) for d in rows.restore] == [("siri_full", SIRI_DAY)]
+    assert len(rows.digest) == 64 and set(rows.left_dark.values()) == {0}
 
 
 def test_a_listed_identity_that_is_not_the_live_one_is_refused(book):

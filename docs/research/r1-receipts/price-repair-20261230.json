@@ -2,7 +2,7 @@
  "schema": "listed-price-repair/1",
  "run_tag": "r1-listed-prices-20261230",
  "source": "TWELVEDATA",
- "digest": "pending",
+ "digest": "0b48f57474732596acd8f9dbba0831dfd84e9e56ff9cafa5a1774b84f57f7538",
  "hide": {
   "gold_full": {
    "reason": "another security: these are the closes of the stock trading as GOLD (equal to Yahoo's GOLD close on all 67 days, about 1/100 of the gold future), copied from ticker_metrics_daily into the gold-futures panel; the right row for each day stays (3pacs/GRID#1084)",
