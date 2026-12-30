@@ -719,6 +719,10 @@ MEMBER_PANEL_SCHEMA = "market-state-member-panel/1"
 # unrecorded split or a real one-day move, and a real fall is information. Such jumps are listed in the receipt,
 # with the breadth that removing them too would give, so a reader sees how much rides on them. Dividends are not
 # re-based: the closes behave as unadjusted closes around an ex-dividend date.
+# Known limit: closes that change basis one session BEFORE the recorded date keep that earlier session, so the
+# ticker is misread for that one session, and the jump there is not reported (it is taken to be the split). None of
+# the 14 splits recorded for members in the 480 days to 2026-12-29 is stored that way (docs/reference/
+# MARKET_STATE_RECORD.md); tests/test_market_state_breadth.py pins the behaviour so a change to it is deliberate.
 BASIS_BREAK_RULE = "basis-break/1"
 BASIS_JUMP = (0.7, 1.4)        # next close / previous close outside this is taken as a basis break (a 3-for-2 is 0.67)
 MEMBERSHIP_LIMITATION = ("the member file keeps only its newest state: it does not say what it listed on an earlier "

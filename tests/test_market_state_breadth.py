@@ -302,6 +302,45 @@ def test_a_recorded_split_inside_the_window_leaves_that_member_unobserved_not_be
     assert reads.member_lineage["reported_session"]["observed_50ma"] == 19
 
 
+def test_a_class_share_split_is_read_under_the_stored_dash_spelling(engine, tmp_path) -> None:  # noqa: F811
+    """The member file says ``BRK.B``; its closes and its split are stored as ``YF:BRK-B:...``."""
+    split_at = len(SESSIONS) - 11
+    _seed_rising(engine, None, split_at=split_at)
+    rows = [{"s": "YF:BRK-B:adj_close", "src": TIINGO, "d": d, "ts": BACKFILL,
+             "v": 100.0 * 1.001 ** k * (0.5 if k >= split_at else 1.0)} for k, d in enumerate(SESSIONS)]
+    rows.append({"s": "YF:BRK-B:split_factor", "src": TIINGO, "d": SESSIONS[split_at],
+                 "ts": datetime(2025, 6, 1, 12, 0), "v": 2.0})
+    # A split filed under the dotted spelling is another series and must not be what the record reads.
+    rows.append({"s": "YF:BRK.B:split_factor", "src": TIINGO, "d": SESSIONS[split_at - 20],
+                 "ts": datetime(2025, 6, 1, 12, 0), "v": 2.0})
+    _ins(engine, rows)
+    path = _member_file(tmp_path, base_members=MEMBERS[:20] + ["BRK.B"], changes=[], covers_to="2024-01-02")
+    reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=path)
+    panel = reads.breadth_panel()
+    assert reads.member_lineage["basis_breaks"]["sessions_removed"] == [
+        ["BRK.B", SESSIONS[split_at].isoformat(), "recorded_split"]]
+    assert panel.loc[SESSIONS[split_at - 1], "observed_50ma"] == 21
+    assert panel.loc[SESSIONS[-2], "observed_50ma"] == 20 and panel.loc[SESSIONS[-2], "pct_above_50ma"] == 1.0
+
+
+def test_closes_that_change_basis_a_session_before_the_recorded_split_are_misread_for_that_session(engine, tmp_path):  # noqa: F811
+    """The documented limit of basis-break/1, pinned: the early session is kept, read low, and not listed."""
+    split_at = len(SESSIONS) - 11
+    _seed_rising(engine, "M07", split_at=split_at)                    # the stored closes halve from split_at on
+    _ins(engine, [{"s": "YF:M07:split_factor", "src": TIINGO, "d": SESSIONS[split_at + 1],
+                   "ts": datetime(2025, 6, 1, 12, 0), "v": 2.0}])     # but the split is recorded a session later
+    reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=_rising_file(tmp_path))
+    panel = reads.breadth_panel()
+    early = SESSIONS[split_at]
+    assert panel.loc[early, "observed_50ma"] == 20 and panel.loc[early, "pct_above_50ma"] == 0.95
+    b = reads.member_lineage["basis_breaks"]
+    assert b["sessions_removed"] == [["M07", SESSIONS[split_at + 1].isoformat(), "recorded_split"]]
+    assert b["unverified_jumps"] == []
+    # One session only: from the recorded date on the member is unobserved, as for any recorded split.
+    assert panel.loc[SESSIONS[split_at + 1], "observed_50ma"] == 19
+    assert panel.loc[SESSIONS[-2], "pct_above_50ma"] == 1.0 and panel.loc[SESSIONS[-2], "observed_50ma"] == 19
+
+
 def test_a_jump_with_no_recorded_split_is_kept_and_reported_with_the_other_estimate(engine, tmp_path):  # noqa: F811
     """An unrecorded 2-for-1 and a real halving look the same in the closes, so the member stays in the series and
     the receipt shows what breadth would be without it."""

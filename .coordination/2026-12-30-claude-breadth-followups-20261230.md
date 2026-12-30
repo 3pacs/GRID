@@ -1,0 +1,7 @@
+- 2026-12-30 claude (milestone driver), branch `claude/breadth-followups-20261230`, base origin/main 32b4ba81 (two tests, one doc paragraph, one code comment; no behaviour change):
+  - Why: #1988 lists two open points on the breadth share-basis rule (basis-break/1): closes that change basis one session before a recorded split, and a missing test for a class share (`BRK.B`).
+  - Measured first, read-only on production rows, 2026-12-30: 14 recorded splits among the S&P 500 members in the 480 days to 2026-12-29. Where the stored closes show the change of basis (4), it is on the split's own date. The other 10 show no change there. None is a session early.
+  - So the rule is unchanged and the limit is written down: `docs/reference/MARKET_STATE_RECORD.md` and a comment at `BASIS_BREAK_RULE`. A test pins what happens in that case (the early session is kept, read low for that one session, and not listed as a jump), so a later change to it is deliberate.
+  - New test for a class share: the member file's `BRK.B` reads its closes and its split under `YF:BRK-B:...`; a split filed under the dotted spelling is ignored.
+  - Verified: `tests/test_market_state_breadth.py` 29 passed (27 before); the other market-state test files and `tests/test_true_breadth.py` pass locally on SQLite fixtures (PostgreSQL-only files left to CI). The receipt text and the record version are untouched.
+  - Left: an independent review, green CI, the merge queue. #1988 keeps its other items (older splits in the baseline, member history, the placeholder rows).
