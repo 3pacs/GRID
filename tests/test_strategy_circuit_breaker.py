@@ -145,7 +145,7 @@ class TestAlert:
     @pytest.mark.parametrize("before", [BreakerState.CLOSED, BreakerState.HALF_OPEN])
     def test_opening_queues_one_alert_without_the_error_text(self, breaker, mailed, before):
         with patch.object(breaker, "_count_failure", return_value=(before, 3, True)):
-            breaker.record_failure("strat-1", "postgresql://grid:hunter2@db/x refused", "OperationalError")
+            breaker.record_failure("strat-1", "login refused, sent token hunter2", "OperationalError")
 
         assert len(mailed) == 1
         subject, html, plain = mailed[0]
