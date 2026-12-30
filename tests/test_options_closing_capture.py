@@ -1588,10 +1588,11 @@ def _function_source(path: str, name: str) -> str:
 
 
 def _reads_the_signals_only_filtered(source: str) -> bool:
+    """No unfiltered read. Since GRID#1601 most of the eight read no signal row at all."""
     import re
 
     raw = re.search(r"(?:FROM|JOIN)\s+options_daily_signals\b", source, re.IGNORECASE)
-    return "VISIBLE_DAILY_SIGNALS" in source and raw is None and "include_schwab" not in source
+    return raw is None and "include_schwab" not in source
 
 
 def test_the_closing_batch_is_registered_as_a_schwab_batch(monkeypatch: pytest.MonkeyPatch,

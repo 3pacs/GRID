@@ -290,7 +290,7 @@ class _FakeConn:
 
     def execute(self, statement, params=None):
         sql = str(statement)
-        if sql.strip().upper().startswith("SELECT"):
+        if "FROM signal_sources" in sql:
             return _FakeResult(self._pending)
         if "UPDATE" in sql.upper():
             self.updates.append(params or {})

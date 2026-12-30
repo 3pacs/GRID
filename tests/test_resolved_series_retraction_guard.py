@@ -96,7 +96,6 @@ LEGACY_READS_WITHOUT_RETRACTIONS: dict[str, int] = {
     # discovery/changepoint_detector.py: 1 -> 0 (#1301): reads through
     # store.pit.PITStore.get_pit (LATEST_AS_OF, obs_date <= as_of).
     "discovery/clustering.py": 1,
-    "inference/timesfm_service.py": 3,
     "intelligence/adapters/feature_adapter.py": 2,
     "intelligence/attention_anomaly.py": 1,
     "intelligence/codebase_context.py": 1,

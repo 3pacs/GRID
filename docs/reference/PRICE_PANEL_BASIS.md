@@ -293,3 +293,17 @@ The same list is in the script's JSON output under `downstream`.
 | `xle_full` last served cell 2026-11-06 = 61.62 (XLE was ~$90 in 2025) | r2 served_after; the 150-cell dark group also sits on XLE | glance at `YF:XLE:close` / `adj_close` 2026 raw rows when the 150-cell range is read; a wrong last cell makes the 3.57 ratio wrong too |
 | bare `BTC` / `ETH` / `SOL` written under the `YF:` namespace (yfinance 2025-11..2026-05, Tiingo 2026-03..04) | 122 / 21 rows, equity prices | both pullers exclude them today; rows are unmapped and harmless, delete nothing |
 
+
+## Repairing a short list of rows (2026-12-30)
+
+`scripts/repair_listed_prices.py` hides or restores only the rows named in a reviewed list
+(`docs/research/r1-receipts/price-repair-20261230.json`). It is not the qualified executor above
+and doesn't re-enable the planner's apply: it plans nothing. The list names, for each wrong row,
+the row that must be served instead, and carries one SHA-256 over all of them with their values;
+the prices themselves stay in the database. The checks run read-only first and again under a
+table lock that holds other writers off for a second or two. The lock waits at most 2 s, because
+writers queue behind it and the options puller gives up after 5 s. If the tables are busy the run
+ends without a write. `tests/test_repair_listed_prices_pg.py` covers changed and future-dated
+rows, writers before and during the run, an interrupted run and earlier `as_of` reads.
+`docs/research/r1-receipts/crypto-repair-20261230.json` is the second list, for `btc_full`,
+`eth_full` and `sol_full`: pass it with `--list`.

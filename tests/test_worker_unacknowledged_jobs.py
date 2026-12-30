@@ -13,12 +13,14 @@ import json
 import os
 import signal
 import threading
+import time
 
 import pytest
 import requests
 
 from scripts import worker
 from scripts.compute_coordinator import VALID_TRANSITIONS, JobState
+from tests.worker_clock import own_clock
 
 
 class Resp:
@@ -93,7 +95,7 @@ def coord(monkeypatch):
     monkeypatch.setattr(worker.requests, "post", c.post)
     monkeypatch.setattr(worker.requests, "get", c.get)
     c.slept = []
-    monkeypatch.setattr(worker.time, "sleep", c.slept.append)
+    own_clock(monkeypatch, sleep=c.slept.append)
     c.runs = []
 
     def execute(job, _url):
@@ -163,8 +165,7 @@ def test_a_job_that_no_longer_exists_is_not_run(coord):
 @pytest.mark.unit
 def test_a_start_that_is_never_accepted_gives_up_without_running(coord, monkeypatch):
     now = {"t": 0.0}
-    monkeypatch.setattr(worker.time, "monotonic", lambda: now["t"])
-    monkeypatch.setattr(worker.time, "sleep", lambda s: now.__setitem__("t", now["t"] + s))
+    own_clock(monkeypatch, monotonic=lambda: now["t"], sleep=lambda s: now.__setitem__("t", now["t"] + s))
     coord.always["start"] = 500
     assert run(coord) is False
     assert coord.runs == [] and coord.job["state"] == "DISPATCHED"
@@ -329,6 +330,17 @@ def test_a_day_long_outage_neither_raises_nor_waits_longer(coord):
 
 
 @pytest.mark.unit
+def test_another_threads_sleep_is_not_the_workers(coord):
+    """Another test's leftover thread slept 30 s during the test above, which then failed in CI."""
+    other = threading.Thread(target=time.sleep, args=(0.001,))
+    other.start()
+    other.join()
+    assert coord.slept == []
+    coord.fail["complete"], coord.fail["get"] = [DOWN], [DOWN]
+    assert run(coord) is True and coord.slept == [1.0]
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("held, same", [
     ("2026-12-29T10:04:06.500000+00:00", True),
     ("2026-12-29T10:04:06.500000Z", True),
@@ -391,7 +403,7 @@ def test_the_drain_waits_for_an_unacknowledged_result(monkeypatch, tmp_path, res
     monkeypatch.setattr(worker.requests, "get", get)
     monkeypatch.setattr(worker, "execute_job", lambda job, _u: runs.append(job["id"]) or {"output": {}})
 
-    real_sleep = worker.time.sleep
+    real_sleep = time.sleep
     seen: list[tuple] = []
 
     def sleep(_seconds):
@@ -413,7 +425,7 @@ def test_the_drain_waits_for_an_unacknowledged_result(monkeypatch, tmp_path, res
             raise KeyboardInterrupt
         real_sleep(0.01)
 
-    monkeypatch.setattr(worker.time, "sleep", sleep)
+    own_clock(monkeypatch, sleep=sleep)
     try:
         worker.main()
     finally:

@@ -1,0 +1,19 @@
+{
+  "kind": "immutable-accession-filing-document",
+  "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000101/nvda-20261025.htm",
+  "accession": "0001045810-26-000101",
+  "accepted_at": "2026-12-09T16:41:29",
+  "accepted_at_zone": "not stated by EDGAR; US Eastern fits last_modified",
+  "retrieved_at_utc": "2026-12-29T23:05:30Z",
+  "status": 200,
+  "last_modified": "Wed, 09 Dec 2026 21:41:54 GMT",
+  "user_agent": "generic client name without contact details",
+  "filename": "nvda-20261025.htm.gz",
+  "sha256": "09d9f5be348132d9ace40504a0b98f7f3258fa8725159a838fce4b42af80e2d4",
+  "bytes": 1665600,
+  "downloaded_sha256": "75341e59571aea45ae781f3ee2f038b32e84367feba220f84b5acb336c47c2c1",
+  "downloaded_bytes": 1666073,
+  "removed": "473 bytes that the SEC's web server adds to every page view: three script tags and one tracking pixel. What is left has exactly the size that EDGAR's filing index lists for this document.",
+  "storage_encoding": "gzip",
+  "stored_bytes": 121223
+}

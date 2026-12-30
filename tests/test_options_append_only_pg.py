@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -250,6 +251,13 @@ def test_real_capture_registration_clock_qualifies_exact_spot_receipt(scratch, m
     # and downgrade-only tests still exercise their original schema.
     _run(engine, "upgrade", "migrations.versions.options_contract_clocks_20261114")
     now = datetime.now(timezone.utc)
+    # The writer refuses a quote from another UTC day, as it should. Keep the
+    # quote and the capture on one day: start after a midnight that is seconds
+    # away, and never date the quote before the day began.
+    midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), timezone.utc)
+    if (midnight - now).total_seconds() < 30:
+        time.sleep((midnight - now).total_seconds() + 0.1)
+        now = datetime.now(timezone.utc)
     local = now.astimezone(policy._NY)
     real_session = (market_calendar.is_market_open(local.date())
                     and local.hour >= 10
@@ -264,7 +272,8 @@ def test_real_capture_registration_clock_qualifies_exact_spot_receipt(scratch, m
         monkeypatch.setattr(options, "is_market_open", lambda day: True)
         monkeypatch.setattr(market_calendar, "is_market_open", lambda day: True)
     monkeypatch.setattr(options.time, "sleep", lambda seconds: None)
-    quote_at = (now - timedelta(minutes=2)).replace(microsecond=0)
+    quote_at = max(now - timedelta(minutes=2),
+                   now.replace(hour=0, minute=0, second=0)).replace(microsecond=0)
 
     class SyntheticProvider(_Yahoo):
         provider = "cboe"
