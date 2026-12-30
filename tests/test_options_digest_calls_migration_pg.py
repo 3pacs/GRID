@@ -154,8 +154,20 @@ def test_track_record_queries_run_on_postgres(scratch):
         conn.execute(text("INSERT INTO options_snapshots VALUES "
                           "('OMER', :d, DATE '2027-01-15', 'put', 17, 1.6, 2.0)"),
                      {"d": datetime.now(timezone.utc).date()})
+        # Settlement prices the expiry session only (evaluation/prices.py, "One
+        # session's close"): BEAM's 2026-10-16 completed close. The day before's
+        # capture is there to show it is not used.
+        conn.execute(text("CREATE TABLE source_catalog (id SERIAL PRIMARY KEY, name TEXT NOT NULL)"))
+        conn.execute(text("CREATE TABLE raw_series (id BIGSERIAL PRIMARY KEY, series_id TEXT NOT NULL, "
+                          "source_id INTEGER NOT NULL REFERENCES source_catalog (id), obs_date DATE NOT NULL, "
+                          "value DOUBLE PRECISION, pull_timestamp TIMESTAMPTZ NOT NULL, "
+                          "pull_status TEXT NOT NULL, raw_payload JSONB)"))
+        tiingo = conn.execute(text("INSERT INTO source_catalog (name) VALUES ('TIINGO') RETURNING id")).scalar()
+        conn.execute(text("INSERT INTO raw_series (series_id, source_id, obs_date, value, pull_timestamp, "
+                          "pull_status) VALUES ('YF:BEAM:close', :src, DATE '2026-10-16', 20.0, "
+                          "TIMESTAMPTZ '2026-10-16 22:30:00+00', 'SUCCESS')"), {"src": tiingo})
         conn.execute(text("INSERT INTO options_daily_signals VALUES "
-                          "('BEAM', DATE '2026-10-15', 20.0)"))
+                          "('BEAM', DATE '2026-10-15', 25.0)"))
     hx._persist_calls(scratch, "run-1", [
         _row(),
         _row(ticker="BEAM", contract={"strike": 27.0, "bid": 1.0, "ask": 1.2,
@@ -169,4 +181,5 @@ def test_track_record_queries_run_on_postgres(scratch):
     assert by["OMER"]["return"] == pytest.approx(1.8 / 2.40 - 1)
     assert by["BEAM"]["status"] == "SETTLED"
     assert by["BEAM"]["return"] == pytest.approx(7.0 / 1.2 - 1)
+    assert (by["BEAM"]["priced_on"], by["BEAM"]["priced_basis"]) == (date(2026, 10, 16), "completed_close")
     assert rec["settled_hit_rate"] == 1.0
