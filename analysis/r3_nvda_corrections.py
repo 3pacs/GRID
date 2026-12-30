@@ -5,8 +5,10 @@ records in prose. This module turns them into one machine-readable file and a re
 the ledger with the safe corrections applied.
 
 A correction is applied only when the flag was re-checked, the re-check agreed, and the finding gives
-one clear replacement. Every other flag stays attached to its record as a note, with its status.
-No person has reviewed the ledger, the flags or these replacements, and the output says so.
+one clear replacement. If the finding raises more than was changed, the record is only partially applied
+and names the fields still in dispute. Every other flag stays attached as a note, with its status.
+No person has reviewed the ledger, the flags or these replacements, and every exported record says so.
+This checks the ledger against the critic's report, not against the filings again.
 
 Offline: it reads pinned repository files only.
 """
@@ -16,6 +18,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import copy
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -35,20 +38,22 @@ from analysis.r3_nvda_ledger import (
 
 SCHEMA = "r3-nvda-ledger-corrections/1"
 #: First build. A replay of any earlier decision must read the frozen ledger instead.
-BUILT_AT = "2026-12-30T01:44:26Z"
+BUILT_AT = "2026-12-30T01:50:33Z"
 CRITIC_PATH = Path("docs/research/r3-nvda/critic-pass2-20261125.md")
 CRITIC_SHA256 = "676dcd305f674109e0741a91a4f3ce2b9b0351e7b379aedb0735c6026662653b"
 CORRECTIONS_PATH = Path("docs/research/r3-nvda/ledger-corrections-v1.json")
 
 APPLIED = "applied"
+PARTIAL = "partially_applied"
 NOTED = "rechecked_not_applied"
 COUNTED = "counted_line_not_applied"
 NOT_RECHECKED = "not_rechecked"
 DISPUTED = "recheck_disagrees"
 UNVERIFIABLE = "unverifiable"
 MEANING = {
-    APPLIED: "Re-checked, the re-check agreed, and the finding names a clear replacement. The reader applies "
-    "the listed changes; the finding may raise further points that are not applied.",
+    APPLIED: "Re-checked, the re-check agreed, and every point of the finding is covered by the listed changes.",
+    PARTIAL: "Re-checked and agreed, and the listed changes are made, but the finding disputes more. "
+    "unresolved_fields names what is still wrong or missing.",
     NOTED: "Re-checked and agreed, but the finding names no single replacement value. Shown as a note.",
     COUNTED: "A line in the counted total. Checked one by one, but the outcome was not recorded per line. "
     "Shown as a note; no value is disputed.",
@@ -61,11 +66,26 @@ REVIEW = {
     "statement": "No person has reviewed the ledger, the flags or these replacements. Both critics are AI models.",
 }
 
+NO_FLAG = "no_flag"
+#: Ask for this to read the corrections as they stand now, for review.
+CURRENT_REVIEW = "current_review"
+
 #: Fields a correction may change. The amounts of counted lines can never change here.
-FIELDS = ("record_kind", "fiscal_period", "circularity", "conditions", "currency", "basis", "value")
+FIELDS = ("record_kind", "fiscal_period", "circularity", "conditions", "currency", "units", "basis", "value")
 _NO_CURRENCY = {"currency": None}
 _NOT_CASH_OR_BALANCE = {"basis": "unknown"}
 _FACT = {"record_kind": "financial_fact"}
+
+
+def _target(condition: str) -> dict[str, Any]:
+    """A target or guidance: something the company announced, not an amount it realized."""
+    return {"record_kind": "event", "basis": "unknown", "conditions": [condition]}
+
+
+def _holding(value: float) -> dict[str, Any]:
+    """A 13F market value: whole dollars in the filing, stated here in millions, the schema's unit."""
+    return {**_FACT, "value": value, "units": "millions"}
+
 
 #: Replacements stated by a re-checked finding. "conditions" adds to the record's own list.
 REPLACEMENTS: dict[str, dict[str, Any]] = {
@@ -77,7 +97,10 @@ REPLACEMENTS: dict[str, dict[str, Any]] = {
     "health-openai-msft-24pct-funding": _NO_CURRENCY,
     "health-spacex-customer-b-concentration": _NO_CURRENCY,
     "health-spacex-nameplate-1.7gw": _NO_CURRENCY,
-    "health-softbank-financial-policy": {**_NO_CURRENCY, "basis": "unknown"},
+    "health-softbank-financial-policy": {
+        **_target("policy ceiling: below 25% in normal times, 35% in extraordinary ones; actual figure 15.9%"),
+        **_NO_CURRENCY,
+    },
     # Accrual figures, face values, targets and undrawn capacity are neither cash flow nor balance sheet.
     # The schema has no label for them, so they take its neutral one.
     "health-anthropic-amazon-notes-6.2b": _NOT_CASH_OR_BALANCE,
@@ -88,7 +111,7 @@ REPLACEMENTS: dict[str, dict[str, Any]] = {
     "health-oracle-8k-20261104-equity": {**_NOT_CASH_OR_BALANCE, "fiscal_period": "2026-11-04"},
     "health-oracle-8k-20261104-notes": _NOT_CASH_OR_BALANCE,
     "health-oracle-424b2-undrawn-capacity": _NOT_CASH_OR_BALANCE,
-    "health-coreweave-fy26-capex-guide": _NOT_CASH_OR_BALANCE,
+    "health-coreweave-fy26-capex-guide": _target("non-binding guidance; low end of $37-39B"),
     "health-coreweave-q3-adjusted-operating-income": _NOT_CASH_OR_BALANCE,
     "health-coreweave-q3-interest-expense": _NOT_CASH_OR_BALANCE,
     "health-coreweave-q3-revenue": _NOT_CASH_OR_BALANCE,
@@ -103,24 +126,39 @@ REPLACEMENTS: dict[str, dict[str, Any]] = {
     "health-oracle-10q-q1fy27-operating-income": _NOT_CASH_OR_BALANCE,
     "health-softbank-loan-using-openai-shares": {"basis": "cash_flow"},
     # Holdings and money already spent or received are facts, not commitments.
-    "nvda-10q-q2fy27-h1-equity-purchases": _FACT,
-    "nvda-13f-20260630-coreweave": _FACT,
-    "nvda-13f-20260630-intel": _FACT,
-    "nvda-13f-20260630-spacex": _FACT,
-    "nvda-13g-20260713-nebius-9.3pct": _FACT,
+    "nvda-10q-q2fy27-h1-equity-purchases": {**_FACT, "value": -42404},
+    "nvda-13f-20260630-coreweave": {**_holding(4699.617158), "circularity": "unknown"},
+    "nvda-13f-20260630-intel": {**_holding(29989.261126), "basis": "unknown"},
+    "nvda-13f-20260630-spacex": {**_holding(20975.594582), "basis": "unknown"},
+    "nvda-13g-20260713-nebius-9.3pct": {**_FACT, "circularity": "unknown"},
     "oracle-q1fy27-customer-prepayments-11.4b": {**_FACT, "basis": "cash_flow"},
     # Periods the finding states.
     "health-amzn-10q-openai-aws-commitment": {"fiscal_period": "Q1 2026"},
     "health-googl-10q-equity-raise": {"fiscal_period": "Q2 2026"},
-    "health-oracle-investorday-fcf-timeline": {"fiscal_period": "FY2029 (ended 2029-05-31)"},
-    "health-oracle-investorday-funding-cap": {"fiscal_period": "FY2027-FY2030", "basis": "unknown"},
-    "health-oracle-investorday-net-debt-target": {"fiscal_period": "FY2029"},
+    "health-oracle-investorday-fcf-timeline": {
+        **_target("company target of $30B or more, non-GAAP and forward-looking; not realized cash flow"),
+        "fiscal_period": "FY2029 (ended 2029-05-31)",
+    },
+    "health-oracle-investorday-funding-cap": {
+        **_target("forward-looking cap on capital raising, excluding refinancing; not realized cash flow"),
+        "fiscal_period": "FY2027-FY2030",
+    },
+    "health-oracle-investorday-net-debt-target": {
+        "record_kind": "event",
+        "fiscal_period": "FY2029",
+        "conditions": ["forward-looking target: net debt below 3.5 times adjusted EBITDA; not a measured ratio"],
+        "value": None,
+    },
     "health-nebius-nvidia-prefunded-warrants": {"fiscal_period": "Q1 2026"},
     "health-nscale-anthropic-financing-not-committed": {"fiscal_period": None},
     "health-nscale-microsoft-sow-terminated": {"fiscal_period": None},
     "health-nscale-use-of-proceeds": {"fiscal_period": None},
-    "health-nscale-convertible-loan-notes": {"fiscal_period": "Q3 2026"},
-    "health-coreweave-q4-interest-guide": {"fiscal_period": "Q4 2026 (ending 2026-12-31)"},
+    "health-nscale-convertible-loan-notes": {"fiscal_period": "Q3 2026", "basis": "unknown"},
+    "health-coreweave-q4-interest-guide": {
+        "record_kind": "event",
+        "fiscal_period": "Q4 2026 (ending 2026-12-31)",
+        "conditions": ["guidance; low end of $1.05-1.15B"],
+    },
     "health-coreweave-2026-high-yield-pricing": {"fiscal_period": "Q2 2026", "basis": "unknown"},
     "health-coreweave-nvidia-private-placement-2026": {"fiscal_period": "Q1 2026 (ended 2026-03-31)"},
     "health-softbank-sb7-loss": {"fiscal_period": "H1 FY2026 (six-month period ended 2026-09-30)"},
@@ -146,11 +184,42 @@ REPLACEMENTS: dict[str, dict[str, Any]] = {
         "conditions": ["about $34.9B of the Lambda total is currently terminable by either party"]
     },
     "sbenergy-s1a-nvda-3.0b": {
-        "conditions": ["$1.5B private placement is contingent on the IPO closing; $1.5B already prepaid settles at the IPO"]
+        "circularity": "unknown",
+        "conditions": ["$1.5B private placement is contingent on the IPO closing; $1.5B already prepaid settles at the IPO"],
     },
     # Labels and one value the finding replaces outright.
     "nvda-10q-q2fy27-public-warrants-received": {"circularity": "unknown"},
     "health-openai-crwv-credit-risk": {"value": None},
+}
+
+_13F_OPEN = ("source.quote", "source.published_at", "fiscal_period", "issuer")
+#: What the finding still disputes after the changes above, by ledger field.
+UNRESOLVED: dict[str, tuple[str, ...]] = {
+    "health-amzn-10q-openai-aws-commitment": ("timing",),
+    "googl-q3-2026-tpu-repurchase-guarantees": ("source.quote",),
+    "health-googl-10q-2026-notes": ("conditions",),
+    "health-oracle-10k-fy26-revolver-cp": ("conditions",),
+    "health-oracle-investorday-net-debt-target": ("amount.value", "amount.units", "source.quote"),
+    "health-nebius-citi-364-day-facility": ("fiscal_period", "source.published_at"),
+    "health-nebius-nvidia-prefunded-warrants": ("source.published_at",),
+    "health-nebius-q3-customer-concentration": ("conditions", "source.published_at"),
+    "health-nscale-convertible-loan-notes": ("conditions",),
+    "health-nscale-use-of-proceeds": ("conditions",),
+    "health-oracle-424b2-undrawn-capacity": ("source.published_at",),
+    "nvda-13f-20260630-coreweave": _13F_OPEN,
+    "nvda-13f-20260630-intel": _13F_OPEN,
+    "nvda-13f-20260630-spacex": _13F_OPEN,
+    "health-softbank-loan-using-openai-shares": ("conditions",),
+    "health-spacex-nameplate-1.7gw": ("source.published_at",),
+    "nvda-13g-20260713-nebius-9.3pct": ("source.quote",),
+    "health-softbank-sb7-loss": ("conditions",),
+    "health-coreweave-2026-high-yield-pricing": ("conditions",),
+    "health-coreweave-q3-customer-concentration": ("conditions",),
+    "health-nebius-q3-operating-income-vs-interest": ("unknowns",),
+    "anthropic-s1a-nvda-private-placement": ("amount.value",),
+    "health-anthropic-amazon-notes-6.2b": ("unknowns",),
+    "sbenergy-s1a-nvda-3.0b": ("issuer", "source.doc_type"),
+    "oracle-q1fy27-customer-prepayments-11.4b": ("dedup_group", "source.quote"),
 }
 
 
@@ -192,7 +261,7 @@ def parse_flags(critic: str) -> list[dict[str, Any]]:
 def _holder(record: dict[str, Any], field: str) -> dict[str, Any]:
     if field not in FIELDS:
         raise ValueError(f"field cannot be corrected: {field}")
-    return record["amount"] if field in ("currency", "basis", "value") else record
+    return record["amount"] if field in ("currency", "units", "basis", "value") else record
 
 
 def _pinned(raw: bytes, sha256: str | None, name: str) -> bytes:
@@ -206,6 +275,19 @@ def _records(ledger_raw: bytes) -> list[dict[str, Any]]:
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
+def _open_fields(record: dict[str, Any], fields: tuple[str, ...], wanted: dict[str, Any]) -> list[str]:
+    """Check the names of disputed fields. A disputed number must have been withheld, not left standing."""
+    for name in fields:
+        node: Any = record
+        for part in name.split("."):
+            if part not in node:
+                raise ValueError(f"{record['id']}: no field {name}")
+            node = node[part]
+    if "amount.value" in fields and wanted.get("value", record["amount"]["value"]) is not None:
+        raise ValueError(f"{record['id']}: a disputed amount must be withheld")
+    return list(fields)
+
+
 def build(ledger_raw: bytes, critic_raw: bytes) -> dict[str, Any]:
     """The corrections file, from the frozen ledger and the critic's report."""
     by_id = {record["id"]: record for record in _records(ledger_raw)}
@@ -215,8 +297,10 @@ def build(ledger_raw: bytes, critic_raw: bytes) -> dict[str, Any]:
         raise ValueError("flags must name distinct ledger records")
     if not set(REPLACEMENTS) <= set(ids):
         raise ValueError("a replacement has no flag behind it")
+    if not set(UNRESOLVED) <= set(REPLACEMENTS):
+        raise ValueError("only a changed record can be partially applied")
     for flag in flags:
-        flag["changes"] = []
+        flag["changes"], flag["unresolved_fields"] = [], []
         wanted = REPLACEMENTS.get(flag["id"])
         if wanted is None:
             continue
@@ -229,7 +313,8 @@ def build(ledger_raw: bytes, critic_raw: bytes) -> dict[str, Any]:
             if before == after:
                 raise ValueError(f"{flag['id']}: {field} already has this value")
             flag["changes"].append({"field": field, "before": before, "after": after})
-        flag["status"] = APPLIED
+        flag["unresolved_fields"] = _open_fields(record, UNRESOLVED.get(flag["id"], ()), wanted)
+        flag["status"] = PARTIAL if flag["unresolved_fields"] else APPLIED
     count = Counter(flag["status"] for flag in flags)
     return {
         "schema": SCHEMA,
@@ -247,21 +332,28 @@ def build(ledger_raw: bytes, critic_raw: bytes) -> dict[str, Any]:
     }
 
 
-def apply(records: list[dict[str, Any]], corrections: dict[str, Any]) -> list[dict[str, Any]]:
-    """Copies of the records with applied corrections made and every flag attached as ``correction``."""
+def _apply(records: list[dict[str, Any]], corrections: dict[str, Any]) -> list[dict[str, Any]]:
+    """Copies of the records with corrections made. Each says where it stands in ``correction``, also without a flag."""
     if corrections.get("schema") != SCHEMA:
         raise ValueError("unsupported corrections schema")
     out = copy.deepcopy(records)
     by_id = {record["id"]: record for record in out}
+    # On every record, so a single exported line can't pass for a reviewed fact.
+    overlay = {key: corrections[key] for key in ("schema", "built_at", "inputs")}
+    overlay.update(person_reviewed=False, reviewers="AI models only", verified_fact=False)
+    for record in out:
+        record["correction"] = {**overlay, "status": NO_FLAG, "unresolved_fields": []}
     seen: set[str] = set()
     for flag in corrections["flags"]:
         rid, status, changes = flag["id"], flag["status"], flag["changes"]
         if rid not in by_id or rid in seen:
             raise ValueError(f"{rid}: unknown or repeated record")
         seen.add(rid)
-        if status not in MEANING or bool(changes) != (status == APPLIED):
+        if status not in MEANING or bool(changes) != (status in (APPLIED, PARTIAL)):
             raise ValueError(f"{rid}: only applied flags may carry changes")
         record = by_id[rid]
+        if bool(flag["unresolved_fields"]) != (status == PARTIAL):
+            raise ValueError(f"{rid}: only a partially applied flag names unresolved fields")
         if changes and record["counted"]:
             raise ValueError(f"{rid}: a counted line cannot be changed here")
         for change in changes:
@@ -269,18 +361,31 @@ def apply(records: list[dict[str, Any]], corrections: dict[str, Any]) -> list[di
             if holder[change["field"]] != change["before"]:
                 raise ValueError(f"{rid}: {change['field']} is not what the correction expects")
             holder[change["field"]] = copy.deepcopy(change["after"])
-        record["correction"] = {key: flag[key] for key in ("status", "checks", "finding", "recheck", "changes")}
+        record["correction"].update({key: value for key, value in flag.items() if key != "id"})
     return out
 
 
-def load_corrected(root: Path = REPO) -> dict[str, Any]:
-    """The frozen ledger with its corrections, revalidated, plus what is still open."""
+def _instant(text: str) -> datetime:
+    when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if when.tzinfo is None:
+        raise ValueError("as_of needs a time zone")
+    return when.astimezone(timezone.utc)
+
+
+def load_corrected(*, as_of: str, root: Path = REPO) -> dict[str, Any]:
+    """The frozen ledger with its corrections, revalidated, plus what is still open.
+
+    ``as_of`` is CURRENT_REVIEW or the instant of the decision being served. The corrections did not
+    exist before BUILT_AT, so an earlier instant is refused: read the frozen ledger for that.
+    """
+    if as_of != CURRENT_REVIEW and _instant(as_of) < _instant(BUILT_AT):
+        raise ValueError(f"corrections did not exist at {as_of} (built {BUILT_AT}); read the frozen ledger")
     corrections = json.loads((root / CORRECTIONS_PATH).read_text(encoding="utf-8"))
     ledger_raw, critic_raw = (root / LEDGER_PATH).read_bytes(), (root / CRITIC_PATH).read_bytes()
     if corrections != build(ledger_raw, critic_raw):
         raise ValueError("corrections file differs from a fresh build")
     frozen = _records(ledger_raw)
-    records = apply(frozen, corrections)
+    records = _apply(frozen, corrections)
     problems = validate_ledger(records, FREEZE_CUTOFF, LEDGER_BUILT_AT)
     if problems:
         raise ValueError(f"corrected ledger is not valid: {problems[:3]}")
@@ -289,6 +394,10 @@ def load_corrected(root: Path = REPO) -> dict[str, Any]:
         if before[key] != after[key]:
             raise ValueError("a correction moved the counted total")
     return {
+        "schema": corrections["schema"],
+        "built_at": corrections["built_at"],
+        "inputs": corrections["inputs"],
+        "as_of": as_of,
         "records": records,
         "review": corrections["review"],
         "status_counts": corrections["status_counts"],
@@ -305,11 +414,14 @@ def main(argv: list[str] | None = None) -> int:
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--build", action="store_true", help="print a fresh corrections file")
     mode.add_argument("--records", action="store_true", help="print the corrected records as JSON Lines")
+    ap.add_argument("--as-of", help=f"'{CURRENT_REVIEW}' or an instant with time zone; needed except with --build")
     args = ap.parse_args(argv)
     if args.build:
         sys.stdout.write(render(build((REPO / LEDGER_PATH).read_bytes(), (REPO / CRITIC_PATH).read_bytes())))
         return 0
-    result = load_corrected()
+    if args.as_of is None:
+        ap.error("--as-of is required")
+    result = load_corrected(as_of=args.as_of)
     if args.records:
         for record in result["records"]:
             print(json.dumps(record, ensure_ascii=False, sort_keys=True))

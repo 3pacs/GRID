@@ -2,4 +2,5 @@
   - Change: `analysis/r3_nvda_corrections.py`, `docs/research/r3-nvda/ledger-corrections-v1.json`, `docs/research/r3-nvda/ledger-corrections-v1.md`, `tests/test_r3_nvda_corrections.py`.
   - Unchanged: frozen ledger v2, scenarios, critic report, desk report. No fetch, database, schedule or live reader.
   - Verified: the file reproduces from pinned bytes; the corrected ledger passes the ledger's own validator; the counted total stays 542.4.
-  - Left: 81 flags nobody has re-checked, and no person has reviewed the ledger.
+  - Review fixes: partly corrected records name their open fields; targets are events; every exported record carries its version and review status; an earlier `as_of` is refused.
+  - Left: 25 partly applied records with open fields, 81 flags nobody has re-checked, and no person has reviewed the ledger.
