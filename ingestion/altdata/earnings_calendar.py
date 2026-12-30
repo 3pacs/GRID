@@ -26,6 +26,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from ingestion.av_transcript_plan import EARNINGS_CALENDAR_REAL_ROW_SQL
 from ingestion.base import BasePuller
 
 
@@ -581,9 +582,10 @@ def get_upcoming_earnings(engine: Engine, days_ahead: int = 30) -> list[dict]:
         rows = conn.execute(text("""
             SELECT ticker, earnings_date, fiscal_quarter,
                    eps_estimate, revenue_estimate, reported
-            FROM earnings_calendar
+            FROM earnings_calendar ec
             WHERE earnings_date >= CURRENT_DATE
               AND earnings_date <= :cutoff
+            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
             ORDER BY earnings_date ASC, ticker ASC
         """), {"cutoff": cutoff}).fetchall()
 
@@ -617,9 +619,10 @@ def get_recent_earnings(engine: Engine, days_back: int = 30) -> list[dict]:
                    eps_estimate, eps_actual, eps_surprise_pct,
                    revenue_estimate, revenue_actual, revenue_surprise_pct,
                    classification
-            FROM earnings_calendar
+            FROM earnings_calendar ec
             WHERE reported = TRUE
               AND earnings_date >= :cutoff
+            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
             ORDER BY earnings_date DESC, ticker ASC
         """), {"cutoff": cutoff}).fetchall()
 
@@ -657,8 +660,9 @@ def get_earnings_history(engine: Engine, ticker: str, limit: int = 20) -> list[d
                    eps_estimate, eps_actual, eps_surprise_pct,
                    revenue_estimate, revenue_actual, revenue_surprise_pct,
                    classification, reported
-            FROM earnings_calendar
+            FROM earnings_calendar ec
             WHERE ticker = :ticker
+            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
             ORDER BY earnings_date DESC
             LIMIT :lim
         """), {"ticker": ticker, "lim": limit}).fetchall()

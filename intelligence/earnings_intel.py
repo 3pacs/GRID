@@ -34,6 +34,7 @@ from evaluation.prices import (
     session_has_closed,
     session_on_or_before,
 )
+from ingestion.av_transcript_plan import EARNINGS_CALENDAR_REAL_ROW_SQL
 from store.options_age import options_window
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
@@ -154,6 +155,7 @@ def get_earnings_calendar(engine: Engine, days_ahead: int = 30) -> list[dict]:
                 ON ec.ticker = ep.ticker AND ec.earnings_date = ep.earnings_date
             WHERE ec.earnings_date >= CURRENT_DATE
               AND ec.earnings_date <= :cutoff
+            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
             ORDER BY ec.earnings_date ASC, ec.ticker ASC
         """), {"cutoff": cutoff}).fetchall()
 
@@ -214,8 +216,9 @@ def analyze_earnings_surprise(engine: Engine, ticker: str) -> dict:
             SELECT earnings_date, eps_estimate, eps_actual, eps_surprise_pct,
                    revenue_estimate, revenue_actual, revenue_surprise_pct,
                    classification
-            FROM earnings_calendar
+            FROM earnings_calendar ec
             WHERE ticker = :ticker AND reported = TRUE
+            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
             ORDER BY earnings_date DESC LIMIT 1
         """), {"ticker": ticker}).fetchone()
 
@@ -234,8 +237,9 @@ def analyze_earnings_surprise(engine: Engine, ticker: str) -> dict:
         # Historical surprise pattern for this ticker
         history = conn.execute(text("""
             SELECT eps_surprise_pct, classification
-            FROM earnings_calendar
+            FROM earnings_calendar ec
             WHERE ticker = :ticker AND reported = TRUE
+            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
             ORDER BY earnings_date DESC LIMIT 12
         """), {"ticker": ticker}).fetchall()
 
@@ -308,8 +312,9 @@ def predict_earnings_reaction(engine: Engine, ticker: str) -> dict:
         # Check upcoming earnings date
         upcoming = conn.execute(text("""
             SELECT earnings_date, eps_estimate, revenue_estimate
-            FROM earnings_calendar
+            FROM earnings_calendar ec
             WHERE ticker = :ticker AND earnings_date >= CURRENT_DATE
+            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
             ORDER BY earnings_date ASC LIMIT 1
         """), {"ticker": ticker}).fetchone()
 
@@ -322,8 +327,9 @@ def predict_earnings_reaction(engine: Engine, ticker: str) -> dict:
         # ── Signal 1: Historical surprise pattern ──
         hist = conn.execute(text("""
             SELECT eps_surprise_pct, classification
-            FROM earnings_calendar
+            FROM earnings_calendar ec
             WHERE ticker = :ticker AND reported = TRUE
+            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
             ORDER BY earnings_date DESC LIMIT 8
         """), {"ticker": ticker}).fetchall()
 
@@ -885,6 +891,7 @@ def _score_pending_predictions(engine: Engine) -> int:
             WHERE ep.verdict = 'pending'
               AND ec.reported = TRUE
               AND ep.earnings_date <= CURRENT_DATE
+            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
         """)).fetchall()
 
     for p in pending:

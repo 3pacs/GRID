@@ -15,6 +15,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from ingestion.av_transcript_plan import EARNINGS_CALENDAR_REAL_ROW_SQL
 from intelligence.causation_core import (
     CausalLink,
     CausalChain,
@@ -778,9 +779,10 @@ def _search_upstream_by_type(
                     text(
                         "SELECT earnings_date, eps_estimate, eps_actual, "
                         "       eps_surprise_pct, classification "
-                        "FROM earnings_calendar "
+                        "FROM earnings_calendar ec "
                         "WHERE ticker = :ticker "
                         "AND earnings_date BETWEEN :wstart AND :before "
+                        + EARNINGS_CALENDAR_REAL_ROW_SQL +
                         "ORDER BY earnings_date DESC "
                         "LIMIT 3"
                     ),

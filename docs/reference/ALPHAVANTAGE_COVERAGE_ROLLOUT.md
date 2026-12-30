@@ -342,3 +342,17 @@ rejects legacy rows; `event_sequence` and `causal_links` withhold earnings rows.
   `--apply --run-tag TAG` appends one record per row to `earnings_event_supersessions`
   (created if absent, `ON CONFLICT DO NOTHING`). It never updates or deletes
   `earnings_events` and never rewrites a record. Readers do not depend on that table.
+
+## Guessed dates in readers, 2026-12-30 (#1960)
+
+Replaces the reader rule of 2026-11-21 above. A legacy row's date is a guessed quarter end,
+so no reader may use it as a date, with or without a verified twin.
+
+- `AV_TRANSCRIPT_DATED_SQL` replaces `AV_TRANSCRIPT_NOT_SUPERSEDED_SQL` in
+  `gem_hunter/cross_class.py` and `gem_hunter/gem_rules.py`: every legacy row is dropped.
+- `intelligence/catalyst_aggregator.py` no longer reads `earnings_events`. A filing already
+  made is never an upcoming earnings date.
+- `EARNINGS_CALENDAR_REAL_ROW_SQL` drops the copies that the old mirror left in
+  `earnings_calendar` (reported, no figure, no provider answer). The stored rows are unchanged.
+- The cross-class filings score takes a receipt cutoff, `known_at`: `asof_ts` by default, now
+  for the live gate.

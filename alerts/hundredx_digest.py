@@ -728,7 +728,7 @@ def _catalyst_before_expiry(engine: Engine, ticker: str, today: date, expiry: da
     events = [e for e in events if e.ticker]
     if not events:
         return {"status": "none_on_file",
-                "detail": "earnings_calendar, earnings_events, catalyst_calendar checked"}
+                "detail": "earnings_calendar, catalyst_calendar checked"}
     e = events[0]
     return {"status": "found", "type": e.event_type, "date": e.event_date.isoformat(),
             "source": e.source, "notes": e.notes}
