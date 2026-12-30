@@ -15,6 +15,7 @@ from loguru import logger as log
 _lock = threading.Lock()
 _model: Any = None
 _model_version: str | None = None
+_model_context: int | None = None
 
 
 def get_timesfm_model(
@@ -30,7 +31,7 @@ def get_timesfm_model(
     Returns:
         (model, version_string)
     """
-    global _model, _model_version
+    global _model, _model_version, _model_context
 
     if _model is not None:
         return _model, _model_version  # type: ignore[return-value]
@@ -55,9 +56,18 @@ def get_timesfm_model(
 
         _model = model
         _model_version = version
+        _model_context = context_len
         log.info("Shared TimesFM loaded: {v}", v=version)
 
         return _model, _model_version
+
+
+def loaded_context_length() -> int | None:
+    """The context length the shared model was loaded with, None before a load.
+
+    Later callers get the same model whatever context they ask for.
+    """
+    return _model_context
 
 
 def _try_load_v25(

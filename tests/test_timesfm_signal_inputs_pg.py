@@ -1,21 +1,30 @@
-"""inference/timesfm_service.py feeds TimesFM one current value per day (R1, #1084).
+"""inference/timesfm_service.py: what TimesFM reads, and which forecasts count (R1, #1084).
 
 ``resolved_series`` holds one row per pull of a day. ``_extract_signals`` used to
 return every one of them, rows retracted in ``resolved_series_retractions`` and
 days after today included, so a day pulled ten times read as ten days of history.
-Skips without PostgreSQL (``GRID_TEST_DB_URL``).
+
+Each full run is stored whole as one edition, and readers use the newest edition
+of the current method only. The old ``signal_forecasts`` table must have no say.
+The forecasts come from a stand-in model. Skips without PostgreSQL
+(``GRID_TEST_DB_URL``).
 """
 
 from __future__ import annotations
 
+import importlib.util
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from uuid import uuid4
 
+import numpy as np
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
+from analysis.thesis_scorer import _score_timesfm_consensus
 from inference import timesfm_service
+from timeseries import _model_pool
 
 _DDL = (
     """CREATE TABLE feature_registry (
@@ -30,8 +39,24 @@ _DDL = (
            retracted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), reason TEXT NOT NULL, run_tag TEXT NOT NULL,
            UNIQUE (feature_id, obs_date, vintage_date))""",
 )
+ROOT = Path(__file__).resolve().parents[1]
+MIGRATION = ROOT / "migrations/versions/signal_fc_editions_20261230.py"
+OLD_TABLE = ROOT / "migrations/add_signal_forecasts.sql"
 TODAY = datetime.now(timezone.utc).date()
 DAYS = [TODAY - timedelta(days=n) for n in range(80, 0, -1)]
+
+
+def _upgrade(conn) -> None:
+    """Run the real migration's upgrade() on this connection."""
+    pytest.importorskip("alembic")
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    spec = importlib.util.spec_from_file_location("signal_fc_editions_20261230", MIGRATION)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with Operations.context(MigrationContext.configure(conn)):
+        module.upgrade()
 
 
 @pytest.fixture()
@@ -44,6 +69,8 @@ def db(pg_engine: Engine):
         with engine.begin() as conn:
             for ddl in _DDL:
                 conn.execute(text(ddl))
+            conn.exec_driver_sql(OLD_TABLE.read_text(encoding="utf-8"))
+            _upgrade(conn)
         yield engine
     finally:
         engine.dispose()
@@ -78,7 +105,7 @@ def test_each_day_is_one_observation_with_its_newest_value(db):
     _put(db, fid, [(d, d, 100.0 + i) for i, d in enumerate(DAYS)])
     _put(db, fid, [(d, TODAY, 200.0 + i) for i, d in enumerate(DAYS)])
 
-    (signal,) = timesfm_service._extract_signals(db)
+    (signal,) = timesfm_service._extract_signals(db).signals
 
     assert signal["dates"] == DAYS
     assert signal["values"] == [200.0 + i for i in range(len(DAYS))]
@@ -92,7 +119,7 @@ def test_a_retracted_row_gives_way_to_the_row_under_it(db):
     _put(db, fid, [(DAYS[-1], TODAY, 42.0)])
     _retract(db, fid, DAYS[-1], TODAY)
 
-    (signal,) = timesfm_service._extract_signals(db)
+    (signal,) = timesfm_service._extract_signals(db).signals
 
     assert signal["values"] == [4500.0] * len(DAYS)
 
@@ -102,7 +129,7 @@ def test_a_day_with_only_retracted_rows_is_absent(db):
     _put(db, fid, [(d, d, 40.0) for d in DAYS])
     _retract(db, fid, DAYS[10], DAYS[10])
 
-    (signal,) = timesfm_service._extract_signals(db)
+    (signal,) = timesfm_service._extract_signals(db).signals
 
     assert signal["dates"] == DAYS[:10] + DAYS[11:]
 
@@ -114,8 +141,8 @@ def test_repeat_pulls_do_not_make_a_short_series_long_enough(db):
                    if d + timedelta(days=k) <= TODAY])
     _put(db, fid, [(d, TODAY + timedelta(days=30), 10.0) for d in short])
 
-    assert timesfm_service._extract_signals(db, min_length=len(short) + 1) == []
-    assert len(timesfm_service._extract_signals(db, min_length=len(short))) == 1
+    assert timesfm_service._extract_signals(db, min_length=len(short) + 1).signals == []
+    assert len(timesfm_service._extract_signals(db, min_length=len(short)).signals) == 1
 
 
 def test_only_eligible_features_unless_ids_are_given_and_batches_keep_them_apart(db, monkeypatch):
@@ -126,9 +153,9 @@ def test_only_eligible_features_unless_ids_are_given_and_batches_keep_them_apart
     for i, fid in enumerate([*fids, hidden]):
         _put(db, fid, [(d, d, float(i)) for d in DAYS])
 
-    got = timesfm_service._extract_signals(db)
+    got = timesfm_service._extract_signals(db).signals
     assert [(s["feature_id"], set(s["values"])) for s in got] == [(f, {float(i)}) for i, f in enumerate(fids)]
-    assert [s["feature_id"] for s in timesfm_service._extract_signals(db, feature_ids=[hidden, empty])] == [hidden]
+    assert [s["feature_id"] for s in timesfm_service._extract_signals(db, feature_ids=[hidden, empty]).signals] == [hidden]
 
 
 def test_days_after_today_are_not_history(db):
@@ -137,7 +164,185 @@ def test_days_after_today_are_not_history(db):
     _put(db, fid, [(d, d, 21.0) for d in DAYS])
     _put(db, fid, [(TODAY + timedelta(days=n), TODAY, 0.0) for n in range(1, 40)])
 
-    (signal,) = timesfm_service._extract_signals(db)
+    (signal,) = timesfm_service._extract_signals(db).signals
 
     assert signal["dates"] == DAYS
     assert signal["values"][-1] == 21.0
+
+
+def test_nan_and_infinite_values_are_left_out_and_counted(db):
+    fid = _feature(db, "xlb_full")
+    _put(db, fid, [(d, d, 100.0) for d in DAYS])
+    _put(db, fid, [(DAYS[0], TODAY, float("nan")), (DAYS[1], TODAY, float("inf"))])
+    read = timesfm_service._extract_signals(db)
+    assert read.nonfinite == 2
+    assert read.signals[0]["dates"] == DAYS[2:]
+    assert read.read_started_at <= read.read_finished_at
+    assert timesfm_service._extract_signals(db, min_length=len(DAYS)).withheld == {"xlb_full": "78 usable days, 80 needed"}
+
+
+# ── Editions ─────────────────────────────────────────────────────────
+
+
+class _Model:
+    """Forecasts a constant multiple of each series' last value."""
+
+    def __init__(self, factor: float = 1.1) -> None:
+        self.factor = factor
+        self.runs = 0
+
+    def forecast(self, horizon: int, inputs: list[np.ndarray]):
+        self.runs += 1
+        point = np.array([[a[-1] * self.factor] * horizon for a in inputs])
+        return point, np.repeat(point[:, :, None], 10, axis=2)
+
+
+@pytest.fixture()
+def model(monkeypatch) -> _Model:
+    fake = _Model()
+    monkeypatch.setattr(_model_pool, "_model", fake)
+    monkeypatch.setattr(_model_pool, "_model_version", timesfm_service.MODEL_VERSION)
+    monkeypatch.setattr(_model_pool, "_model_context", timesfm_service.DEFAULT_CONTEXT)
+    return fake
+
+
+def _long(engine: Engine, name: str) -> int:
+    fid = _feature(engine, name)
+    _put(engine, fid, [(d, d, 100.0) for d in DAYS])
+    return fid
+
+
+def _old_writer(engine: Engine, fid: int, name: str, direction: str = "DOWN") -> None:
+    """What a process on the release before this change writes."""
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO signal_forecasts (feature_id, feature_name, horizon, point_forecast, quantile_10, "
+            "quantile_50, quantile_90, last_observed, last_obs_date, forecast_start_date, direction, "
+            "expected_move_pct, confidence_band_pct, generated_at) "
+            "VALUES (:f, :n, 30, '{1}', '{1}', '{1}', '{1}', 1, :d, :d, :dir, -50, 1, NOW()) "
+            "ON CONFLICT (feature_id) DO UPDATE SET direction = EXCLUDED.direction, generated_at = NOW()"),
+            {"f": fid, "n": name, "d": TODAY, "dir": direction})
+
+
+def _count(engine: Engine, table: str) -> int:
+    with engine.connect() as conn:
+        return conn.execute(text(f'SELECT count(*) FROM "{table}"')).scalar_one()
+
+
+def test_a_fresh_old_row_neither_votes_nor_stops_the_first_new_run(db, model):
+    fid = _long(db, "aapl_full")
+    _old_writer(db, fid, "aapl_full")
+    before = timesfm_service.get_forecast_summary(db)
+    assert (before["total_forecasted"], before["consensus"], before["up_pct"]) == (0, "UNKNOWN", None)
+    assert timesfm_service.get_forecast(db, "aapl_full") is None
+    assert timesfm_service.get_forecasts_by_family(db, "equity") == []
+    assert _score_timesfm_consensus(db, 0.5)["status"] == "no_data"
+
+    assert len(timesfm_service.forecast_signals(db)) == 1
+    after = timesfm_service.get_forecast_summary(db)
+    assert after["direction_counts"] == {"UP": {"count": 1, "avg_move": 10.0, "avg_band": 0.0}}
+    assert after["edition"]["method"] == timesfm_service.INPUT_METHOD
+    assert after["edition"]["context"] == 512
+    assert _count(db, "signal_forecasts") == 1  # history stays
+
+
+def test_an_old_writer_after_the_new_run_changes_nothing(db, model):
+    fid = _long(db, "aapl_full")
+    timesfm_service.forecast_signals(db)
+    _old_writer(db, fid, "aapl_full")
+    assert timesfm_service.get_forecast_summary(db)["down_pct"] == 0
+    assert timesfm_service.get_forecast(db, "aapl_full")["direction"] == "UP"
+
+
+def test_a_feature_that_drops_out_is_named_and_loses_its_vote(db, model):
+    keep, drop = _long(db, "keep_full"), _long(db, "tga_drawdown")
+    timesfm_service.forecast_signals(db)
+    assert timesfm_service.get_forecast_summary(db)["total_forecasted"] == 2
+    for day in DAYS[:40]:
+        _retract(db, drop, day, day)
+    timesfm_service.forecast_signals(db, force=True)
+    summary = timesfm_service.get_forecast_summary(db)
+    assert summary["total_forecasted"] == 1
+    assert summary["without_forecast"] == {"tga_drawdown": "40 usable days, 64 needed"}
+    assert timesfm_service.get_forecast(db, "tga_drawdown") is None
+    assert timesfm_service.get_forecast(db, "keep_full")["feature_id"] == keep
+
+
+def test_eligibility_is_read_now_not_when_the_run_was_made(db, model):
+    gone = _long(db, "gone_full")
+    _long(db, "keep_full")
+    timesfm_service.forecast_signals(db)
+    with db.begin() as conn:
+        conn.execute(text("UPDATE feature_registry SET model_eligible = false WHERE id = :f"), {"f": gone})
+    _long(db, "new_full")
+    summary = timesfm_service.get_forecast_summary(db)
+    assert summary["total_forecasted"] == 1
+    assert summary["without_forecast"] == {"new_full": "not in the latest run"}
+    assert timesfm_service.get_forecast(db, "gone_full") is None
+    assert [f["feature_name"] for f in timesfm_service.get_forecasts_by_family(db, "equity")] == ["keep_full"]
+
+
+def test_a_run_that_fails_halfway_leaves_the_last_edition_whole(db, model, monkeypatch):
+    _long(db, "a_full")
+    bad = _long(db, "b_full")
+    timesfm_service.forecast_signals(db)
+    first = timesfm_service.get_forecast_summary(db)["edition"]["id"]
+    monkeypatch.setattr(model, "factor", 0.5)
+    with db.begin() as conn:  # the second forecast of the next run cannot be stored
+        conn.execute(text(f"ALTER TABLE signal_forecast_edition_values ADD CHECK (feature_id <> {bad} OR direction = 'UP')"))
+    with pytest.raises(Exception, match="violates check constraint"):
+        timesfm_service.forecast_signals(db, force=True)
+    summary = timesfm_service.get_forecast_summary(db)
+    assert (summary["edition"]["id"], summary["up_pct"], summary["total_forecasted"]) == (first, 100.0, 2)
+    assert _count(db, "signal_forecast_editions") == 1
+
+
+@pytest.mark.parametrize(("column", "value"), [
+    ("input_method", "every-stored-row/0"), ("model_version", "v1:x"), ("context_length", 2048), ("horizon", 7),
+])
+def test_an_edition_made_another_way_is_not_read(db, model, column, value):
+    _long(db, "a_full")
+    timesfm_service.forecast_signals(db)
+    with db.begin() as conn:
+        conn.execute(text(f"UPDATE signal_forecast_editions SET {column} = :v"), {"v": value})
+    assert timesfm_service.get_forecast_summary(db)["total_forecasted"] == 0
+    assert len(timesfm_service.forecast_signals(db)) == 1  # and does not count as fresh
+
+
+def test_a_fresh_edition_is_not_repeated_and_an_old_one_is_not_used(db, model):
+    _long(db, "a_full")
+    timesfm_service.forecast_signals(db)
+    assert timesfm_service.forecast_signals(db) == []
+    assert model.runs == 1
+    with db.begin() as conn:
+        conn.execute(text("UPDATE signal_forecast_editions SET generated_at = NOW() - INTERVAL '25 hours'"))
+    assert timesfm_service.get_forecast_summary(db)["consensus"] == "UNKNOWN"
+    assert timesfm_service.get_forecast(db, "a_full") is None
+
+
+def test_only_a_full_default_run_is_stored(db, model):
+    fid = _long(db, "a_full")
+    assert len(timesfm_service.forecast_signals(db, feature_ids=[fid])) == 1
+    assert len(timesfm_service.forecast_signals(db, horizon=7)) == 1
+    assert _count(db, "signal_forecast_editions") == 0
+
+
+def test_a_model_loaded_with_another_context_is_refused(db, model, monkeypatch):
+    _long(db, "a_full")
+    monkeypatch.setattr(_model_pool, "_model_context", 2048)
+    with pytest.raises(RuntimeError, match="context 2048"):
+        timesfm_service.forecast_signals(db)
+    monkeypatch.setattr(_model_pool, "_model_context", 512)
+    monkeypatch.setattr(_model_pool, "_model_version", "v1:google/timesfm-1.0-200m-pytorch")
+    with pytest.raises(RuntimeError, match="v1:google"):
+        timesfm_service.forecast_signals(db)
+    assert _count(db, "signal_forecast_editions") == 0
+
+
+def test_a_non_finite_forecast_is_withheld_not_flat(db, model, monkeypatch):
+    _long(db, "a_full")
+    monkeypatch.setattr(model, "factor", float("nan"))
+    assert timesfm_service.forecast_signals(db) == []
+    summary = timesfm_service.get_forecast_summary(db)
+    assert summary["total_forecasted"] == 0
+    assert summary["without_forecast"] == {"a_full": "the model returned a non-finite forecast"}
