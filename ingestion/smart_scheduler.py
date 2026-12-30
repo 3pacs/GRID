@@ -1505,7 +1505,9 @@ PULLER_REGISTRY: list[dict[str, Any]] = [
     # Module-level fn entries (e.g. obsidian, apple_supplier_list, sec_13f_live)
     # are NOT added here because smart_scheduler._build_puller_instance
     # requires a class. Those need their own scheduler path or class wrappers.
-    {"name": "cboe",                  "mod": "ingestion.altdata.cboe_indices",       "cls": "CBOEIndicesPuller",          "method": "pull_all",  "freq_h": 24,  "timeout_s": 120},
+    # cboe every 6 h: Cboe posts the VIX close about 21:00-22:00 New York and the next session opens at 09:30. At 24 h the
+    # run drifted past the open and the close came late (18 of 60 sessions to 2026-12-29). A run stores only missing days.
+    {"name": "cboe",                  "mod": "ingestion.altdata.cboe_indices",       "cls": "CBOEIndicesPuller",          "method": "pull_all",  "freq_h": 6,   "timeout_s": 120},
     {"name": "googletrends",          "mod": "ingestion.altdata.google_trends",      "cls": "GoogleTrendsPuller",         "method": "pull_all",  "freq_h": 24,  "timeout_s": 180, "kwargs": {"days_back": 30}},
     # Static HF corpora: weekly revision check only (see the module's "Revision gate").
     {"name": "hf_financial_news",     "mod": "ingestion.altdata.hf_financial_news",  "cls": "HFFinancialNewsPuller",      "method": "pull_all",  "freq_h": 168, "timeout_s": 300},

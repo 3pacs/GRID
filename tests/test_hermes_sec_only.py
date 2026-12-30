@@ -926,7 +926,12 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # import. No other step's schedule, order, timeout or gate changes, and
         # no SEC, FINRA or dispatch-prefix change. Needs reviewer acceptance
         # like the prior pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','aefa8b073c083f02ff52b1a284d3d47d5389132dfa677c8e7e2ff95d4d79bc4c'),(SCHED,'\nimport calendar\n','ac92fa4ab2b505ef922fc534ef6b0614bd73bc1c8b6f514ca9e8e4c6990b190a')]:
+        # SCHED re-pinned ac92fa4a -> 302f214d (2026-12-30,
+        # claude/vix-stored-before-open-20261230): PULLER_REGISTRY data only,
+        # cboe freq_h 24 -> 6 and its comment, so the VIX close is stored
+        # before the next open. No SEC, FINRA, options-adapter, tick or
+        # dispatch change. Needs reviewer acceptance like the prior pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','aefa8b073c083f02ff52b1a284d3d47d5389132dfa677c8e7e2ff95d4d79bc4c'),(SCHED,'\nimport calendar\n','302f214d2f3c163e8a4dd416c018dc495f4a08d4b40ce2a3355a9bc55b50f46f')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)
