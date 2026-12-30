@@ -25,6 +25,8 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from store.pit import PITStore
+
 
 # ── Constants ─────────────────────────────────────────────────────────
 
@@ -35,6 +37,7 @@ DEFAULT_CONTEXT = 2048      # 8 years daily on CPU; bump to 16256 when P100 GPU 
 DEFAULT_HORIZON = 128       # 128 trading days ahead (~6 months)
 DEFAULT_BATCH_SIZE = 32     # per-core batch size
 MIN_SERIES_LENGTH = 64      # skip signals shorter than this
+EXTRACT_BATCH_FEATURES = 50  # features per point-in-time read (bounds memory)
 FORECAST_TTL_HOURS = 4      # re-forecast if older than this
 STALE_FORECAST_HOURS = 24   # mark forecast as stale after this
 
@@ -97,48 +100,49 @@ def _extract_signals(
     feature_ids: list[int] | None = None,
     min_length: int = MIN_SERIES_LENGTH,
 ) -> list[dict[str, Any]]:
-    """Pull time-series data from resolved_series.
+    """Read one value per day for each signal, as GRID holds it now.
+
+    Reads through ``PITStore.get_pit`` (LATEST_AS_OF, today in UTC), so each
+    obs_date contributes exactly one observation: its newest stored version
+    that is not retracted. ``resolved_series`` holds one row per pull of a
+    day. Until 2026-12-30 this function returned all of them, retracted rows
+    included, so TimesFM read every re-pull as one more day of history.
 
     Returns list of {feature_id, name, family, dates, values} dicts,
-    sorted by obs_date ascending.  Skips series shorter than min_length.
+    sorted by obs_date ascending.  Skips series shorter than min_length
+    (counted in days, not stored rows).
     """
     with engine.connect() as conn:
         if feature_ids:
-            # Specific features
-            rows = conn.execute(text("""
-                SELECT fr.id, fr.name, fr.family,
-                       rs.obs_date, rs.value
-                FROM resolved_series rs
-                JOIN feature_registry fr ON rs.feature_id = fr.id
-                WHERE fr.id = ANY(:ids)
-                AND rs.value IS NOT NULL
-                ORDER BY fr.id, rs.obs_date ASC
+            features = conn.execute(text("""
+                SELECT id, name, family FROM feature_registry
+                WHERE id = ANY(:ids) ORDER BY id
             """), {"ids": feature_ids}).fetchall()
         else:
-            # All model-eligible features with enough data
-            rows = conn.execute(text("""
-                SELECT fr.id, fr.name, fr.family,
-                       rs.obs_date, rs.value
-                FROM resolved_series rs
-                JOIN feature_registry fr ON rs.feature_id = fr.id
-                WHERE fr.model_eligible = true
-                AND rs.value IS NOT NULL
-                ORDER BY fr.id, rs.obs_date ASC
+            features = conn.execute(text("""
+                SELECT id, name, family FROM feature_registry
+                WHERE model_eligible = true ORDER BY id
             """)).fetchall()
 
-    # Group by feature
-    signals: dict[int, dict] = {}
-    for fid, name, family, obs_date, value in rows:
-        if fid not in signals:
-            signals[fid] = {
-                "feature_id": fid,
+    pit = PITStore(engine)
+    as_of = datetime.now(timezone.utc).date()
+    signals: dict[int, dict[str, Any]] = {}
+    for start in range(0, len(features), EXTRACT_BATCH_FEATURES):
+        batch = features[start:start + EXTRACT_BATCH_FEATURES]
+        frame = pit.get_pit([int(f[0]) for f in batch], as_of, "LATEST_AS_OF")
+        frame = frame.dropna(subset=["value"]).sort_values(["feature_id", "obs_date"])
+        series = {int(fid): g for fid, g in frame.groupby("feature_id")}
+        for fid, name, family in batch:
+            rows = series.get(int(fid))
+            if rows is None:
+                continue
+            signals[int(fid)] = {
+                "feature_id": int(fid),
                 "name": name,
                 "family": family,
-                "dates": [],
-                "values": [],
+                "dates": rows["obs_date"].tolist(),
+                "values": rows["value"].astype(float).tolist(),
             }
-        signals[fid]["dates"].append(obs_date)
-        signals[fid]["values"].append(float(value))
 
     # Filter by minimum length
     result = [s for s in signals.values() if len(s["values"]) >= min_length]
