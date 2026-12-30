@@ -47,6 +47,20 @@ python3 "${SCRIPT_DIR}/prepare_factory_calendars.py" "$CANDIDATE_DIR"
 
 cd "$CANDIDATE_DIR"
 
+# The candidate starts as a copy of the live release, its record included. That record describes the other release.
+rm -f .release-record.*
+python3 "${SCRIPT_DIR}/release_record.py" check-source "$CANDIDATE_DIR" --commit "$EXPECTED_SHA"
+
+# The PWA is built before the installs below: they change interpreters that running services share, and a build that
+# fails should not have done that. npm/node version pinning is handled by the caller (deploy.yml's "Set up Node" step,
+# run once per job before this hook is invoked) via $PATH -- this hook does not repeat that setup.
+# One command per line: `set -e` ignores a failure inside an `a && b && c` list unless the last one fails.
+(
+  cd pwa
+  npm ci
+  npm run build
+)
+
 pip install -r requirements.txt
 
 # 2026-11-04: the GRID units run the Python 3.14 venv (deploy/python314/cutover.sh writes a py314.conf drop-in per
@@ -60,10 +74,14 @@ if [ -x "${GRID_VENV_314}/bin/python" ]; then
   "${GRID_VENV_314}/bin/pip" check
 fi
 
-# npm/node version pinning is handled by the caller (deploy.yml's "Set up
-# Node" step, run once per job before this hook is invoked) via $PATH -- this
-# hook does not repeat that setup.
-cd pwa && npm ci && npm run build && cd ..
+# What this release was built from (scripts/release_record.py), before anything touches the database. It checks the
+# source again. A failure here leaves the live release in place, but the shared packages above are already installed.
+release_pythons=(--python "system=$(command -v python3)")
+if [ -x "${GRID_VENV_314}/bin/python" ]; then
+  release_pythons+=(--python "py314=${GRID_VENV_314}/bin/python")
+fi
+python3 "${SCRIPT_DIR}/release_record.py" write "$CANDIDATE_DIR" --commit "$EXPECTED_SHA" "${release_pythons[@]}" \
+  | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 if [ "$SKIP_MIGRATIONS" = "true" ]; then
   echo "::warning::alembic upgrade head skipped via workflow_dispatch input skip_migrations=true"
