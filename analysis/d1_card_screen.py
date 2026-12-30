@@ -9,8 +9,10 @@ the first and last. Each card shows its last recorded version there. A version c
 ended ``OK``, as in ``d1_card_record.recorded``.
 
 **What it refuses.** If any of those files does not verify as an unbroken chain, no card is served: a reader could not
-tell what the broken record held. A last line that is still being written is not a break. It belongs to a run that has
-not ended, so it is left out.
+tell what the broken record held. The same holds for a line that hashes but is not a card record's (:func:`_index`), a
+run with two starts or two ends, a link or another thing that is not a plain file, and a file or line past its size
+limit. A last line that is still being written is not a break. It belongs to a run that has not ended, so it is left
+out.
 
 **Order.** Events with no day 0 yet, then the newest day 0, and the newest filing within a day. Cards are not ranked in
 D1 v1, and the order says nothing about them.
@@ -22,13 +24,15 @@ hour of the card timer, once :data:`GRACE` has passed.
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import threading
 from collections import Counter
 from collections.abc import Mapping
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from analysis import d1_card_record as CR
 from analysis import d1_research_cards as RC
@@ -40,83 +44,189 @@ RUN_AT = time(20, 15)
 #: The card unit's own time limit (90 minutes) and then some.
 GRACE = timedelta(hours=2)
 KINDS = (RC.CARD, RC.ABSTENTION)
+#: A day's file holds under two thousand cards of about 5 kB. Past these a file is not one of the record's.
+MAX_FILE = 64 * 1024 * 1024
+MAX_LINE = 1024 * 1024
 #: Where the card unit keeps the record on the live host (``grid-d1-research-cards.service.template``).
 DEFAULT_RUN_DIR = "/data/grid_v4/d1-forward"
 CARD_ID = re.compile(r"d1-card:\d{10}-\d{2}-\d{6}")
 _CIK = re.compile(r"/edgar/data/(\d+)/")
 
 _lock = threading.Lock()
-_cache: dict[Path, tuple[tuple[int, int], dict]] = {}
+_cache: dict[Path, tuple[tuple[int, ...], dict]] = {}
 
 
 class RecordBroken(RuntimeError):
     """A file of the record does not verify."""
 
 
+class RecordChanged(RuntimeError):
+    """A file of the record was rewritten while it was read, twice."""
+
+
+# ------------------------------------------------------------------------------------------------- the files
+
+
+def _open(path: Path) -> BinaryIO:
+    """The file at ``path`` itself, for reading: never through a link, and only a plain file."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise RecordBroken(f"{path.name}: not a plain file")
+    return os.fdopen(fd, "rb")
+
+
+def _stamp(stream: BinaryIO) -> tuple[int, ...]:
+    """What identifies one state of an open file. The change time moves on every write, even one of the same size."""
+    st = os.fstat(stream.fileno())
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _snapshot(stream: BinaryIO, name: str) -> tuple[tuple[int, ...], bytes]:
+    """The open file's bytes and the stamp they belong to. A file that only grew meanwhile is the record being written:
+    the bytes up to its first size stand, and their chain is checked. Any other change is read once more."""
+    for _ in range(2):
+        before = _stamp(stream)
+        if before[2] > MAX_FILE:
+            raise RecordBroken(f"{name}: larger than a day's record can be")
+        stream.seek(0)
+        data = stream.read(before[2])
+        after = _stamp(stream)
+        if len(data) == before[2] and (after == before or after[2] > before[2]):
+            return before, data
+    raise RecordChanged(name)
+
+
+# ------------------------------------------------------------------------------------------------- the lines
+
+
+def _constant(name: str) -> None:
+    raise ValueError(f"{name} is not a value a record holds")
+
+
+def _loads(raw: bytes) -> dict:
+    return json.loads(raw, parse_constant=_constant)
+
+
+def _need(ok: bool) -> None:
+    if not ok:
+        raise ValueError("not the shape of a card record")
+
+
+def _aware(value: Any) -> str:
+    """``value``, when it is a time with its zone."""
+    _need(isinstance(value, str) and datetime.fromisoformat(value).utcoffset() is not None)
+    return value
+
+
+def _texts(value: Any) -> list[str]:
+    _need(isinstance(value, list) and all(isinstance(x, str) for x in value))
+    return value
+
+
+def _text_or_none(value: Any) -> str | None:
+    _need(value is None or isinstance(value, str))
+    return value
+
+
+_LISTS = ("invalidation", "competing_explanations", "observations", "horizons")
+_DICTS = ("mechanism", "already_moved", "abstention", "catalyst", "instrument", "priced_in", "outcome")
+
+
+def _check_body(b: Any) -> None:
+    """The parts of a card's body that the list and the screen take apart have the shape they take."""
+    _need(isinstance(b, dict) and all(isinstance(b[k], dict) for k in _DICTS))
+    lists = [*(b[k] for k in _LISTS), b["mechanism"]["chain"], b["mechanism"]["counterexamples"],
+             b["abstention"]["reasons"], b.get("inferred_links") or []]
+    _need(all(isinstance(x, list) and all(isinstance(e, dict) for e in x) for x in lists))
+    _need(isinstance(b["priced_in"]["value"], str) and isinstance(b["outcome"]["status"], str))
+
+
 def _row(r: Mapping[str, Any]) -> dict:
     """One card version as the list shows it. A field the card does not state is ``None``."""
     b = r["body"]
+    _check_body(b)
+    _need(CARD_ID.fullmatch(r["card_id"]) is not None and r["card_kind"] in KINDS and isinstance(r["version_id"], str))
+    if r.get("day0") is not None:
+        date.fromisoformat(r["day0"])
+    if r.get("outcome_window_opens") is not None:
+        _aware(r["outcome_window_opens"])
     seen = (b.get("observations") or [{}])[-1]  # the newest version of the filing
     cik = _CIK.search(seen.get("url") or "")
     moved = b["already_moved"]
     mech = b["mechanism"]
     return {
-        "card_id": r["card_id"], "version_id": r["version_id"], "kind": r["card_kind"], "family": mech["family"],
-        "items": mech["items"], "day0": r.get("day0"), "first_public": b["catalyst"]["filing_acceptance"],
+        "card_id": r["card_id"], "version_id": r["version_id"], "kind": r["card_kind"],
+        "family": _text_or_none(mech["family"]), "items": None if mech["items"] is None else _texts(mech["items"]),
+        "day0": r.get("day0"), "first_public": _text_or_none(b["catalyst"]["filing_acceptance"]),
         "filer_cik": cik.group(1) if cik else None, "source_url": seen.get("url"),
-        "instrument_ids": b["instrument"].get("ids") or [],
+        "instrument_ids": _texts(b["instrument"].get("ids") or []),
         "already_moved": {"state": moved["state"], "value": moved["value"], "basis": moved["basis"]},
-        "reasons": [x["reason"] for x in b["abstention"]["reasons"]],
+        "reasons": _texts([x["reason"] for x in b["abstention"]["reasons"]]),
         "chain": [{"step": c["step"], "state": c["state"]} for c in mech["chain"]],
         "contradictions": len(mech["counterexamples"]),
-        "cutoff": r["read"]["cutoff"], "supersedes": r.get("supersedes"), "run_id": r["run_id"],
+        "cutoff": _aware(r["read"]["cutoff"]), "supersedes": r.get("supersedes"), "run_id": r["run_id"],
         "outcome_window_opens": r.get("outcome_window_opens"),
     }
 
 
-def _index(path: Path) -> dict:
-    """A record file's runs that ended ``OK`` and their card versions, each with where its line is. Verified first."""
-    data = path.read_bytes()
+def _index(path: Path, data: bytes) -> dict:
+    """A record file's runs that ended ``OK`` and their card versions, each with where its line is. Verified first.
+
+    Every line must then be one a card run writes: this producer's, inside one open run, with the fields the screen
+    shows. A record that hashes but says something else is refused as a whole, like a broken one."""
     prev, seq, at = ST.GENESIS, 0, 0
     cards: list[dict] = []
-    ends: dict[str, dict] = {}
-    cutoffs: dict[str, str] = {}
+    runs: dict[str, dict] = {}
     for raw in data[:data.rfind(b"\n") + 1].split(b"\n")[:-1]:
+        where = f"{path.name}: line {seq + 1}"
+        if len(raw) > MAX_LINE:
+            raise RecordBroken(f"{where} is longer than a card can be")
         try:
-            line = json.loads(raw)
+            line = _loads(raw)
             sha = line.pop("sha256")
             good = ST._line_sha(line) == sha and line["prev_sha256"] == prev and line["seq"] == seq + 1
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             good = False
         if not good:
-            raise RecordBroken(f"{path.name}: line {seq + 1} does not verify")
+            raise RecordBroken(f"{where} does not verify")
         prev, seq = sha, seq + 1
-        if line["kind"] == "card":
-            cards.append({"row": _row(line), "path": path, "at": at, "size": len(raw), "sha256": sha})
-        elif line["kind"] == "run_start":
-            cutoffs[line["run_id"]] = line["cutoff"]
-        elif line["kind"] == "run_end" and line.get("status") == "OK":
-            ends[line["run_id"]] = line
+        try:
+            kind, run_id = line["kind"], line["run_id"]
+            _need(line["producer"] == CR.PRODUCER and isinstance(kind, str) and isinstance(run_id, str))
+            run = runs.get(run_id)
+            if kind == "run_start":
+                _need(run is None)
+                runs[run_id] = {"run_id": run_id, "cutoff": _aware(line["cutoff"]), "ended": None, "ok": False}
+            else:
+                _need(run is not None and run["ended"] is None)
+            if kind == "card":
+                cards.append({"row": _row(line), "path": path, "at": at, "size": len(raw), "sha256": sha})
+            elif kind == "run_end":
+                run["ok"] = line["status"] == "OK"
+                run["ended"] = _aware(line["ended_db"]) if run["ok"] else line.get("ended_db") or "not stated"
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise RecordBroken(f"{where} is not a line of a card run") from None
         at += len(raw) + 1
+    ends = {i: r["ended"] for i, r in runs.items() if r["ok"]}
+    cards = [c for c in cards if c["row"]["run_id"] in ends]
     for c in cards:
-        end = ends.get(c["row"]["run_id"])
-        if end:
-            opens = c["row"]["outcome_window_opens"]
-            c["row"]["recorded_at"] = end["ended_db"]
-            c["row"]["recorded_before_outcomes"] = None if opens is None else CR._t(end["ended_db"]) < CR._t(opens)
-    return {"cards": [c for c in cards if c["row"]["run_id"] in ends],
-            "runs": [{"run_id": i, "cutoff": cutoffs.get(i), "ended": e["ended_db"]} for i, e in ends.items()]}
+        end, opens = ends[c["row"]["run_id"]], c["row"]["outcome_window_opens"]
+        c["row"]["recorded_at"] = end
+        c["row"]["recorded_before_outcomes"] = None if opens is None else CR._t(end) < CR._t(opens)
+    return {"cards": cards, "run_ids": set(runs),
+            "runs": [{k: r[k] for k in ("run_id", "cutoff", "ended")} for r in runs.values() if r["ok"]]}
 
 
 def _indexed(path: Path) -> dict:
-    """:func:`_index`, kept while the file is unchanged: an ended day's file never changes."""
-    st = path.stat()
-    stamp = (st.st_size, st.st_mtime_ns)
-    with _lock:
-        hit = _cache.get(path)
-    if hit and hit[0] == stamp:
-        return hit[1]
-    got = _index(path)
+    """:func:`_index`, kept while the file is the same one, unchanged: an ended day's file never changes."""
+    with _open(path) as stream:
+        with _lock:
+            hit = _cache.get(path)
+        if hit and hit[0] == _stamp(stream):
+            return hit[1]
+        stamp, data = _snapshot(stream, path.name)
+    got = _index(path, data)
     with _lock:
         _cache[path] = (stamp, got)
     return got
@@ -143,6 +253,8 @@ def load(run_dir: Path, now: datetime, cal: S.Calendar | None = None) -> dict:
         return {**out, "status": status, "available": False, "reason": reason}
 
     try:
+        if folder.is_symlink():
+            raise RecordBroken("its folder is a link")
         if not folder.is_dir():
             return none("not_initialized", "no card record on this host")
         paths = CR._files(Path(run_dir))[-FILES:]
@@ -150,6 +262,10 @@ def load(run_dir: Path, now: datetime, cal: S.Calendar | None = None) -> dict:
             for gone in set(_cache) - set(paths):
                 del _cache[gone]
         indexes = [_indexed(p) for p in paths]
+        if sum(len(i["run_ids"]) for i in indexes) != len(set().union(*(i["run_ids"] for i in indexes))):
+            raise RecordBroken("one run is in two files")
+    except RecordChanged:
+        return none("unreadable", "the card record changed while it was read")
     except RecordBroken as exc:
         return none("record_broken", f"the card record does not verify ({exc}), so no card is shown")
     except OSError as exc:
@@ -198,11 +314,16 @@ def card(state: Mapping[str, Any], card_id: str) -> dict | None:
     if not versions:
         return None
     last = versions[-1]
-    with open(last["path"], "rb") as stream:
+    with _open(last["path"]) as stream:
         stream.seek(last["at"])
-        line = json.loads(stream.read(last["size"]))
-    sha = line.pop("sha256", None)
-    if sha != last["sha256"] or ST._line_sha(line) != sha:
+        raw = stream.read(last["size"])
+    try:
+        line = _loads(raw)
+        sha = line.pop("sha256")
+        good = sha == last["sha256"] and ST._line_sha(line) == sha
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        good = False
+    if not good:
         raise RecordBroken(f"{last['path'].name}: the line of {card_id} changed after it was verified")
     return {**{k: state[k] for k in _META}, "research_only": True, "card": last["row"], "body": line["body"],
             "read": line["read"], "line": {"file": last["path"].name, "seq": line["seq"], "sha256": sha},

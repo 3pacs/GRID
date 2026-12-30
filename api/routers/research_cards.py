@@ -3,6 +3,9 @@
   GET /api/v1/research/cards            — each card's last recorded version, filtered and paginated
   GET /api/v1/research/cards/{card_id}  — one card in full, as recorded
 
+Admin only. A card in full holds internal ids, file names and a price move worked out from licensed data, and nothing
+yet says which of these another reader may see. Answers are ``no-store``, so none is kept and shown to another login.
+
 A record that is missing, broken, unreadable or empty is a 200 with ``available: false`` and the reason
 (docs/reference/AVAILABILITY_CONTRACT.md). Nothing here ranks or recommends.
 """
@@ -12,14 +15,23 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from analysis import d1_card_screen as CS
 from analysis.d1_research_cards import REASONS
-from api.auth import require_auth
+from api.auth import require_role
 from config import settings
 
-router = APIRouter(prefix="/api/v1/research/cards", tags=["research"], dependencies=[Depends(require_auth)])
+NO_STORE = {"Cache-Control": "no-store, private"}
+require_admin = require_role("admin")
+
+
+def _no_store(response: Response) -> None:
+    response.headers.update(NO_STORE)
+
+
+router = APIRouter(prefix="/api/v1/research/cards", tags=["research"],
+                   dependencies=[Depends(require_admin), Depends(_no_store)])
 
 
 def _state() -> dict[str, Any]:
@@ -51,11 +63,13 @@ def get_card(card_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail="card_id must look like d1-card:0000000000-26-000000")
     state = _state()
     if not state["available"]:
-        raise HTTPException(status_code=503, detail=state["reason"])
+        raise HTTPException(status_code=503, detail=state["reason"], headers=NO_STORE)
     try:
         got = CS.card(state, card_id)
     except (CS.RecordBroken, OSError) as exc:
-        raise HTTPException(status_code=503, detail="the card record changed while it was read; try again") from exc
+        raise HTTPException(status_code=503, detail="the card record changed while it was read; try again",
+                            headers=NO_STORE) from exc
     if got is None:
-        raise HTTPException(status_code=404, detail="no such card in the part of the record shown here")
+        raise HTTPException(status_code=404, detail="no such card in the part of the record shown here",
+                            headers=NO_STORE)
     return got

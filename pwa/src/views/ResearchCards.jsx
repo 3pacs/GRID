@@ -8,6 +8,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
+import useStore from '../store.js';
 import { useAsyncData } from '../hooks/useAsyncData.js';
 import ErrorState from '../components/ErrorState.jsx';
 import EmptyState from '../components/EmptyState.jsx';
@@ -243,7 +244,21 @@ function CardRow({ row }) {
     );
 }
 
+/** Admin only, like the API: another login is told so, and nothing is asked for. */
 export default function ResearchCards() {
+    const userRole = useStore(s => s.userRole);
+    if (userRole !== 'admin') {
+        return (
+            <div style={{ ...shared.container, minWidth: 0 }}>
+                <h1 style={shared.header}>Research cards</h1>
+                <div role="status" style={dim}>Only an administrator can see the research cards.</div>
+            </div>
+        );
+    }
+    return <CardList />;
+}
+
+function CardList() {
     const [tab, setTab] = useState('cards');
     const [reason, setReason] = useState('');
     const [offset, setOffset] = useState(0);

@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ResearchCards, { filingUrl, moveText } from '../views/ResearchCards.jsx';
 import { api } from '../api.js';
 
+const storeState = { userRole: 'admin' };
+vi.mock('../store.js', () => ({ default: vi.fn(selector => (selector ? selector(storeState) : storeState)) }));
 vi.mock('../api.js', () => ({ api: { getResearchCards: vi.fn(), getResearchCard: vi.fn() } }));
 
 const URL_OK = 'https://www.sec.gov/Archives/edgar/data/920760/000162828026079770/x-index-headers.html';
@@ -39,7 +41,7 @@ const detail = {
 };
 
 describe('Research cards', () => {
-    beforeEach(() => { api.getResearchCards.mockReset(); api.getResearchCard.mockReset(); });
+    beforeEach(() => { storeState.userRole = 'admin'; api.getResearchCards.mockReset(); api.getResearchCard.mockReset(); });
 
     it('lists cards first, says how fresh they are and that they are not trade ideas', async () => {
         api.getResearchCards.mockResolvedValue(list([row()]));
@@ -52,6 +54,13 @@ describe('Research cards', () => {
         expect(screen.getByText(/not ranked and are not trade ideas/)).toBeInTheDocument();
         expect(screen.queryByRole('alert')).toBeNull();
         expect(document.body.textContent).not.toMatch(/\b(buy|sell|long|short|target)\b/i);
+    });
+
+    it.each(['contributor', null])('asks for nothing when the login is %s', role => {
+        storeState.userRole = role;
+        render(<ResearchCards />);
+        expect(screen.getByRole('status')).toHaveTextContent('Only an administrator can see the research cards.');
+        expect(api.getResearchCards).not.toHaveBeenCalled();
     });
 
     it('opens the evidence, with contradictions first and gaps named', async () => {
