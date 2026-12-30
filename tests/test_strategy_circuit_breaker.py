@@ -145,3 +145,65 @@ class TestManualReset:
         with patch.object(breaker, "_upsert") as mock_upsert:
             breaker.reset("strat-1")
             mock_upsert.assert_called_once_with("strat-1", BreakerState.CLOSED, consecutive_failures=0)
+
+
+def _state(state: BreakerState, failures: int) -> dict:
+    return {"state": state, "consecutive_failures": failures,
+            "last_failure_at": None, "opened_at": None}
+
+
+@pytest.fixture
+def mailed(monkeypatch):
+    """Everything the real ``alerts.email`` hands to its mail thread."""
+    import alerts.email as email
+
+    sent: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(email, "_send_in_thread", lambda *mail: sent.append(mail))
+    monkeypatch.setattr(email, "_get_settings", lambda: MagicMock(ALERT_EMAIL_ENABLED=True))
+    return sent
+
+
+@pytest.fixture
+def warnings():
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lambda m: lines.append(str(m)), level="WARNING", format="{message}")
+    yield lines
+    logger.remove(sink)
+
+
+class TestAlert:
+    """The alert goes through the real mail module, so a wrong name fails here."""
+
+    @pytest.mark.parametrize("before", [
+        _state(BreakerState.CLOSED, 2), _state(BreakerState.HALF_OPEN, 3)])
+    def test_opening_sends_one_alert(self, breaker, mailed, before):
+        with patch.object(breaker, "get_state", return_value=before), \
+             patch.object(breaker, "_upsert"):
+            breaker.record_failure("strat-1", "no price for <spy_close>")
+
+        assert len(mailed) == 1
+        subject, html, plain = mailed[0]
+        assert subject == "[GRID ERROR] Circuit breaker OPEN: strategy strat-1"
+        assert "no price for <spy_close>" in plain
+        assert "no price for &lt;spy_close&gt;" in html
+        assert "1 hours" in plain
+        assert "/api/breaker" not in plain  # no such route exists
+
+    def test_a_failure_below_the_threshold_sends_nothing(self, breaker, mailed):
+        with patch.object(breaker, "get_state", return_value=_state(BreakerState.CLOSED, 1)), \
+             patch.object(breaker, "_upsert"):
+            breaker.record_failure("strat-1", "x")
+        assert mailed == []
+
+    @pytest.mark.parametrize("mailer", [
+        MagicMock(return_value=False), MagicMock(side_effect=RuntimeError("smtp down"))])
+    def test_an_unsent_alert_is_warned_about_and_the_halt_stands(
+            self, breaker, warnings, monkeypatch, mailer):
+        monkeypatch.setattr("alerts.email.send_alert", mailer)
+        with patch.object(breaker, "get_state", return_value=_state(BreakerState.CLOSED, 2)), \
+             patch.object(breaker, "_upsert") as upsert:
+            breaker.record_failure("strat-1", "x")
+        assert upsert.call_args[0][1] == BreakerState.OPEN
+        assert any("alert for strategy strat-1 was not sent" in w for w in warnings)

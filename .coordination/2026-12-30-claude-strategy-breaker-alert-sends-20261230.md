@@ -1,0 +1,7 @@
+- 2026-12-30 claude, branch `claude/strategy-breaker-alert-sends-20261230`, base origin/main 7ae5b0c91. The per-strategy breaker's alert was never sent: `_send_alert` imported `alerts.email.send_failure_alert`, which does not exist, and hid the error at debug level.
+  - `trading/circuit_breaker.py`: calls the existing `alerts.email.send_alert` with severity `error`; an alert that is not handed to the mailer is a warning in the log. The text no longer names `POST /api/breaker/{id}/reset`, a route that does not exist.
+  - `docs/reference/EMAIL_ALERT_INVENTORY.md`: moved from the dormant paths to the active ones.
+  - Effect after a merge: one e-mail each time a strategy's breaker opens, and one each time it fails on probation. Trading decisions, thresholds and the cooldown are unchanged. The jobs that run the signal executor sit in grid-api and grid-intelligence; the second needs its own activation to pick this up.
+  - No overlap with #1978 or #1980 (account-wide kill switch): neither touches these files.
+  - Verified: the new tests use the real mail module with only the mail thread replaced, and fail on the old code. Counts are in the pull request.
+  - Left: independent review, CI, Anik's word for the merge.

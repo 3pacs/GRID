@@ -61,16 +61,21 @@ readable plain text; explicit plain text and code blocks retain their source.
 
 ## Existing dormant notification paths, deliberately not activated
 
-These pre-existing wiring issues are outside a presentation-only change. Fixing
-them would activate notifications, so they require a separate delivery review.
+This pre-existing wiring issue is outside a presentation-only change. Fixing
+it would activate notifications, so it requires a separate delivery review.
 
 1. `scripts/autoresearch.py` passes a raw attempt to `notify_on_pass`, but that
    function's existing gate requires the full run result's `passed` flag. The raw
    attempt lacks the flag. Rendering now supports either shape, but the gate is
    unchanged and covered by a regression test.
-2. `trading/circuit_breaker.py` imports `alerts.email.send_failure_alert`, which is
-   not defined. Its exception handling suppresses the attempted alert. No alias
-   or new send was introduced here.
+
+## Activated since
+
+- `trading/circuit_breaker.py` (2026-12-30): a strategy breaker that opens, or
+  opens again on probation, sends one `send_alert` e-mail with severity `error`.
+  It used to import a function that did not exist and hid the error, so no such
+  alert was ever sent. An alert that is not handed to the mailer is logged as a
+  warning.
 
 ## Verification strategy
 

@@ -274,18 +274,38 @@ class StrategyCircuitBreaker:
             })
 
     def _send_alert(self, strategy_id: str, failures: int, error: str) -> None:
-        """Send operator alert when a circuit breaker trips."""
+        """E-mail the operator that a strategy's new entries are halted.
+
+        The halt is already stored when this runs, so a mail problem never
+        changes it. An alert that was not handed to the mailer is logged as a
+        warning: a halt nobody hears about is the fault this message prevents.
+        """
         try:
-            from alerts.email import send_failure_alert
-            send_failure_alert(
-                subject=f"Circuit Breaker OPEN — strategy {strategy_id}",
+            from alerts.email import send_alert
+
+            queued = send_alert(
+                subject=f"Circuit breaker OPEN: strategy {strategy_id}",
                 body=(
-                    f"Strategy {strategy_id} has been halted after "
-                    f"{failures} consecutive failures.\n\n"
-                    f"Last error: {error}\n\n"
-                    f"Cooldown: {self.cooldown_hours} hours before probation.\n"
-                    f"Manual reset: POST /api/breaker/{strategy_id}/reset"
+                    f"New entries for strategy {strategy_id} are halted after "
+                    f"{failures} consecutive failures. Open trades are still closed "
+                    f"by their own rules.\n\n"
+                    f"Last error: {error or 'not recorded'}\n\n"
+                    f"Entries are tried again on probation once "
+                    f"{self.cooldown_hours} hours have passed.\n"
+                    f"To clear it sooner, an operator runs "
+                    f"StrategyCircuitBreaker(engine).reset({strategy_id!r})."
                 ),
+                severity="error",
             )
-        except Exception as exc:
-            log.debug("Circuit breaker alert email skipped: {e}", e=str(exc))
+        except Exception as exc:  # noqa: BLE001 — the halt stands without the mail
+            log.warning(
+                "Circuit breaker alert for strategy {s} was not sent: {e}",
+                s=strategy_id, e=str(exc),
+            )
+            return
+        if not queued:
+            log.warning(
+                "Circuit breaker alert for strategy {s} was not sent: "
+                "e-mail alerts are off or the mailer refused it",
+                s=strategy_id,
+            )
