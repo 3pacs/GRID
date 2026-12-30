@@ -1,0 +1,160 @@
+# Companies whose ticker is no longer in SEC's ticker file.
+#
+# SEC's file (company_tickers.json) lists a company under its present tickers
+# only. After a takeover or a delisting the old ticker is gone, and the SEC
+# financials puller had no way to find the company, so GRID kept serving rows
+# from before the period check for it (GRID #1959).
+#
+# An entry needs a filing that ties the ticker to the CIK. A matching name is not
+# enough: tickers are reused (see CTRA). An entry wins over SEC's file, because
+# the ticker may belong to another company there by now.
+#
+#   cik:       the company's SEC number, 10 digits, quoted
+#   name:      its name at SEC when the entry was made
+#   form4:     a Form 4 filed for this CIK that gives this ticker
+#   filed:     the day it was filed
+#
+# Not needed here: a renamed ticker with a `successor` in
+# analysis/sector_map_ticker_status.yaml, and a company that already has a stored
+# SEC snapshot. The puller finds both itself.
+#
+# Left out because no filing was read that ties the ticker to the CIK:
+#   BITF (probably 0001812477, Bitfarms, now Keel Infrastructure).
+#
+# Read 2026-12-30: the ticker and CIK from GRID's copy of SEC's Form 3/4/5 data
+# (people_events), and each accession, form and date from SEC's own filing list
+# for that CIK. The Form 4s themselves were not opened.
+
+FORMER_TICKERS:
+  "AVB":
+    cik: "0000915912"
+    name: "AvalonBay Communities"
+    form4: "0001193125-26-252151"
+    filed: 2026-06-01
+  "BZH":
+    cik: "0000915840"
+    name: "Beazer Homes USA"
+    form4: "0001082779-26-000004"
+    filed: 2026-02-05
+  "CTRA":
+    cik: "0000858470"
+    name: "Coterra Energy"
+    form4: "0000858470-26-000069"
+    filed: 2026-02-26
+    note: "The symbol was Contura Energy's (now Alpha Metallurgical Resources, CIK 0001704715) until 2021. GRID's stored rows are Coterra's: 196 of 422 match its SEC data exactly and none match Alpha's."
+  "DBRG":
+    cik: "0001679688"
+    name: "DigitalBridge Group"
+    form4: "0001679688-26-000099"
+    filed: 2026-06-03
+  "EA":
+    cik: "0000712515"
+    name: "Electronic Arts"
+    form4: "0000712515-26-000109"
+    filed: 2026-06-16
+  "ELME":
+    cik: "0000104894"
+    name: "Elme Communities"
+    form4: "0000104894-25-000177"
+    filed: 2025-12-16
+  "GREE":
+    cik: "0001844971"
+    name: "Vulcan Infrastructure & Power"
+    form4: "0001971292-26-000001"
+    filed: 2026-03-13
+    note: "Formerly Greenidge Generation Holdings."
+  "GWH":
+    cik: "0001819438"
+    name: "ESS Tech"
+    form4: "0002106707-26-000006"
+    filed: 2026-06-08
+  "HOLX":
+    cik: "0000859737"
+    name: "Hologic"
+    form4: "0000859737-26-000029"
+    filed: 2026-03-02
+  "K":
+    cik: "0000055067"
+    name: "Kellanova"
+    form4: "0001193125-25-317636"
+    filed: 2025-12-12
+  "LBRDA":
+    cik: "0001611983"
+    name: "Liberty Broadband"
+    form4: "0001225208-25-003154"
+    filed: 2025-03-07
+  "LXP":
+    cik: "0000910108"
+    name: "LXP Industrial Trust"
+    form4: "0001444838-26-000043"
+    filed: 2026-04-03
+  "MASI":
+    cik: "0000937556"
+    name: "Masimo"
+    form4: "0000937556-26-000021"
+    filed: 2026-03-03
+  "NSA":
+    cik: "0001618563"
+    name: "National Storage Affiliates"
+    form4: "0001628280-26-036367"
+    filed: 2026-05-19
+  "RAMP":
+    cik: "0000733269"
+    name: "LiveRamp Holdings"
+    form4: "0002004883-26-000004"
+    filed: 2026-05-27
+  "RMAX":
+    cik: "0001581091"
+    name: "RE/MAX Holdings"
+    form4: "0001330786-26-000002"
+    filed: 2026-05-14
+  "ROKU":
+    cik: "0001428439"
+    name: "Roku"
+    form4: "0001834902-26-000016"
+    filed: 2026-06-16
+  "SEE":
+    cik: "0001012100"
+    name: "Sealed Air"
+    form4: "0001012100-26-000001"
+    filed: 2026-02-18
+  "SEM":
+    cik: "0001320414"
+    name: "Select Medical Holdings"
+    form4: "0001477553-26-000004"
+    filed: 2026-04-29
+  "SNBR":
+    cik: "0000827187"
+    name: "Sleep Number"
+    form4: "0001232758-26-000004"
+    filed: 2026-06-23
+  "SNCY":
+    cik: "0001743907"
+    name: "Sun Country Airlines Holdings"
+    form4: "0001743907-26-000037"
+    filed: 2026-05-06
+  "TERN":
+    cik: "0001831363"
+    name: "Terns Pharmaceuticals"
+    form4: "0001892413-26-000006"
+    filed: 2026-04-02
+  "TMHC":
+    cik: "0001562476"
+    name: "Taylor Morrison Home"
+    form4: "0001193125-26-072716"
+    filed: 2026-02-25
+  "TPH":
+    cik: "0001561680"
+    name: "Tri Pointe Homes"
+    form4: "0001744794-26-000003"
+    filed: 2026-04-20
+  "VRE":
+    cik: "0000924901"
+    name: "Veris Residential"
+    form4: "0001655968-26-000003"
+    filed: 2026-02-23
+  "WBD":
+    cik: "0001437107"
+    name: "Warner Bros. Discovery"
+    form4: "0001369240-26-000009"
+    filed: 2026-06-11

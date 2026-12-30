@@ -309,6 +309,24 @@ def test_pg_snapshot_preserves_original_bytes_and_duplicate_identity(snapshot_db
     assert len(stored(snapshot_db)) == 1
 
 
+def test_pg_stored_ciks_come_from_each_actor_s_current_snapshot(snapshot_db):
+    from ingestion.altdata.sec_xbrl_financials import _stored_snapshot_ciks
+    from store.sec_financial_snapshots import write_snapshot
+
+    assert _stored_snapshot_ciks(snapshot_db) == {}
+    write_snapshot(snapshot_db, snapshot())
+    write_snapshot(snapshot_db, snapshot(200, second=10, amended=True))
+    write_snapshot(snapshot_db, snapshot(actor="other"))
+    assert _stored_snapshot_ciks(snapshot_db) == {"nvda": "0001045810", "other": "0001045810"}
+    with snapshot_db.begin() as conn:
+        conn.execute(text("ALTER TABLE sec_financial_snapshot_heads RENAME TO hidden_heads"))
+    try:
+        assert _stored_snapshot_ciks(snapshot_db) is None
+    finally:
+        with snapshot_db.begin() as conn:
+            conn.execute(text("ALTER TABLE hidden_heads RENAME TO sec_financial_snapshot_heads"))
+
+
 def test_pg_snapshot_changed_and_empty_replace_only_owned_rows(snapshot_db):
     from store.sec_financial_snapshots import write_snapshot
 
