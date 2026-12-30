@@ -1,0 +1,6 @@
+- 2026-12-30 claude, branch `claude/listed-price-repair-20261230`, base `7be0b76dd`. Closes part of #1084 (R1).
+  - Why: three price panels still hold wrong rows that were copied from `ticker_metrics_daily` (gold 67, HON 140, MMM 145), and the November outlier rule left SIRI without a price on 2023-07-20. The owner approved this repair on 2026-12-30: hide these 352 rows and restore that one price, after Codex accepts.
+  - Change: `scripts/repair_listed_prices.py` (dry run by default, one transaction, writes only listed rows), the row list `docs/research/r1-receipts/price-repair-20261230.json` (ids and days, no prices), and its PostgreSQL tests. No migration, no schedule, nothing runs on merge.
+  - Not in the list, on purpose: 29 HON and MMM rows from the same feed that equal the adjusted price, and HON 2026-06-25 and 06-26 (ids 6537365, 6537364), which are wrong by about 0.6 % but outside the approved number.
+  - Checked: 16 PostgreSQL tests pass locally. The list was built from a read-only inventory of griddb.
+  - Left: Codex's accept, then the live run outside 03:30-10:30 UTC and a check of the served prices. `copper_gold_ratio` was computed from the wrong gold on 7 days and needs its own recompute afterwards.
