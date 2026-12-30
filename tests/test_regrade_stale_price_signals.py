@@ -160,6 +160,21 @@ def test_only_the_days_own_completed_close_is_used(graded, sql, reason) -> None:
     assert regrade.run(graded, fix_live_at=FIXED)[0]["reasons"] == {reason: 1}
 
 
+@pytest.mark.parametrize("sources", [("yfinance",), ("yfinance", "TIINGO")])
+def test_an_index_keeps_its_grade(graded, sources) -> None:
+    """The shared reader lets Yahoo alone price an index; the repair doesn't. Tiingo sells no index: a TIINGO
+    row under one is another instrument's price, which the reader drops, so it can't vouch for Yahoo's."""
+    _add(graded, 1)
+    with graded.begin() as conn:
+        for sql in ("DELETE FROM raw_series", "UPDATE signal_sources SET ticker = '^SPX'",
+                    "UPDATE options_daily_signals SET ticker = '^SPX'"):
+            conn.execute(text(sql))
+        for offset in (0, 7):
+            for source in sources:
+                _close(conn, "YF:^SPX:close", source, SIGNAL_DAY + timedelta(days=offset), 500.0 + 3 * offset)
+    assert regrade.run(graded, fix_live_at=FIXED)[0]["reasons"] == {"only_yahoo_close": 1}
+
+
 def test_a_weekend_day_uses_the_session_before_it(graded, tmp_path) -> None:
     saturday = SIGNAL_DAY + timedelta(days=(5 - SIGNAL_DAY.weekday()) % 7)
     _add(graded, 1, day=saturday)

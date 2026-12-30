@@ -227,9 +227,12 @@ def _closes(conn: Connection, ticker: str, first: date, last: date) -> Closes:
     found = read_completed_closes_on_basis(
         conn, symbol, start=first - timedelta(days=SESSION_MAX_GAP_DAYS), end=last, boundary=us_listed_close_boundary,
         sources=CLOSE_SOURCES, as_of_ts=datetime.now(timezone.utc), basis_date=None)
+    # The shared reader lets Yahoo alone price what can't split (an index). This repair asks for Tiingo throughout.
+    tiingo = {d for d, c in found.items() if any(v[1] == "TIINGO" for v in c.vintages)}
     return Closes(
-        {d: c.value for d, c in found.items() if c.usable},
-        {d: "closes_disagree" if c.ambiguous else "only_yahoo_close" for d, c in found.items() if not c.usable},
+        {d: c.value for d, c in found.items() if c.usable and d in tiingo},
+        {d: "closes_disagree" if c.ambiguous else "only_yahoo_close"
+         for d, c in found.items() if not (c.usable and d in tiingo)},
         tuple(e.effective_date for e in read_splits(conn, symbol)))
 
 
