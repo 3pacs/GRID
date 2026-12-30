@@ -157,6 +157,33 @@ def measured_or_none(value: Any) -> float | None:
     return f
 
 
+@dataclass(frozen=True)
+class DatedReading:
+    """One stored reading judged for use as current. ``value`` is set only when ``status`` is ``"ok"``."""
+
+    value: float | None
+    status: str  # ok | missing (NULL) | invalid (not finite, or out of range) | stale
+    as_of: date | None
+
+
+def dated_reading(
+    value: Any, as_of: date | datetime | None, *, stale_after_days: int, today: date, allow_zero: bool,
+) -> DatedReading:
+    """Judge a non-negative stored reading: missing, invalid, stale (or undated), else ok.
+
+    ``allow_zero`` says whether 0 is a measurement of this quantity.
+    """
+    fresh = freshness(as_of, stale_after_days=stale_after_days, today=today)
+    if value is None:
+        return DatedReading(None, "missing", fresh.as_of)
+    number = measured_or_none(value)
+    if number is None or number < 0 or (number == 0 and not allow_zero):
+        return DatedReading(None, "invalid", fresh.as_of)
+    if fresh.stale is not False:
+        return DatedReading(None, "stale", fresh.as_of)
+    return DatedReading(number, STATUS_OK, fresh.as_of)
+
+
 def mean_of_available(values: list[float | None]) -> tuple[float | None, int]:
     """Average only measured values; ``(None, 0)`` when nothing was measured.
 

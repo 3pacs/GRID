@@ -53,6 +53,8 @@ from trading.options_recommender import (
     pick_expiry,
     pick_strike,
 )
+from store.availability import measured_or_none
+from store.options_age import options_window
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 # ── Contagion-specific tunables ────────────────────────────────────────────
@@ -204,7 +206,8 @@ def _load_recent_predictions(
 
 
 def _load_options_signal(engine: Engine, ticker: str) -> dict[str, Any] | None:
-    """Latest row from ``options_daily_signals`` for a ticker."""
+    """Latest ``options_daily_signals`` row for a ticker, or None when it is too old to price a ticket."""
+    window = options_window()
     with engine.connect() as conn:
         row = conn.execute(
             visible_sql(
@@ -212,28 +215,30 @@ def _load_options_signal(engine: Engine, ticker: str) -> dict[str, Any] | None:
                 SELECT ticker, signal_date, put_call_ratio, max_pain,
                        iv_skew, spot_price, iv_atm, near_expiry
                 FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-                WHERE LOWER(ticker) = LOWER(:t)
+                WHERE LOWER(ticker) = LOWER(:t) AND signal_date BETWEEN :floor AND :as_of
                 ORDER BY signal_date DESC
                 LIMIT 1
                 """
             ),
-            {"t": ticker},
+            {"t": ticker, **window},
         ).fetchone()
     if row is None:
         return None
-    spot = float(row[5]) if row[5] is not None else None
+    spot = measured_or_none(row[5])
     if spot is None or spot <= 0:
         return None
     return {
         "ticker": str(row[0]),
         "signal_date": row[1],
-        "put_call_ratio": float(row[2]) if row[2] is not None else None,
-        "max_pain": float(row[3]) if row[3] is not None else None,
-        "iv_skew": float(row[4]) if row[4] is not None else None,
+        "put_call_ratio": measured_or_none(row[2]),
+        "max_pain": measured_or_none(row[3]),
+        "iv_skew": measured_or_none(row[4]),
         "spot_price": spot,
         # None when the row has no IV: the ticket builder prices it at DEFAULT_IV_ATM and says so.
+        # An IV that is stored but unusable (NaN) stays as it is, so the builder refuses it.
         "iv_atm": float(row[6]) if row[6] is not None else None,
-        "near_expiry": row[7],
+        # A recent row can still name an expiry that has passed: that one is not tradable.
+        "near_expiry": row[7] if row[7] is not None and row[7] >= window["as_of"] else None,
     }
 
 
@@ -445,7 +450,7 @@ def _build_single_ticket(
 
     signal = _load_options_signal(engine, ticker)
     if signal is None:
-        return None, "no options_daily_signals data"
+        return None, "no recent options_daily_signals data"
 
     # GEX-7: unified dealer-context loader — crypto goes through dealer_flow,
     # equity through dealer_gamma. Schema is identical so no downstream change.
