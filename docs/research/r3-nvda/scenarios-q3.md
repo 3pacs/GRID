@@ -7,6 +7,7 @@ from its assumptions. No person has reviewed them.
 
 - Numbers: `scenarios-q3-companion-v1.json`
 - Code: `analysis/r3_nvda_scenarios_q3.py`
+- Read: `python -m analysis.r3_nvda_scenarios_q3 --as-of current_review`, or `load(as_of=...)`
 - Check: `python -m analysis.r3_nvda_scenarios_q3 --check`
 
 The frozen v2 scenarios multiply revenue by an assumed cash margin. They use no gross margin, no commitments and no
@@ -18,17 +19,24 @@ delivery timing. They stay unchanged as the record from before the report. This 
 |---|---|---|---|
 | Revenue | $454.5B | $528.1B | $575.0B |
 | Gross margin | 69.6% | 71.5% | 73.5% |
-| Operating cash flow before timing | $220.5B | $268.5B | $304.1B |
+| Operating cash flow before timing | $239.0B | $289.6B | $326.9B |
+| Capital spending | -$18.5B | -$21.2B | -$22.8B |
+| Free cash flow before timing | $220.5B | $268.5B | $304.1B |
 | Inventory build | -$83.0B | -$28.7B | -$26.9B |
 | Receivables | -$6.6B | -$14.8B | -$21.6B |
 | Suppliers' credit and customer prepayments | +$4.8B | +$2.1B | +$2.1B |
 | Free cash flow | $135.7B | $227.0B | $257.7B |
 | Free cash flow margin | 29.9% | 43.0% | 44.8% |
 | Multiple (assumed) | 20 | 28 | 35 |
-| Value per share | $176 | $304 | $431 |
+| Conditional value per share | $176 | $304 | $431 |
+| The same with stock compensation counted as a cost | $169 | $294 | $419 |
 | The same if the timing drain came back every year | $111 | $259 | $367 |
+| Net cash at the end, after $13.3B of equity commitments | $143.6B | $234.9B | $265.6B |
 
-Operating cash flow is after tax and capital spending. Free cash flow is before interest and other financing.
+- Free cash flow here is before interest and other financing (an FCFF proxy, not FCFE). That is why net cash is
+  added separately.
+- The values per share use Q3's diluted weighted average share count, held fixed. They are not price targets.
+- Net cash at the end leaves out interest, dividends, buybacks, guarantees and any value of the stakes bought.
 
 ## What it shows
 
@@ -65,9 +73,13 @@ Timing, against the base case's $227.0B of free cash flow:
 
 | Case | Free cash flow | Value per share |
 |---|---|---|
-| Customers' growth arrives one quarter late | $216.1B | $294 |
-| A quarter of supply arrives one quarter late | $237.3B | $305 |
-| Customers late, and all commitments taken | $179.5B | $292 |
+| Assumed revenue growth moved one quarter later | $216.1B | $294 |
+| A quarter of each quarter's purchases moved one quarter later | $237.3B | $305 |
+| Growth later, and all commitments taken | $179.5B | $292 |
+
+These move assumed growth and assumed purchase dates. They don't model orders, shipments or a shortage: late supply
+never limits revenue. The gain in the second row is mostly $10.3B of purchases pushed past the four quarters, not
+money saved. Purchases beyond the commitments are zero in all four cases.
 
 ## How it works
 
@@ -76,7 +88,7 @@ Timing, against the base case's $227.0B of free cash flow:
 2. Commitments due times the share taken gives purchases. Purchases above cost of revenue build inventory.
    Purchases are never below cost of revenue; any buying beyond the commitments is shown.
 3. Receivables follow days outstanding.
-4. The multiple applies only to operating cash flow for a 52-week year. Working-capital timing and net cash are each
+4. The multiple applies only to free cash flow before timing, for a 52-week year. Working-capital timing and net cash are each
    added once. The last row of the first table shows what changes if the drain is permanent instead.
 
 ## Limits
@@ -89,6 +101,8 @@ Timing, against the base case's $227.0B of free cash flow:
 - The 10-Q gives commitments by year, not by quarter.
 - No write-down is modelled. In the bear case the extra inventory would probably cause one, so its margin may be
   too high.
-- Equity investments ($13.3B due in the four quarters) and guarantees (up to $118.0B) stand outside free cash flow.
+- Equity investments ($13.3B due in the four quarters) and guarantees (up to $118.0B) stand outside free cash flow and value. The
+  equity investments are deducted in the net cash row.
 - There is no comparison with the share price, because no dated price has passed the R1 checks.
-- Do not use this for a decision made before `built_at`.
+- These scenarios did not exist before `built_at`. The reader refuses an earlier `as_of`; read the frozen v2 set for
+  that.

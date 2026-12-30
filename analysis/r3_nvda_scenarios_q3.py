@@ -3,11 +3,13 @@
 The frozen v2 scenarios go from revenue straight to a free cash flow margin. This companion starts
 from NVIDIA's Q3 FY2027 10-Q and walks each of the next four quarters through:
 
-    revenue -> gross margin -> operating profit -> tax -> operating cash flow
+    revenue -> gross margin -> operating profit -> tax -> operating cash flow -> capital spending
     supply commitments due -> share taken -> purchases -> inventory and payables
     revenue -> days outstanding -> receivables
 
-A multiple is applied to operating cash flow only. Working-capital movements are dated and count once.
+The result before working capital is an unlevered free cash flow (FCFF) proxy: before interest and other
+financing, so net cash is added separately, and it is not FCFE. A multiple is applied to that proxy only.
+Working-capital movements are dated and count once.
 These are conditional calculations, not forecasts. Observed inputs come from pinned files; everything
 else is an assumption with its reason. Offline: nothing is fetched and no database is read.
 Units are USD millions unless a name says otherwise.
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+from datetime import datetime, timezone
 import gzip
 import json
 from pathlib import Path
@@ -31,7 +34,10 @@ from analysis.r3_nvda_ledger import FROZEN_FILES, REPO
 
 SCHEMA = "r3-nvda-scenarios-q3/1"
 #: First build. A replay of any earlier decision must not read this companion.
-BUILT_AT = "2026-12-30T01:47:19Z"
+BUILT_AT = "2026-12-30T01:52:27Z"
+#: Ask for this to read the companion as it stands now, for review.
+CURRENT_REVIEW = "current_review"
+REVIEW = {"person_reviewed": False, "statement": "No person has reviewed these assumptions or results."}
 COMPANION_PATH = Path("docs/research/r3-nvda/scenarios-q3-companion-v1.json")
 Q3_SHA256 = "3f01a8fc1f295c112bae47a708fa177def972e273f07b1832a10909847ab1fbb"
 REPORT_PATH = Path("docs/research/r3-nvda/post-report-q3fy27.md")
@@ -144,7 +150,8 @@ def starting_point(filing_raw: bytes, prior_raw: bytes, q3_raw: bytes, report_ra
         "revenue": lines["revenue"],
         "gross_margin": bridge["operating_bridge"]["derived"]["gross_margin"],
         "tax_rate": bridge["operating_bridge"]["derived"]["effective_tax_rate"],
-        "non_cash_costs": base.derived(_value(cash["da"]) + _value(cash["sbc"]), "depreciation + stock compensation"),
+        "depreciation": cash["da"],
+        "stock_compensation": cash["sbc"],
         "capex": base.derived(-_value(cash["capex"]), "capital spending in the quarter"),
         "inventory": inventory,
         "payables": payables,
@@ -228,6 +235,8 @@ COMMON_ASSUMPTIONS = {
     "operating_expenses": "Q4 outlook, then 3% more per week each quarter",
     "tax": "Q3's effective rate, paid in the quarter it is expensed; a repeat of the Q2 timing swing is left out",
     "capital_spending": "Q4: capital commitments due in FY2027. After that, Q3's share of revenue",
+    "shares": "Q3's diluted weighted average, held. No dilution path is assumed; "
+    "after_stock_compensation shows the value with that pay counted as a cost",
     "non_cash_costs": "Q3's depreciation and stock compensation per week, held. Stock compensation is added back "
     "as in the cash bridge, although it dilutes holders",
     "supply_timing": "FY2028 commitments fall due evenly over its four quarters; the 10-Q gives years only",
@@ -253,6 +262,17 @@ def cash_path(start: dict[str, Any], case: dict[str, Any]) -> list[dict[str, flo
         raise ValueError("shares of commitments must be between 0 and 1")
     if not all(0 < margin < 1 for margin in pick["gross_margin"]):
         raise ValueError("gross margin must be between 0 and 1")
+    if min(base._number(growth, "weekly_growth") for growth in pick["weekly_growth"]) <= -1:
+        raise ValueError("revenue growth must be above -100%")
+    released = base._number(pick["prepayments_not_replaced"], "prepayments_not_replaced")
+    if not 0 <= released <= _value(start["deferred_revenue_current"]):
+        raise ValueError("released prepayments must be between zero and current deferred revenue")
+    if base._number(pick["q4_revenue"], "q4_revenue") <= 0:
+        raise ValueError("revenue must be positive")
+    if not 0 <= _value(start["tax_rate"]) < 1:
+        raise ValueError("tax rate must be between 0 and 1")
+    if min(_value(start[name]) for name in ("revenue", "purchases", "payable_days", "diluted_shares")) <= 0:
+        raise ValueError("an opening denominator must be positive")
     if min(base._number(days, "receivable_days") for days in pick["receivable_days"]) < 0:
         raise ValueError("receivable days must not be negative")
 
@@ -272,7 +292,8 @@ def cash_path(start: dict[str, Any], case: dict[str, Any]) -> list[dict[str, flo
         cost = revenue * (1 - pick["gross_margin"][n])
         profit = revenue - cost - expenses * WEEKS[n]
         capex = spending["by_year"]["2027_remainder"] if n == 0 else revenue * _value(start["capex"]) / revenue_q3
-        operating = profit * (1 - tax) + _value(start["non_cash_costs"]) / 13 * WEEKS[n] - capex
+        stock_pay = _value(start["stock_compensation"]) / 13 * WEEKS[n]
+        operating = profit * (1 - tax) + _value(start["depreciation"]) / 13 * WEEKS[n] + stock_pay
 
         wanted = due[n] * pick["commitments_taken"]
         arriving = wanted * (1 - pick["supply_slip"]) + slipped
@@ -298,14 +319,19 @@ def cash_path(start: dict[str, Any], case: dict[str, Any]) -> list[dict[str, flo
                 "gross_profit": revenue - cost,
                 "operating_profit": profit,
                 "operating_cash_flow_before_timing": operating,
+                "stock_compensation_added_back": stock_pay,
+                "capital_spending": capex,
+                "free_cash_flow_before_timing": operating - capex,
                 "commitments_due": due[n],
                 "purchases": purchases,
                 "bought_beyond_commitments": purchases - arriving,
+                "commitments_moved_to_next_quarter": slipped,
                 "timing": moves,
                 "timing_total": sum(moves.values()),
-                "free_cash_flow": operating + sum(moves.values()),
+                "free_cash_flow": operating - capex + sum(moves.values()),
                 "closing_inventory": inventory,
                 "closing_receivables": receivables,
+                "closing_payables": payables,
             }
         )
     return path
@@ -318,10 +344,11 @@ def outcome(start: dict[str, Any], case: dict[str, Any]) -> dict[str, Any]:
     shares, net_cash = _value(start["diluted_shares"]), _value(start["net_cash"])
     if shares <= 0 or multiple <= 0:
         raise ValueError("shares and multiple must be positive")
-    operating = sum(step["operating_cash_flow_before_timing"] for step in path)
+    before = sum(step["free_cash_flow_before_timing"] for step in path)
+    stock_pay = sum(step["stock_compensation_added_back"] for step in path)
     timing = {name: sum(step["timing"][name] for step in path) for name in path[0]["timing"]}
     # The four quarters hold 53 weeks; a multiple belongs on a 52-week year.
-    yearly = operating * 52 / sum(WEEKS)
+    to_year = 52 / sum(WEEKS)
     revenue = sum(step["revenue"] for step in path)
     total = sum(timing.values())
     return {
@@ -329,17 +356,48 @@ def outcome(start: dict[str, Any], case: dict[str, Any]) -> dict[str, Any]:
         "path": path,
         "revenue": revenue,
         "gross_margin": sum(step["gross_profit"] for step in path) / revenue,
-        "operating_cash_flow_before_timing": operating,
+        "operating_cash_flow_before_timing": sum(step["operating_cash_flow_before_timing"] for step in path),
+        "capital_spending": sum(step["capital_spending"] for step in path),
+        "stock_compensation_added_back": stock_pay,
+        "free_cash_flow_before_timing": before,
         "timing": timing,
         "timing_total": total,
-        "free_cash_flow": operating + total,
-        "free_cash_flow_margin": (operating + total) / revenue,
+        "free_cash_flow": before + total,
+        "free_cash_flow_margin": (before + total) / revenue,
         "inventory_at_end": path[-1]["closing_inventory"],
-        "value_per_share": (yearly * multiple + total + net_cash) / shares,
-        "value_per_share_if_timing_repeats_every_year": (
-            (operating + total) * 52 / sum(WEEKS) * multiple + net_cash
+        "bought_beyond_commitments": sum(step["bought_beyond_commitments"] for step in path),
+        "commitments_moved_past_the_window": path[-1]["commitments_moved_to_next_quarter"],
+        "payables_at_end": path[-1]["closing_payables"],
+        "cash_after_equity_commitments": cash_after_calls(start, before + total),
+        "value_basis": "fixed Q3 FY2027 diluted weighted average shares; multiple on cash flow with stock "
+        "compensation added back; not a price target",
+        "conditional_value_per_share": (before * to_year * multiple + total + net_cash) / shares,
+        "conditional_value_per_share_after_stock_compensation": (
+            (before - stock_pay) * to_year * multiple + total + net_cash
         )
         / shares,
+        "conditional_value_per_share_if_timing_repeats_every_year": (
+            (before + total) * to_year * multiple + net_cash
+        )
+        / shares,
+        "review": REVIEW,
+    }
+
+
+def equity_calls(start: dict[str, Any]) -> float:
+    equity = start["commitments"]["equity_investments"]["by_year"]
+    return equity["2027_remainder"] + equity["2028"] * 3 / 4
+
+
+def cash_after_calls(start: dict[str, Any], free_cash_flow: float) -> dict[str, Any]:
+    """Liquidity only. The stakes bought get no value here, and nothing here enters the value per share."""
+    calls = equity_calls(start)
+    return {
+        "opening_net_cash": _value(start["net_cash"]),
+        "free_cash_flow": free_cash_flow,
+        "equity_investment_commitments": -calls,
+        "closing_net_cash": _value(start["net_cash"]) + free_cash_flow - calls,
+        "left_out": "interest, dividends, share buybacks, guarantees and any value of the stakes bought",
     }
 
 
@@ -359,16 +417,17 @@ def sensitivities(start: dict[str, Any], case: dict[str, Any]) -> dict[str, Any]
 
     def short(changed: dict[str, Any]) -> dict[str, float]:
         result = outcome(start, changed)
-        return {key: result[key] for key in ("free_cash_flow", "timing_total", "value_per_share")}
+        keys = ("free_cash_flow", "timing_total", "conditional_value_per_share", "bought_beyond_commitments")
+        return {key: result[key] for key in (*keys, "commitments_moved_past_the_window", "payables_at_end")}
 
     return {
-        "value_per_share_by_gross_margin_and_multiple": [
+        "conditional_value_per_share_by_gross_margin_and_multiple": [
             {
                 "gross_margin": round(base_margin[0] + shift, 4),
                 **{
                     f"{multiple}x": outcome(
                         start, _with(case, gross_margin=[m + shift for m in base_margin], multiple=float(multiple))
-                    )["value_per_share"]
+                    )["conditional_value_per_share"]
                     for multiple in (20, 28, 35)
                 },
             }
@@ -388,9 +447,11 @@ def sensitivities(start: dict[str, Any], case: dict[str, Any]) -> dict[str, Any]
         ],
         "timing": {
             "as_base": short(case),
-            "customers_one_quarter_late": short(_with(case, weekly_growth=late)),
-            "a_quarter_of_supply_one_quarter_late": short(_with(case, supply_slip=0.25)),
-            "all_commitments_taken_and_customers_late": short(
+            "note": "Assumed growth and assumed purchase dates are moved. No order or shipment is modelled, and a "
+            "late supply quarter never limits revenue: any gap is bought beyond the commitments and shown.",
+            "revenue_growth_one_quarter_later": short(_with(case, weekly_growth=late)),
+            "a_quarter_of_purchases_one_quarter_later": short(_with(case, supply_slip=0.25)),
+            "all_commitments_taken_and_growth_later": short(
                 _with(case, weekly_growth=late, commitments_taken=1.0)
             ),
         },
@@ -402,7 +463,6 @@ def conversion(start: dict[str, Any], results: dict[str, Any]) -> dict[str, Any]
     contracted = _value(start["obligations_due_in_12_months"]) + _value(start["deferred_revenue_current"])
     supply = start["commitments"]["supply_and_capacity"]["by_year"]
     due = supply["2027_remainder"] + supply["2028"] * 3 / 4
-    equity = start["commitments"]["equity_investments"]["by_year"]
     return {
         "customer_side": {
             "at_most_covered_by_disclosed_contracts": {
@@ -423,11 +483,9 @@ def conversion(start: dict[str, Any], results: dict[str, Any]) -> dict[str, Any]
             },
         },
         "cash_calls_outside_free_cash_flow": {
-            "equity_investments": base.derived(
-                equity["2027_remainder"] + equity["2028"] * 3 / 4, "rest of FY2027 + three quarters of FY2028"
-            ),
-            "note": "Not deducted from value: they buy stakes, which are left out of net cash too. Guarantees of up to "
-            "$118.0B are contingent and are left out.",
+            "equity_investments": base.derived(equity_calls(start), "rest of FY2027 + three quarters of FY2028"),
+            "note": "They use cash (cash_after_equity_commitments) but are not deducted from value: they buy stakes, "
+            "and stakes are left out of net cash too. Guarantees of up to $118.0B are contingent and left out.",
         },
     }
 
@@ -451,6 +509,7 @@ def build(
         {
             "schema": SCHEMA,
             "built_at": BUILT_AT,
+            "review": REVIEW,
             "unit": "USD millions; value per share in USD",
             "label": "Conditional calculations, not forecasts. No recommendation or trade signal.",
             "inputs": {
@@ -466,8 +525,9 @@ def build(
             "conversion": conversion(start, results),
             "sensitivities_on_base": sensitivities(start, cases["base"]),
             "valuation": {
-                "rule": "multiple x operating cash flow for 52 weeks + working-capital timing once + net cash. That "
-                "operating cash flow persists is an assumption of each scenario, not a finding.",
+                "rule": "multiple x free cash flow before timing for 52 weeks + working-capital timing once + net "
+                "cash. The cash flow is before interest (an FCFF proxy, not FCFE), so net cash is added once. That "
+                "it persists is an assumption of each scenario, not a finding.",
                 "against_the_market_price": base.unavailable("a dated price that passed the R1 checks"),
             },
         }
@@ -484,10 +544,33 @@ def build_from_repo(root: Path = REPO) -> dict[str, Any]:
     )
 
 
+def _instant(text: str) -> datetime:
+    when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if when.tzinfo is None:
+        raise ValueError("as_of needs a time zone")
+    return when.astimezone(timezone.utc)
+
+
+def load(*, as_of: str, root: Path = REPO) -> dict[str, Any]:
+    """The committed companion. Refused for an instant before it existed; read the frozen v2 set for that."""
+    if as_of != CURRENT_REVIEW and _instant(as_of) < _instant(BUILT_AT):
+        raise ValueError(f"these scenarios did not exist at {as_of} (built {BUILT_AT}); read the frozen v2 set")
+    companion = json.loads((root / COMPANION_PATH).read_text(encoding="utf-8"))
+    if companion != build_from_repo(root):
+        raise ValueError("companion differs from a fresh build")
+    return {**companion, "as_of": as_of}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    ap.add_argument("--check", action="store_true", help="compare with the committed companion instead of printing")
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--build", action="store_true", help="print a fresh companion")
+    mode.add_argument("--check", action="store_true", help="compare the committed companion with a fresh build")
+    mode.add_argument("--as-of", help=f"print the companion for '{CURRENT_REVIEW}' or an instant with time zone")
     args = ap.parse_args(argv)
+    if args.as_of:
+        sys.stdout.write(base.render(load(as_of=args.as_of)))
+        return 0
     text = base.render(build_from_repo())
     if args.check:
         same = (REPO / COMPANION_PATH).read_text(encoding="utf-8") == text
