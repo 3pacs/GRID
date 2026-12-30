@@ -3,5 +3,5 @@
   - Change: `scripts/repair_listed_prices.py` (dry run by default, one transaction, writes only listed rows), the row list `docs/research/r1-receipts/price-repair-20261230.json` (ids and days, no prices), and its PostgreSQL tests. No migration, no schedule, nothing runs on merge.
   - Not in the list, on purpose: 29 HON and MMM rows from the same feed that equal the adjusted price.
   - After Codex's first review: each surviving row is pinned (id, source, value), reads use the same date and retraction rules as `store/pit.py`, writers are locked out during the run, the database identity is checked, and the receipt survives an interruption.
-  - Checked: 29 tests, 28 on PostgreSQL. The list was built from a read-only inventory of griddb and a read-only dry run there on 2026-12-30 02:58 UTC matched its digest.
+  - Checked: 30 tests, 29 on PostgreSQL. The list was built from a read-only inventory of griddb and a read-only dry run there on 2026-12-30 02:58 UTC matched its digest.
   - Left: Codex's accept, then the live run outside 03:30-10:30 UTC and a check of the served prices. `copper_gold_ratio` was computed from the wrong gold on 7 days and needs its own recompute afterwards.
