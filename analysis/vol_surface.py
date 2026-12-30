@@ -30,6 +30,7 @@ from sqlalchemy.engine import Engine
 
 from store.feature_ids import feature_ids
 from store.options_iv import positive_finite, wing_comparison_key
+from store.options_age import options_floor
 from store.options_provenance import (
     VISIBLE_DAILY_SIGNALS,
     VISIBLE_SNAPSHOTS,
@@ -1028,10 +1029,10 @@ class VolSurfaceEngine:
             row = conn.execute(
                 visible_sql("""
                     SELECT spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-                    WHERE ticker = :ticker AND signal_date <= :d
+                    WHERE ticker = :ticker AND signal_date <= :d AND signal_date >= :floor
                     ORDER BY signal_date DESC LIMIT 1
                 """, self._include_schwab),
-                {"ticker": ticker, "d": as_of_date},
+                {"ticker": ticker, "d": as_of_date, "floor": options_floor(as_of_date)},
             ).fetchone()
             price = recorded_price(row)
             if price is not None:
@@ -1050,12 +1051,12 @@ class VolSurfaceEngine:
                     CROSS JOIN LATERAL (
                         SELECT rs.value, rs.obs_date FROM resolved_series rs
                         WHERE rs.feature_id = f.id
-                        AND rs.obs_date <= :d
+                        AND rs.obs_date <= :d AND rs.obs_date >= :floor
                         ORDER BY rs.obs_date DESC, rs.vintage_date DESC LIMIT 1
                     ) x
                     ORDER BY x.obs_date DESC, f.ord LIMIT 1
                 """),
-                {"fids": fids, "d": as_of_date},
+                {"fids": fids, "d": as_of_date, "floor": options_floor(as_of_date)},
             ).fetchone()
             price = recorded_price(row)
             if price is not None:

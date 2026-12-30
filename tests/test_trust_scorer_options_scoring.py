@@ -34,6 +34,7 @@ from intelligence.trust_scorer import (
     _get_price_near_date,
     score_pending_signals,
 )
+from store.options_age import OPTIONS_MAX_AGE_DAYS
 
 
 # ---------------------------------------------------------------------------
@@ -447,7 +448,8 @@ def test_price_lookup_sql_is_pit_bounded(monkeypatch):
     opts = [(sql, p) for sql, p in conn.calls if "FROM options_daily_signals" in sql]
     assert len(opts) == 1
     assert "signal_date <= :d" in opts[0][0]
-    assert opts[0][1] == {"t": "AAPL", "d": target}
+    assert "signal_date >= :floor" in opts[0][0]
+    assert opts[0][1] == {"t": "AAPL", "d": target, "floor": target - timedelta(days=OPTIONS_MAX_AGE_DAYS)}
 
     raw = [(sql, p) for sql, p in conn.calls if "FROM raw_series" in sql]
     assert len(raw) == 1
