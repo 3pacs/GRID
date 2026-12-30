@@ -49,6 +49,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from pathlib import Path
+from time import monotonic
 from typing import Any, TextIO
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -69,6 +70,7 @@ DB_WINDOW_END = time(10, 30)
 _LOCK_TABLES_SQL = text("LOCK TABLE resolved_series, resolved_series_retractions IN SHARE ROW EXCLUSIVE MODE")
 LOCK_TIMEOUT_MS = 2_000
 LOCKED_STATEMENT_TIMEOUT_MS = 3_000
+MAX_LOCKED_SECONDS = 10.0  # for all statements together; past it nothing is committed
 READ_STATEMENT_TIMEOUT_MS = 60_000
 _LOCK_RAW_SQL = text("SELECT id FROM raw_series WHERE id = ANY(:ids) ORDER BY id FOR SHARE")
 _DATABASE_SQL = text("""
@@ -124,7 +126,8 @@ _RESTORE_SQL = text("""
     INSERT INTO resolved_series
         (feature_id, obs_date, release_date, vintage_date, value, source_priority_used,
          conflict_flag, conflict_detail)
-    SELECT :fid, r.obs_date, :today, :today, r.value, r.source_id, FALSE, CAST(:detail AS jsonb)
+    SELECT :fid, r.obs_date, (now() AT TIME ZONE 'UTC')::date, (now() AT TIME ZONE 'UTC')::date,
+           r.value, r.source_id, FALSE, CAST(:detail AS jsonb)
     FROM raw_series r
     WHERE r.id = :raw_id
     RETURNING id
@@ -304,7 +307,7 @@ def _check_all(conn: Connection, rows: RowList, today: date) -> tuple[str, dict[
     return "READY", fids, {"live_digest": live_digest, "days_served_price_changes": changes}
 
 
-def _write(conn: Connection, rows: RowList, fids: dict[str, int], today: date) -> dict[tuple[int, date], int]:
+def _write(conn: Connection, rows: RowList, fids: dict[str, int]) -> dict[tuple[int, date], int]:
     hidden = 0
     for feature, reason in rows.reasons.items():
         ids = [r.row_id for r in rows.hide if r.feature == feature]
@@ -313,7 +316,7 @@ def _write(conn: Connection, rows: RowList, fids: dict[str, int], today: date) -
     for day in rows.restore:
         detail = json.dumps({"repair_run_tag": rows.run_tag, "raw_series_id": day.raw_id, "reason": day.reason})
         for row_id in conn.execute(_RESTORE_SQL, {"fid": fids[day.feature], "raw_id": day.raw_id,
-                                                  "today": today, "detail": detail}).scalars():
+                                                  "detail": detail}).scalars():
             restored[fids[day.feature], day.obs_date] = row_id
     if (hidden, len(restored)) != (len(rows.hide), len(rows.restore)):
         raise Refused(f"wrote {hidden} and {len(restored)} rows, expected {len(rows.hide)} and {len(rows.restore)}")
@@ -343,6 +346,7 @@ def run(engine: Engine, rows: RowList, *, apply: bool, expect_digest: str | None
     with engine.connect() as conn, conn.begin():
         _begin(conn, read_only=False)
         conn.execute(_LOCK_TABLES_SQL)
+        locked_at = monotonic()
         conn.execute(_LOCK_RAW_SQL, {"ids": [d.raw_id for d in rows.restore]})
         if conn.execute(_DATABASE_SQL).one().name != expect_database:
             raise Refused("the second connection reached another database")
@@ -351,14 +355,19 @@ def run(engine: Engine, rows: RowList, *, apply: bool, expect_digest: str | None
         state, fids, _ = _check_all(conn, rows, today)
         if state != "READY":
             raise Refused("another run applied this list first")
-        restored = _write(conn, rows, fids, today)
+        restored = _write(conn, rows, fids)
         _check_served(rows, fids, _served(conn, rows, fids, today, []), restored)
         check_window(now())
+        locked_seconds = monotonic() - locked_at
+        if locked_seconds > MAX_LOCKED_SECONDS:
+            raise Refused(f"held the lock for {locked_seconds:.1f} s; rolled back")
     out |= {"result": "APPLIED", "hidden": len(rows.hide), "restored": len(restored),
-            "finished_at": now().isoformat(timespec="seconds"), "verified_after_commit": False}
+            "finished_at": now().isoformat(timespec="seconds"), "locked_seconds": round(locked_seconds, 2), "verified_after_commit": False}
     try:
         with engine.connect() as conn, conn.begin():
             _begin(conn, read_only=True)
+            if conn.execute(_DATABASE_SQL).one().name != expect_database:
+                raise Refused("the check after the commit reached another database")
             out["verified_after_commit"] = _check_all(conn, rows, today)[0] == "ALREADY_APPLIED"
     except Exception as exc:  # committed all the same: the receipt must say so
         out["verification_problem"] = str(exc)
@@ -386,6 +395,11 @@ def main(argv: list[str] | None = None, engine: Engine | None = None) -> int:
     a = p.parse_args(argv)
     # Opened first: a run whose receipt cannot be written must not write anything else.
     fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    folder = os.open(a.out.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)  # the new file's name survives a power cut too
+    finally:
+        os.close(folder)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         _receipt(fh, {"result": "STARTED", "apply": a.apply,
                       "if_this_stays": "the run was interrupted; a dry run says whether it committed"})

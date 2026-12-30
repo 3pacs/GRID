@@ -300,6 +300,14 @@ def test_a_busy_table_ends_the_run_without_a_write(book, monkeypatch):
     assert _counts(book) == n
 
 
+def test_a_run_that_holds_the_lock_too_long_rolls_back(book, monkeypatch):
+    monkeypatch.setattr(tool, "MAX_LOCKED_SECONDS", 0.0)
+    n = _counts(book)
+    with pytest.raises(tool.Refused, match="held the lock"):
+        _apply(book)
+    assert _counts(book) == n
+
+
 def test_another_database_is_refused(book):
     n = _counts(book)
     for wrong in (None, "griddb/1"):
