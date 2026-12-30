@@ -30,6 +30,7 @@ from intelligence import trust_scorer as ts
 from ingestion.international import ecb, imf
 from scripts import compute_coordinator as coord
 from scripts import worker
+from tests.worker_clock import own_clock
 
 UTC = timezone.utc
 
@@ -198,7 +199,7 @@ class _Resp:
 
 class TestWorkerCompletion:
     def test_retry_after_timeout_treats_recorded_job_as_reported(self, monkeypatch):
-        monkeypatch.setattr(worker.time, "sleep", lambda s: None)
+        own_clock(monkeypatch, sleep=lambda s: None)
         monkeypatch.setattr(worker, "execute_job", lambda job, url: {"output": {"ok": 1}, "metrics": {}})
         posts, gets = [], []
         job = {"id": 7, "job_type": "SIMULATION", "name": "x", "dispatched_at": "2026-12-29T10:04:06+00:00"}
