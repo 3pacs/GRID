@@ -71,8 +71,8 @@ decision is input-excluded as late. A log line's own time says when it was made,
    whose first stored version no qualified receipt proves is also counted late, and reported apart.
 5. **When a look is taken.** Rule 7 takes a look at the first session its trigger is met. The look gate wants the
    look's date registered, through review, on an earlier day. `snapshot` joins the two. By counts alone it finds the
-   first scheduled price capture that met the trigger, and records the cell as known at that instant, with one hash over
-   its events. The owner then registers a later date. `look` rebuilds the cell at the recorded instant, refuses if
+   first scheduled price capture at whose end the trigger was met, and records the cell as known at that instant, with
+   one hash over its events and one over the bar rows its counts rest on. The owner then registers a later date. `look` rebuilds the cell at the recorded instant, refuses if
    anything differs, and never adds an event that matured or was stored in between. So the data are the ones rule 7
    names, and only the day of the reading is later. **The owner must accept or refuse this before W₀.** If rule 7 means
    something else, the contract needs a new revision. The gate is unchanged either way.

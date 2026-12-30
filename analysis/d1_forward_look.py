@@ -14,12 +14,14 @@ its trigger is met. ``look`` takes the look over that frozen cell, once.
   opens once per cell.
 
 **The snapshot.** Rule 7 takes a look at the first session its trigger is met, and the look gate wants the look's date
-registered on an earlier day. The snapshot joins the two without loosening either. It goes back through the price
-captures to the first one whose counts met the trigger, and records the cell as it was known at that instant: the
-last matured session, the head of the decision log, the late events and one hash over every event. The owner then
-registers a later date for the read. ``look`` rebuilds the cell at the recorded instant, refuses if anything differs,
-and reads bars proven by that instant only. An event that matures between the snapshot and the read never enters.
-Whether this is how rule 7 is read is the owner's decision, to be made before W0 (``evals/e2v4/rules.json``).
+registered on an earlier day. The snapshot joins the two without loosening either. It goes through the scheduled price
+captures, oldest first, to the first one at whose end the counts met the trigger. Only a capture's end counts, so a
+receipt or repair that lands between two captures is first seen at the next one. It records the cell as it was known at
+that instant: the last matured session, the head of the decision log, the late events, one hash over every event and
+one over the stored bar rows the counts rest on. The owner then registers a later date for the read. ``look`` rebuilds
+the cell and its counts at the recorded instant, refuses if anything differs, and reads bars proven by that instant
+only. An event that matures between the snapshot and the read never enters. Whether this is how rule 7 is read is the
+owner's decision, to be made before W0 (``evals/e2v4/rules.json``).
 
 **What ``status`` and ``snapshot`` read.** The decision log, the capture run records, the 8-Ks, and which bars are
 stored. Their queries name no price column.
@@ -59,7 +61,6 @@ from analysis import d1_listing_venue as LV
 from analysis import d1_look_gate as G
 from analysis import d1_selection as S
 from analysis import d1_universe as G3
-from analysis import d1_visibility as V
 from evals.e2v3 import STREAM
 from evals.e2v3 import d1_outcome as O
 from evals.e2v3 import d1_rule as R
@@ -92,8 +93,8 @@ _BARS = text(
     "SELECT DISTINCT ON (b.perma_ticker, b.session_date) b.* "
     "FROM unnest(CAST(:ids AS text[]), CAST(:days AS date[])) AS k(i, d) JOIN ONLY d1_price_bars b "
     "ON b.perma_ticker = k.i AND b.session_date = k.d ORDER BY b.perma_ticker, b.session_date, b.row_id")
-_STOP = text("SELECT form, items, cover_12b FROM ONLY d1_edgar_filings WHERE filer_ciks && CAST(:ciks AS text[]) "
-             "AND acceptance_utc >= :lo AND acceptance_utc <= :hi "
+_STOP = text("SELECT * FROM ONLY d1_edgar_filings WHERE filer_ciks && CAST(:ciks AS text[]) "
+             "AND acceptance_utc >= :lo AND acceptance_utc <= :hi AND stored_at <= :hi "
              "AND (form = ANY (CAST(:forms AS text[])) OR form = '8-K')")
 
 
@@ -120,7 +121,7 @@ class State:
 # ------------------------------------------------------------------------------------------ the stores
 
 
-def _proven(receipts: Iterable[V.Receipt], row: Mapping[str, Any], at: datetime, qualified: Sequence[str]) -> bool:
+def _proven(receipts: Iterable[Any], row: Mapping[str, Any], at: datetime, qualified: Sequence[str]) -> bool:
     """Whether a qualified producer wrote ``row`` and a qualified receipt proves it visible by ``at``."""
     return row["producer_version"] in qualified and any(
         r.producer_version in qualified and row["row_id"] in r.seen_row_ids and r.visible_by <= at for r in receipts)
@@ -141,10 +142,11 @@ def _first_versions(engine: Any, query: Any, need: Mapping[str, set[date]], at: 
 
 
 def stored_keys(engine: Any, need: Mapping[str, set[date]], at: datetime, qualified: Sequence[str]
-                ) -> dict[str, set[date]]:
-    out: dict[str, set[date]] = defaultdict(set)
+                ) -> dict[str, dict[date, int]]:
+    """The proven bar keys, each with the row it is."""
+    out: dict[str, dict[date, int]] = defaultdict(dict)
     for row in _first_versions(engine, _BAR_KEYS, need, at, qualified):
-        out[row["perma_ticker"]].add(row["session_date"])
+        out[row["perma_ticker"]][row["session_date"]] = row["row_id"]
     return out
 
 
@@ -159,6 +161,14 @@ def read_bars(engine: Any, need: Mapping[str, set[date]], at: datetime, qualifie
     return out
 
 
+def _proven_filings(conn: Any, rows: Sequence[Mapping[str, Any]], at: datetime, qualified: Sequence[str]
+                    ) -> list[Mapping[str, Any]]:
+    """The filing versions that a qualified receipt proves by ``at`` and whose content still hashes to its version."""
+    receipts = RD._receipts(conn, "d1_edgar_filings", sorted({r["accession"] for r in rows}))
+    return [r for r in rows if _proven(receipts[r["accession"]], r, at, qualified)
+            and RD._content_ok("d1_edgar_filings", r)]
+
+
 def stored_events(engine: Any, window: DR.Window, at: datetime, qualified: Sequence[str],
                   cal: S.Calendar) -> tuple[list[DR.StoredEvent], set[str]]:
     """The family's 8-Ks stored by ``at`` whose day 0 is in the window (rule 3's counting cutoff), and the accessions
@@ -167,13 +177,11 @@ def stored_events(engine: Any, window: DR.Window, at: datetime, qualified: Seque
     with engine.connect() as conn:
         rows = [r for r in conn.execute(_EVENTS, {"lo": lo, "hi": at}).mappings()
                 if G3.family_of(r["items"]) == window.family]
-        receipts = RD._receipts(conn, "d1_edgar_filings", [r["accession"] for r in rows])
+        proven = {r["accession"] for r in _proven_filings(conn, rows, at, qualified)}
     events = {r["accession"]: DR.StoredEvent(r["accession"], window.family, S.day0_for(r["acceptance_utc"], cal))
               for r in rows}
-    inside = [r for r in rows if events[r["accession"]].day0 >= window.w0]
-    unproven = {r["accession"] for r in inside if not (
-        _proven(receipts[r["accession"]], r, at, qualified) and RD._content_ok("d1_edgar_filings", r))}
-    return [events[r["accession"]] for r in inside], unproven
+    inside = [e for e in events.values() if e.day0 >= window.w0]
+    return inside, {e.accession for e in inside} - proven
 
 
 def stop_cause(filings: Iterable[Mapping[str, Any]]) -> str | None:
@@ -192,11 +200,13 @@ def stop_cause(filings: Iterable[Mapping[str, Any]]) -> str | None:
     return "unknown" if unreadable else None
 
 
-def _stopped(engine: Any, d: T.Decision, at: datetime) -> str | None:
+def _stopped(engine: Any, d: T.Decision, at: datetime, qualified: Sequence[str]) -> str | None:
+    """The cause the filings proven by ``at`` state. It labels a missing bar and changes no count."""
     lo = datetime.combine(d.day0, datetime.min.time(), tzinfo=S.ET) - STOP_LOOKBACK
     with engine.connect() as conn:
-        return stop_cause(conn.execute(_STOP, {"ciks": list(d.linked_ciks), "lo": lo, "hi": at,
-                                               "forms": list(STOP_FORMS)}).mappings().all())
+        rows = conn.execute(_STOP, {"ciks": list(d.linked_ciks), "lo": lo, "hi": at,
+                                    "forms": list(STOP_FORMS)}).mappings().all()
+        return stop_cause(_proven_filings(conn, rows, at, qualified))
 
 
 # ------------------------------------------------------------------------------------------ the cell
@@ -254,7 +264,8 @@ def state(engine: Any, run_dir: Path, family: str, horizon: int, *, root: Path =
 
 def status(engine: Any, st: State) -> dict:
     """Counts only: the trigger, the events by class and kind, and any matured session with no SPY bar. Such a session
-    is either a capture gap or a closure the calendar does not know yet; the trigger waits until it is settled."""
+    is either a capture gap or a closure the calendar does not know yet; the trigger waits until it is settled.
+    ``bars_sha256`` names the stored rows the counts rest on."""
     out = {"family": st.window.family, "horizon": st.horizon, "at": st.at.isoformat(), "w0": st.window.w0.isoformat(),
            "log": st.log.activity, "issuers_rekeyed": st.log.issuers_rekeyed, **st.added}
     if st.matured is None:
@@ -262,13 +273,16 @@ def status(engine: Any, st: State) -> dict:
     since = {d for d in st.held if st.window.w0 <= d <= st.matured}
     need = DR.bars_needed(st.events, matured=st.matured, held=st.held, placebo=False)
     need[DR.SPY] = need.get(DR.SPY, set()) | since
-    have = stored_keys(engine, need, st.at, st.qualified)
+    rows = stored_keys(engine, need, st.at, st.qualified)
+    have = {i: set(days) for i, days in rows.items()}
+    bars = DR.digest(sorted([i, day.isoformat(), n] for i, days in rows.items() for day, n in days.items()))
     kinds = Counter(d.cls + (f"/{d.exclusion_kind}" if d.exclusion_kind else "") for d in st.events)
     gaps = [d.isoformat() for d in sorted(since - have.get(DR.SPY, set()))]
     got = DR.trigger(st.events, st.window, st.horizon, matured=st.matured, held=st.held, stored_bars=have)
     if gaps and got["state"] == "MET":
         got["state"] = "WAITING"
-    return {**out, "events": dict(sorted(kinds.items())), "sessions_without_spy_bar": gaps, **got}
+    return {**out, "events": dict(sorted(kinds.items())), "sessions_without_spy_bar": gaps, "bars_sha256": bars,
+            **got}
 
 
 def _cell(family: str, horizon: int) -> dict:
@@ -299,22 +313,32 @@ def _frozen(st: State) -> dict:
 _FROZEN = ("matured_through", "log_head_sha256", "sessions_sha256", "events", "qualified", "cohort_sha256", "absent")
 
 
+def _enough_logged(st: State) -> bool:
+    """Whether the read events alone could meet the event count, before asking which of their bars are stored."""
+    top = int(R.rule()["top_quintile"])
+    return sum(d.cls == T.READ and d.quintile == top for d in st.events) >= int(
+        C.rules()["look_trigger"]["top_quintile_events"])
+
+
 def first_met(engine: Any, run_dir: Path, family: str, horizon: int, now: datetime, **kw: Any
               ) -> tuple[State, dict] | None:
-    """The cell at the end of the first price capture whose counts met the trigger, or ``None``.
-
-    It goes back one capture at a time. The two event counts never fall over time, but power can, so it does not stop
-    at the first capture that misses: it stops where the event counts themselves were still too small."""
-    found = None
-    ends = {end for _, end in DR.capture_ends(_records(run_dir, PC.PRODUCER, ["run_end"]), now)}
-    for at in [now, *sorted(ends, reverse=True)]:
+    """The cell at the end of the first scheduled price capture whose counts met the trigger, or ``None``. Every
+    capture is asked in turn, oldest first: a count can fall as well as rise, so none is skipped for a later one's."""
+    for at in sorted({end for _, end in DR.capture_ends(_records(run_dir, PC.PRODUCER, ["run_end"]), now)}):
+        if not _enough_logged(state(engine, run_dir, family, horizon, at=at, absent=(), **kw)):
+            continue
         st = state(engine, run_dir, family, horizon, at=at, **kw)
         counts = status(engine, st)
         if counts["state"] == "MET":
-            found = st, counts
-        elif not all(counts.get("met", {}).get(k) for k in ("top_quintile_events", "top_quintile_event_weeks")):
-            break
-    return found
+            return st, counts
+    return None
+
+
+def _same_counts(counts: Mapping[str, Any]) -> dict:
+    """``status`` without what may differ when the same instant is asked again: how far the log has grown since, and
+    the unproven filings, which a look takes from the snapshot."""
+    log = {k: v for k, v in counts["log"].items() if k != "records_after_now"}
+    return json.loads(json.dumps({**counts, "log": log, "first_stored_version_not_proven": None}))
 
 
 def snapshot(engine: Any, run_dir: Path, family: str, horizon: int, *, root: Path = DL.ROOT,
@@ -342,7 +366,7 @@ def read(engine: Any, st: State, need: Mapping[str, set[date]]) -> dict:
     """The look itself: the only code here that reads a price. Called by the door."""
     bars = read_bars(engine, need, st.at, st.qualified)
     return DR.look(st.events, st.log.decisions, matured=st.matured, held=st.held, bars=bars,
-                   stopped=lambda d: _stopped(engine, d, st.at))
+                   stopped=lambda d: _stopped(engine, d, st.at, st.qualified))
 
 
 def look(engine: Any, run_dir: Path, family: str, horizon: int, *, root: Path = DL.ROOT,
@@ -364,6 +388,8 @@ def look(engine: Any, run_dir: Path, family: str, horizon: int, *, root: Path = 
     again = {} if st.matured is None else _frozen(st)
     if changed := sorted(k for k in _FROZEN if again.get(k) != snap[k]):
         raise LookRefused(f"{family} +{horizon}: the cell is not the one the snapshot froze: {', '.join(changed)}")
+    if _same_counts(status(engine, st)) != _same_counts(snap["trigger"]):
+        raise LookRefused(f"{family} +{horizon}: the counts are not the ones the snapshot froze")
     need = DR.bars_needed(st.events, matured=st.matured, held=st.held, placebo=True)
     with _run(run_dir, ST.db_now(engine)) as log:
         if _of_cell(run_dir, "d1_look", family, horizon) is not None:

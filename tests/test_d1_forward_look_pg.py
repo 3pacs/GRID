@@ -345,6 +345,47 @@ def test_the_snapshot_is_the_first_capture_that_met_the_trigger(writer: Engine, 
     assert LK.look(writer, run_dir, "D1-F1", 5, **args).data["cell"]["counts"]["eligible"] == 3
 
 
+def test_a_repair_between_captures_is_first_seen_at_the_next_one(writer: Engine, cell, monkeypatch) -> None:  # noqa: F811
+    """The trigger is met now, but no capture had ended with it met: nothing is frozen until one does."""
+    _easy_trigger(monkeypatch)
+    run_dir, args = cell["run_dir"], _args(cell)
+    captures = run_dir / PC.PRODUCER
+    for path in captures.glob("runs-*.jsonl"):
+        path.unlink()
+    _capture(run_dir, "early", datetime(2026, 11, 3, 18, 30, tzinfo=S.ET))  # it ended before any bar was stored
+    assert LK.status(writer, _state(writer, cell))["state"] == "MET"
+    with pytest.raises(LK.LookRefused, match="not been MET"):
+        LK.snapshot(writer, run_dir, "D1-F1", 5, **args)
+    ended = ST.db_now(writer)
+    _capture(run_dir, "next", ended)
+    snap = LK.snapshot(writer, run_dir, "D1-F1", 5, **args)
+    assert datetime.fromisoformat(snap["frozen_at"]) == ended
+
+
+def test_every_capture_is_asked_oldest_first(writer: Engine, cell, monkeypatch) -> None:  # noqa: F811
+    """Counts that were met, fell and were met again still freeze the first time."""
+    _easy_trigger(monkeypatch)
+    run_dir, ends = cell["run_dir"], []
+    for n in range(4):
+        ends.append(ST.db_now(writer))
+        _capture(run_dir, f"more-{n}", ends[-1])
+    real, met = LK.status, {ends[1], ends[3]}
+    monkeypatch.setattr(LK, "status", lambda e, st: {**real(e, st), "state": "MET" if st.at in met else "WAITING", "met": {}})
+    assert LK.first_met(writer, run_dir, "D1-F1", 5, ST.db_now(writer), **_args(cell))[0].at == ends[1]
+
+
+def test_counts_that_rest_on_other_rows_stop_the_look(writer: Engine, cell, monkeypatch) -> None:  # noqa: F811
+    monkeypatch.setattr(LK, "read_bars", lambda *a: pytest.fail("a price was read"))
+    _easy_trigger(monkeypatch)
+    calls, run_dir, args = _open_door(monkeypatch), cell["run_dir"], _args(cell)
+    LK.snapshot(writer, run_dir, "D1-F1", 5, **args)
+    keys = LK.stored_keys
+    monkeypatch.setattr(LK, "stored_keys", lambda *a: {k: {d: n + 1 for d, n in v.items()} for k, v in keys(*a).items()})
+    with pytest.raises(LK.LookRefused, match="counts are not the ones"):
+        LK.look(writer, run_dir, "D1-F1", 5, **args)
+    assert calls == []
+
+
 def test_a_cell_that_changed_since_its_snapshot_is_not_read(writer: Engine, cell, monkeypatch) -> None:  # noqa: F811
     monkeypatch.setattr(LK, "read_bars", lambda *a: pytest.fail("a price was read"))
     _easy_trigger(monkeypatch)
@@ -361,14 +402,16 @@ def test_a_cell_that_changed_since_its_snapshot_is_not_read(writer: Engine, cell
 def test_a_missing_spy_bar_holds_the_trigger_and_a_stopped_stock_is_named(writer: Engine, cell, monkeypatch) -> None:  # noqa: F811
     st = _state(writer, cell)
     d = next(x for x in st.events if x.cls == T.READ)
-    assert LK._stopped(writer, d, st.at) is None
+    assert LK._stopped(writer, d, st.at, TRUSTED) is None
     _store(writer, "d1_edgar_filings", [
         _filing("0000999001-26-000030", "25-NSE", [C1], _accepted(date(2026, 10, 8)), None, {"kind": "REM"})],
         EC.PRODUCER_VERSION)
-    assert LK._stopped(writer, d, ST.db_now(writer)) == "delisted"
+    assert LK._stopped(writer, d, ST.db_now(writer), TRUSTED) == "delisted"
+    assert LK._stopped(writer, d, st.at, TRUSTED) is None  # accepted before then, stored after
+    assert LK._stopped(writer, d, ST.db_now(writer), WRITER) is None  # no qualified receipt proves it
     _easy_trigger(monkeypatch)
     keys = LK.stored_keys
-    monkeypatch.setattr(LK, "stored_keys", lambda *a: {k: v - ({W0} if k == "SPY" else set()) for k, v in keys(*a).items()})
+    monkeypatch.setattr(LK, "stored_keys", lambda *a: {k: {d: n for d, n in v.items() if (k, d) != ("SPY", W0)} for k, v in keys(*a).items()})
     got = LK.status(writer, _state(writer, cell))
     assert got["sessions_without_spy_bar"] == [W0.isoformat()] and got["state"] == "WAITING" and all(got["met"].values())
     with pytest.raises(LK.LookRefused, match="not been MET"):
