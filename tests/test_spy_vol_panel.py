@@ -442,18 +442,53 @@ def test_the_longer_expiry_makes_the_long_window_and_tenor_measurable():
 def test_a_longer_expiry_that_does_not_belong_is_left_out_and_named(change, reason):
     main = capture(DAY)
     alone, row = only_row(inputs(captures=[main])), only_row(inputs(captures=[longer(main, **change), main]))
-    assert row == {**alone, "long_expiry": reason}
+    assert row == {**alone, "long_expiry": "none_usable", "long_expiry_refused": {reason: 1}}
 
 
-def test_an_expiry_the_capture_already_holds_and_a_second_batch_are_left_out():
-    main = capture(DAY)
+def only(contracts: list[dict]) -> dict:
+    return {"contracts": contracts, "row_count": len(contracts)}
+
+
+def test_a_longer_expiry_of_the_wrong_shape_is_left_out():
+    main, held = capture(DAY), longer(capture(DAY))
     done = datetime.fromisoformat(main["completed_at"])
-    same = chain(DAY, done, days_from(DAY, 3)[2:], batch="long")
-    held = longer(main, contracts=same, row_count=len(same))
-    assert only_row(inputs(captures=[held, main]))["long_expiry"] == "expiry_already_in_the_capture"
-    twice = [longer(main), {**longer(main), "ordinal": 7}, main]
-    row = only_row(inputs(captures=twice))
-    assert row["long_expiry"] == "more_than_one" and FAR.isoformat() not in row["implied"]["expiries"]
+    alone = only_row(inputs(captures=[main]))
+    for contracts, reason in (
+            ([c for c in held["contracts"] if c["right"] == "call"], "not_one_expiry_with_calls_and_puts"),
+            (chain(DAY, done, [FAR, date(2027, 1, 22)], batch="long"), "not_one_expiry_with_calls_and_puts"),
+            (chain(DAY, done, [date(2027, 1, 8)], batch="long"), "expiry_too_near")):
+        row = only_row(inputs(captures=[{**held, **only(contracts)}, main]))
+        assert row == {**alone, "long_expiry": "none_usable", "long_expiry_refused": {reason: 1}}
+    at_35 = only_row(inputs(captures=[{**held, **only(chain(DAY, done, [DAY + timedelta(days=35)], batch="long"))}, main]))
+    assert at_35["long_expiry"] == "used"
+    has_it = capture(DAY, expiries=[*days_from(DAY, 9)[1:], FAR])
+    assert only_row(inputs(captures=[longer(has_it), has_it]))["long_expiry_refused"] == {"expiry_already_in_the_capture": 1}
+
+
+def test_a_bad_or_late_second_batch_does_not_take_away_the_good_one():
+    """What was known at the close stays known: a row that arrives later changes the note beside it, not the measurement."""
+    main = capture(DAY)
+    good = longer(main)
+    before = only_row(inputs(captures=[good, main], as_of="2026-12-07T21:00:00+00:00"))
+    assert before["long_expiry"] == "used" and before["long_expiry_refused"] == {}
+    held = [{**c, "batch_id": "long 2"} for c in good["contracts"]]
+    late = {**good, "batch_id": "long 2", "ordinal": 7, "contracts": held, "registered_at": "2026-12-07T23:00:00+00:00"}
+    for order in ([good, late, main], [late, good, main]):
+        for bad, reason in ((late, "registered_after_window_start"), ({**late, "registered_at": good["registered_at"],
+                                                                     "spot": 601.0}, "not_the_same_response")):
+            panel = svp.build_panel(inputs(captures=[bad if c is late else c for c in order]), CAL)
+            row = panel["rows"][0]
+            assert row["long_expiry"] == "used" and row["long_expiry_refused"] == {reason: 1}
+            assert (row["implied"], row["features_known_at"]) == (before["implied"], before["features_known_at"])
+            assert panel["manifest"]["long_expiry_refused"] == {reason: 1}
+
+
+def test_two_good_longer_expiries_are_both_refused():
+    main = capture(DAY)
+    good = longer(main)
+    second = {**good, "batch_id": "long 2", "ordinal": 7, "contracts": [{**c, "batch_id": "long 2"} for c in good["contracts"]]}
+    alone = only_row(inputs(captures=[main]))
+    assert only_row(inputs(captures=[good, second, main])) == {**alone, "long_expiry": "more_than_one"}
 
 
 def test_the_longer_expiry_never_stands_in_for_the_capture():
@@ -467,10 +502,10 @@ def test_the_longer_expiry_never_stands_in_for_the_capture():
     assert only_row(inputs(captures=[main, other]))["long_expiry"] == "none_stored"
 
 
-def test_the_source_name_is_the_writers_own():
-    from ingestion.options_long_expiry import CAPTURE_SOURCE
+def test_the_source_and_the_35_days_are_the_writers_own():
+    from ingestion.options_long_expiry import CAPTURE_SOURCE, MIN_DAYS
 
-    assert SOURCE == CAPTURE_SOURCE
+    assert (SOURCE, svp.DEFINITIONS["long_expiry"]["min_days"]) == (CAPTURE_SOURCE, MIN_DAYS)
 
 
 # ── Panel and manifest ───────────────────────────────────────────────────────
@@ -520,4 +555,4 @@ def test_definitions_are_pinned_to_the_version():
     assert (svp.VERSION, svp.digest(svp.DEFINITIONS)) == ("spy-vol-panel/3", PINNED)
 
 
-PINNED = "66f331b8a7e993d331dccc6114ddf0b2fc2f041649e0a5698bb847ff8e80b410"
+PINNED = "289ce047718b3f2335145feb402aedf38e6ceb200229aa8efbfbefdcb188daf4"

@@ -44,9 +44,10 @@ The other sessions are listed by day and reason in the manifest. Eleven sessions
   choice looks at clocks only.
 - **Longer expiry** (version 3): since 2026-12-30 the closing run also stores one expiry at least 35 days out, from the
   same provider response, as its own batch (`ingestion/options_long_expiry.py`). The panel adds it to the capture it
-  names in `companion_of`, when clocks, spot and provider match and it holds no expiry the capture has. It never stands
-  in for a session's capture. One that fails a check is left out, the capture is measured without it, and the row and
-  the manifest say why under `long_expiry`. Open interest stays the closing capture's own. A session without a longer
+  names in `companion_of`, when clocks, spot and provider match and it holds calls and puts of exactly one expiry, 35
+  or more days out, that the capture lacks. It never stands in for a session's capture. Each batch is checked by itself:
+  one that fails, or was registered after the close, is left out and counted by reason under `long_expiry_refused`, and
+  doesn't displace a good one. Two good ones are both left out. The capture is measured either way. Open interest stays the closing capture's own. A session without a longer
   expiry is measured exactly as in version 2.
 - **Clocks**: features are known at the capture's `registered_at`, or the longer expiry's when that is used and later.
   Both must be at or before the close. The target window opens at the close.

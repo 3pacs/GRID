@@ -53,10 +53,14 @@ DEFINITIONS: dict[str, Any] = {
     },
     "long_expiry": {
         "rule": "the one batch from source that names the chosen capture in companion_of, with the same clocks, spot"
-                " and provider and no expiry in common, adds its expiry to that capture's; it is never the capture",
+                " and provider, adds its expiry to that capture's; it is never the capture",
+        "shape": "one expiry, at least min_days after the session, with calls and puts, that the capture lacks",
+        "min_days": 35,
         "source": "options_closing_long_expiry",
         "known_at": "the later of the two registered_at values, at or before the session's cash close",
-        "when_refused": "the capture is measured without it and the row states why",
+        "when_refused": "the capture is measured without it and the row counts why, apart from the outcome",
+        "more_than_one": "each batch is checked by itself first; two that pass are both refused, and one that fails"
+                         " never displaces one that passes",
         "not_added_to": "open interest, which stays the chosen capture's own",
     },
     "quote": {
@@ -177,7 +181,12 @@ def long_expiry_problem(extra: Mapping[str, Any], chosen: Mapping[str, Any], clo
     if any(_instant(extra[k]) != _instant(chosen[k]) for k in clocks) or any(
             extra.get(k) != chosen.get(k) for k in ("day", "spot", "provider")):
         return "not_the_same_response"
-    if {c["expiry"] for c in extra["contracts"]} & {c["expiry"] for c in chosen["contracts"]}:
+    expiries = {c["expiry"] for c in extra["contracts"]}
+    if len(expiries) != 1 or {c["right"] for c in extra["contracts"]} != {"call", "put"}:
+        return "not_one_expiry_with_calls_and_puts"
+    if (date.fromisoformat(min(expiries)) - date.fromisoformat(chosen["day"])).days < DEFINITIONS["long_expiry"]["min_days"]:
+        return "expiry_too_near"
+    if expiries & {c["expiry"] for c in chosen["contracts"]}:
         return "expiry_already_in_the_capture"
     return None
 
@@ -506,6 +515,7 @@ def build_panel(inputs: Mapping[str, Any], calendar: Any) -> dict[str, Any]:
             break
         row: dict[str, Any] = {"day": day.isoformat(), "closes": session.closes.isoformat(), "reason": None,
                                "provider": None, "features_known_at": None, "lead_seconds": None, "long_expiry": None,
+                               "long_expiry_refused": {},
                                "implied": None}
         chosen = select_capture(captures.get(row["day"], []), session.closes)
         if chosen is None:
@@ -524,13 +534,16 @@ def build_panel(inputs: Mapping[str, Any], calendar: Any) -> dict[str, Any]:
         if row["reason"] is None:
             used = [chosen]
             extras = long_expiries_of(chosen, captures[row["day"]])
-            if len(extras) > 1:
-                row["long_expiry"] = "more_than_one"
-            elif extras:
-                row["long_expiry"] = long_expiry_problem(extras[0], chosen, session.closes, as_of) or "used"
-                used += extras if row["long_expiry"] == "used" else []
+            # Checked one by one before they are counted: a bad batch, or one that arrived after the close, must not take
+            # away what was known at the close.
+            problems = [long_expiry_problem(e, chosen, session.closes, as_of) for e in extras]
+            good = [e for e, problem in zip(extras, problems) if problem is None]
+            row["long_expiry_refused"] = _tally(p for p in problems if p is not None)
+            if len(good) == 1:
+                row["long_expiry"] = "used"
+                used += good
             else:
-                row["long_expiry"] = "none_stored"
+                row["long_expiry"] = "more_than_one" if good else "none_usable" if extras else "none_stored"
             implied = measure_capture(chosen, rate["value"], calendar, [c for e in used[1:] for c in e["contracts"]])
             curve = implied.pop("curve")
             row.update(implied={**implied, "rate": rate},
@@ -588,6 +601,7 @@ def manifest(panel: Mapping[str, Any], inputs: Mapping[str, Any], calendar: Any)
         "contracts_read": sum(r["implied"]["contracts"] for r in measured),
         "dropped_quotes": dict(sorted(dropped.items())), "refused_expiries": dict(sorted(refused.items())),
         "long_expiry": _tally(r["long_expiry"] for r in rows),
+        "long_expiry_refused": _tally(p for r in rows for p, n in r["long_expiry_refused"].items() for _ in range(n)),
         "stale_rates": sum(r["implied"]["rate"]["stale"] for r in measured),
         "tenors_measured": tenors, "horizons": horizons,
         "executable_quotes": False, "use": DEFINITIONS["use"],
