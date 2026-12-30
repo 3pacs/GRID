@@ -949,9 +949,15 @@ def ensure_ranking_table(engine: Engine) -> None:
         log.debug("universe_ranker: ensure_ranking_table failed: {e}", e=exc)
 
 
-def persist_ranking(engine: Engine, report: UniverseRankingReport) -> int:
+TRIGGER_WEEKLY_SWEEP: str = "weekly_sweep"   # only intelligence/scheduler.py's Sunday job passes it
+
+
+def persist_ranking(engine: Engine, report: UniverseRankingReport, *, trigger: str | None = None) -> int:
     """Insert a ranking report row. Returns inserted row id, or -1
     on any failure. Never raises.
+
+    ``verdict_counts`` also gets ``trigger``, what started the run (None: not
+    said, so a run by hand), and ``stored_at``, the database's clock at the insert.
     """
     import json
 
@@ -973,7 +979,8 @@ def persist_ranking(engine: Engine, report: UniverseRankingReport) -> int:
             :tickers_attempted, :tickers_succeeded,
             :regime_signature, :top_k,
             :sector_distributions, :concentration_alerts, :narrative,
-            :verdict_counts
+            CAST(:verdict_counts AS JSONB) || jsonb_build_object(
+                'trigger', CAST(:trigger AS TEXT), 'stored_at', clock_timestamp())
         )
         RETURNING id
         """
@@ -1001,6 +1008,7 @@ def persist_ranking(engine: Engine, report: UniverseRankingReport) -> int:
                     ),
                     "narrative": report.narrative,
                     "verdict_counts": json.dumps(dict(report.verdict_counts)),
+                    "trigger": trigger,
                 },
             ).first()
         if row is None:

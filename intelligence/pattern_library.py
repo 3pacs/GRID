@@ -1,17 +1,17 @@
 """
 GRID Pattern Library — Independent Conviction Layer via Historical Analog Matching.
 
-Encodes the current market state as a 12-dim vector, finds the K=50 nearest
+Encodes the current market state as four numbers (yield curve, VIX, BBB credit
+spread, dollar index), finds the K=50 nearest
 historical analogs by cosine similarity, returns the empirical distribution of
 forward outcomes. The "this setup looks like 47 prior setups, played out
 positively 68% of the time" read.
 
-This complements the oracle's vote-weighted prediction by asking the
-base-rate question directly: given today's exact constellation of macro,
-liquidity, sentiment, and flow signals, when have we seen this before, and
-what happened next? Base-rate reasoning is the cleanest, most interpretable
-confidence layer — robust to model overfitting because the historical
-analogs reflect true empirical frequencies, not learned weights.
+On trial (``TRIAL_ID``): the outcomes after similar days are reported next to
+the ticker's ordinary ones, and no call is marked down for them.
+``confidence_signal`` stays 0.0. A registered forward test first asks whether
+similar days say more than ordinary ones
+(``docs/research/past-patterns-forward-1-protocol.md``).
 
 Pipeline:
     load_state_inputs(engine, now): the market inputs GRID held at ``now``
@@ -19,19 +19,24 @@ Pipeline:
         -> query_historical_states(...) for every session of the last 5 years
         -> find_nearest_analogs(...) on the inputs that have data
         -> read_forward_returns(engine, ticker, dates, as_of_ts=now)
-        -> compute_base_rate(returns) for each horizon, over every analog
+        -> compute_base_rate(returns) for each horizon, over every analog and
+           over every past session it was picked from
         -> independent_returns(...) for the call's horizon, non-overlapping
-           windows only, which is what confidence_signal is computed from
+           windows only, which is what held_signal is computed from
         -> PatternMatchReport with analogs + per-horizon base rates
 """
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import math
 from bisect import bisect_left
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
 from itertools import accumulate
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -43,7 +48,7 @@ from store.observations import MixedSourceError, PublicationLag, read_window_kno
 
 # ── Constants ─────────────────────────────────────────────────────────────
 
-STATE_VECTOR_DIM: int = 12
+STATE_VECTOR_DIM: int = 4
 DEFAULT_K_NEAREST: int = 50
 MIN_ANALOGS_FOR_BASE_RATE: int = 20
 LOOKBACK_DAYS_DEFAULT: int = 1825  # ~5 years
@@ -65,10 +70,18 @@ MIN_OBSERVATIONS_FOR_ZSCORE: int = 20
 # The slowest one, the Fed's dollar index, is posted a week at a time.
 MAX_STATE_AGE_DAYS: int = 14
 
-# At least this share of the market inputs must have data before history may
-# count against a call. "Similar" judged on a few of the twelve is not what the
-# check claims. The past outcomes are still reported.
-MIN_STATE_COVERAGE: float = 0.5
+# Every market input must have data. "Similar" is claimed on all four of them.
+MIN_STATE_COVERAGE: float = 1.0
+
+# The forward test the check is on. Any change to this file is another check
+# (``rule_sha256``): it ends the running trial, so give it a new id and a new
+# registration (``docs/research/past-patterns-forward-1.json``).
+TRIAL_ID: str = "past-patterns-forward/1"
+
+# While True no call is marked down for its history: ``confidence_signal`` is
+# 0.0 and the estimate is only kept as ``held_signal``. Turning it off takes a
+# registered test of ``held_signal`` itself and the owner's word.
+ESTIMATE_ON_HOLD: bool = True
 
 # Stated in every report: which version of the market inputs past days are
 # compared on.
@@ -80,34 +93,13 @@ FORWARD_GRACE_DAYS: int = 4
 
 _NEW_YORK = ZoneInfo("America/New_York")
 
-# Liquidity state ordering (ALPHA-5 contract)
-LIQUIDITY_STATE_ORDERING: dict[str, int] = {
-    "CRISIS": -2,
-    "TIGHTENING": -1,
-    "NEUTRAL": 0,
-    "EXPANSION": 1,
-    "EXPANSION_STRONG": 2,
-}
-
 # State vector feature specifications. Each spec tells the builder which
 # series_id to read and how to normalize. The order is load-bearing — it
 # defines the dimensions of every MarketStateVector and historical state.
+# Until 2026-12-30 there were eight more, none of which GRID ever stored (the
+# owner's choice: drop them). Another input comes in only if it adds
+# information, and under a new trial.
 STATE_VECTOR_FEATURES: tuple[dict[str, Any], ...] = (
-    {
-        "name": "fci_score_clamped",
-        "series_id": "GRID_FCI_COMPOSITE",
-        "kind": "clamp_div",
-        "lo": -3.0,
-        "hi": 3.0,
-        "scale": 3.0,
-    },
-    {
-        "name": "liquidity_state_ordinal",
-        "series_id": "ALPHA5_LIQUIDITY_STATE",
-        "kind": "ordinal",
-        "ordering": LIQUIDITY_STATE_ORDERING,
-        "scale": 2,
-    },
     {
         "name": "yield_curve_slope_pct",
         "series_id": "T10Y2Y",
@@ -133,45 +125,6 @@ STATE_VECTOR_FEATURES: tuple[dict[str, Any], ...] = (
         "series_id": "DTWEXBGS",
         "kind": "zscore",
         "clamp": 3.0,
-    },
-    {
-        "name": "sector_breadth",
-        "series_id": "GRID_SECTOR_BREADTH_200D",
-        "kind": "minmax",
-        "lo": 0.0,
-        "hi": 1.0,
-    },
-    {
-        "name": "put_call_ratio_z",
-        "series_id": "CBOE_EQUITY_PUT_CALL",
-        "kind": "zscore",
-        "clamp": 3.0,
-    },
-    {
-        "name": "insider_buy_sell_z",
-        "series_id": "GRID_INSIDER_NET_FLOW",
-        "kind": "zscore",
-        "clamp": 3.0,
-    },
-    {
-        "name": "congress_buy_sell_z",
-        "series_id": "GRID_CONGRESS_NET_FLOW",
-        "kind": "zscore",
-        "clamp": 3.0,
-    },
-    {
-        "name": "retail_options_pulse_z",
-        "series_id": "GRID_REDDIT_OPTIONS_PULSE",
-        "kind": "zscore",
-        "clamp": 3.0,
-    },
-    {
-        "name": "shipping_fudge_alert_count",
-        "series_id": "GRID_SHIPPING_FUDGE_ALERTS",
-        "kind": "clamp_div",
-        "lo": 0.0,
-        "hi": 5.0,
-        "scale": 5.0,
     },
 )
 
@@ -261,16 +214,14 @@ class PatternMatchReport:
     analog_count: int
     top_k_analogs: tuple[HistoricalAnalog, ...]
     base_rates: dict[int, BaseRateDistribution]
-    # Upper 95% bound of how often analogs that moved went the call's way, in
-    # [0, 1], over windows that don't overlap; 0.0 is "no estimate"
-    # (``confidence_signal_from_base_rates``). ``base_rates`` is every analog
-    # with a complete outcome and is context only.
+    # What the gateway reads. 0.0 is "no estimate", always so while
+    # ``ESTIMATE_ON_HOLD``.
     confidence_signal: float
     generated_at: str
-    # What ``confidence_signal`` is about.
+    # What ``held_signal`` is about.
     direction: str | None = None
     horizon_days: int = 7
-    # Non-overlapping windows ``confidence_signal`` was computed from.
+    # Non-overlapping windows ``held_signal`` was computed from.
     independent_windows: int = 0
     # Market inputs without data, each with why, and the reason there is no
     # estimate. Not a stage error: the gateway turns those into ``no_trade``,
@@ -279,6 +230,15 @@ class PatternMatchReport:
     no_estimate_reason: str | None = None
     # Past days are not on the values first published then.
     state_history_basis: str = STATE_HISTORY_BASIS
+    # The same rates over every past session the analogs were picked from: what
+    # this ticker ordinarily does. The forward test compares the two.
+    ordinary_rates: dict[int, BaseRateDistribution] = field(default_factory=dict)
+    # The estimate the check would have given: upper 95% bound of how often
+    # analogs that moved went the call's way, over windows that don't overlap
+    # (``confidence_signal_from_base_rates``). No verdict reads it.
+    held_signal: float = 0.0
+    trial: str = TRIAL_ID
+    rule_sha256: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -296,6 +256,10 @@ class PatternMatchReport:
             "missing_inputs": list(self.missing_inputs),
             "no_estimate_reason": self.no_estimate_reason,
             "state_history_basis": self.state_history_basis,
+            "ordinary_rates": {str(k): v.to_dict() for k, v in self.ordinary_rates.items()},
+            "held_signal": self.held_signal,
+            "trial": self.trial,
+            "rule_sha256": self.rule_sha256,
         }
 
 
@@ -354,27 +318,6 @@ def normalize_zscore(
     return z / clamp if clamp > 0 else 0.0
 
 
-def normalize_minmax(
-    value: float | None,
-    lo: float,
-    hi: float,
-) -> float:
-    """Map a value into [0, 1] via min-max scaling.
-
-    Returns 0.5 if value is None (neutral default).
-    Values below lo clamp to 0.0; values above hi clamp to 1.0.
-    """
-    if value is None:
-        return 0.5
-    if hi <= lo:
-        return 0.5
-    if value <= lo:
-        return 0.0
-    if value >= hi:
-        return 1.0
-    return (value - lo) / (hi - lo)
-
-
 def normalize_clamp_div(
     value: float | None,
     lo: float,
@@ -392,22 +335,6 @@ def normalize_clamp_div(
     elif value < lo:
         value = lo
     return value / scale
-
-
-def normalize_ordinal(
-    value: str | None,
-    ordering: dict[str, int],
-    scale: int,
-) -> float:
-    """Map a categorical label to its ordinal rank divided by scale.
-
-    Returns 0.0 if value is None, missing from ordering, or scale is zero.
-    """
-    if value is None or scale == 0:
-        return 0.0
-    if value not in ordering:
-        return 0.0
-    return ordering[value] / scale
 
 
 def _percentile(sorted_values: list[float], pct: float) -> float:
@@ -642,12 +569,9 @@ def _input_value(spec: dict[str, Any], series: StateInput, day: date, seen: int)
         if std < 1e-9:
             return None
         return normalize_zscore(latest, mean, std, clamp=spec.get("clamp", 3.0))
-    if kind == "minmax":
-        return normalize_minmax(latest, spec["lo"], spec["hi"])
     if kind == "clamp_div":
         return normalize_clamp_div(latest, spec["lo"], spec["hi"], spec["scale"])
-    # An ordinal input is a label, and stored values are numbers.
-    return None
+    raise ValueError(f"unknown input kind: {kind!r}")
 
 
 def load_state_inputs(
@@ -833,6 +757,98 @@ def _decision_instant(as_of: date | None, as_of_ts: datetime | None) -> tuple[da
     return as_of_ts.astimezone(_NEW_YORK).date(), as_of_ts.astimezone(timezone.utc)
 
 
+_REPO = Path(__file__).resolve().parents[1]
+
+# Left out of the hash: a list of facts, not a rule. The exchange can close on
+# a day nobody planned, and that day must not end the trial.
+_FACTS_NOT_RULES: frozenset[str] = frozenset({"ingestion.market_calendar.SPECIAL_CLOSURES"})
+
+
+@lru_cache(maxsize=None)
+def _module_names(module: str) -> dict[str, list[tuple[str, ast.AST]]] | None:
+    """Each top-level name of a GRID module with the source that defines it; None outside GRID."""
+    base = _REPO.joinpath(*module.split("."))
+    path = next((p for p in (base.with_suffix(".py"), base / "__init__.py") if p.is_file()), None)
+    if path is None:
+        return None
+    source = path.read_text(encoding="utf-8")
+    lines, names = source.splitlines(), {}
+    todo: list[ast.stmt] = list(ast.parse(source).body)
+    while todo:
+        node = todo.pop(0)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            found = [node.name]
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:      # each name alone: another name on the line is no change
+                one = (ast.ImportFrom(node.module, [alias], node.level) if isinstance(node, ast.ImportFrom)
+                       else ast.Import([alias]))
+                names.setdefault(alias.asname or alias.name.split(".")[0], []).append((ast.unparse(one), one))
+            continue
+        elif isinstance(node, (ast.If, ast.Try, ast.With)):
+            todo += [n for n in ast.walk(node) if isinstance(n, ast.stmt) and n is not node]
+            continue
+        else:
+            found = [n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+        first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+        for name in found:
+            names.setdefault(name, []).append(("\n".join(lines[first - 1:node.end_lineno]), node))
+    return names
+
+
+def rule_sources() -> dict[str, str]:
+    """The source of everything in GRID this check runs on, by ``module.name``.
+
+    This file, and from each name it imports every function, class and constant
+    that one refers to in turn: the readers, their SQL, the splits rule and the
+    market calendar. Outcomes are read through the same functions.
+    """
+    out: dict[str, str] = {}
+
+    def follow_import(node: ast.AST) -> None:
+        if isinstance(node, ast.ImportFrom):
+            if node.level:
+                raise ValueError(f"relative import not followed: {ast.unparse(node)}")
+            for alias in node.names:
+                follow(node.module, alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                whole_file(alias.name)
+
+    def whole_file(module: str) -> None:
+        for name in _module_names(module) or {}:
+            follow(module, name)
+
+    def follow(module: str, name: str) -> None:
+        key, names = f"{module}.{name}", _module_names(module)
+        if key in out or key in _FACTS_NOT_RULES or names is None:
+            return
+        if name not in names:
+            whole_file(key)      # ``from package import module``
+            return
+        out[key] = "\n".join(source for source, _ in names[name])
+        for _, defined in names[name]:
+            for node in ast.walk(defined):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    follow_import(node)
+                elif isinstance(node, ast.Name) and node.id in names:
+                    follow(module, node.id)
+
+    whole_file("intelligence.pattern_library")
+    out["intelligence.pattern_library"] = "\n".join(Path(__file__).read_text(encoding="utf-8").splitlines())
+    return out
+
+
+@lru_cache(maxsize=1)
+def rule_sha256() -> str:
+    """Hash of the code that decides what the check forecasts and how it is scored.
+
+    A change to any of :func:`rule_sources` is another check: its reports carry
+    another hash and don't count in the running trial.
+    """
+    return hashlib.sha256("\0".join(
+        f"{name}\0{source}" for name, source in sorted(rule_sources().items())).encode()).hexdigest()
+
+
 def build_pattern_match_report(
     engine: Engine | None,
     ticker: str | None = None,
@@ -849,7 +865,7 @@ def build_pattern_match_report(
     ``direction`` and ``horizon_days`` are the call being checked. The horizon
     is read in addition to ``FORWARD_HORIZONS_DAYS`` when it is not one of
     them. Without a direction the report has base rates but no
-    ``confidence_signal``.
+    ``held_signal``. ``confidence_signal`` is 0.0 while the check is on trial.
 
     ``as_of_ts`` replays the check as GRID could have run it at that instant;
     ``as_of`` does so for the start of a day. The default is now.
@@ -874,14 +890,14 @@ def build_pattern_match_report(
     vector, comparable = comparable_states(query_state.vector, history)
     nearest = find_nearest_analogs(vector, comparable, k=k)
 
-    # 3. What this ticker did after each of them, where the window had closed
+    # 3. What this ticker did after every past day, where the window had closed
     own_horizon = int(horizon_days)
     horizons = tuple(sorted({*FORWARD_HORIZONS_DAYS, own_horizon}))
     price_problem: str | None = None
     windows: dict[date, dict[int, ForwardWindow]] = {}
     try:
         windows = read_forward_returns(
-            engine, ticker, [d for d, _ in nearest], horizons, as_of_ts=cutoff)
+            engine, ticker, [d for d, _ in comparable], horizons, as_of_ts=cutoff)
     except PriceHistoryUnavailable as exc:
         price_problem = str(exc)
 
@@ -906,6 +922,12 @@ def build_pattern_match_report(
         h: compute_base_rate(horizon_returns[h], threshold_pct=threshold_pct, horizon_days=h)
         for h in horizons
     }
+    ordinary_rates = {
+        h: compute_base_rate(
+            [row[h].return_pct for row in windows.values() if h in row],
+            threshold_pct=threshold_pct, horizon_days=h)
+        for h in horizons
+    }
 
     # 5. What the analogs leave for this call, at its own horizon, counting
     #    only windows that don't overlap
@@ -921,15 +943,17 @@ def build_pattern_match_report(
         if reason is None
         else {}
     )
-    signal = confidence_signal_from_base_rates(
+    held = confidence_signal_from_base_rates(
         usable, horizon=own_horizon, direction=direction)
-    if reason is None and signal == 0.0:
+    if reason is None and held == 0.0:
         reason = (
             f"{len(independent)} separate past windows, and at least "
             f"{MIN_ANALOGS_FOR_BASE_RATE} must have moved"
             if str(direction or "").strip().lower() in ("bullish", "bearish")
             else "the call has no direction"
         )
+    if reason is None and ESTIMATE_ON_HOLD:
+        reason = f"on trial ({TRIAL_ID}): kept as held_signal, no verdict uses it"
 
     return PatternMatchReport(
         ticker=ticker,
@@ -938,13 +962,18 @@ def build_pattern_match_report(
         analog_count=len(analog_records),
         top_k_analogs=tuple(analog_records),
         base_rates=base_rates,
-        confidence_signal=signal,
+        confidence_signal=0.0 if ESTIMATE_ON_HOLD else held,
         generated_at=datetime.now(timezone.utc).isoformat(),
         direction=direction,
         horizon_days=own_horizon,
         independent_windows=len(independent),
         missing_inputs=missing,
         no_estimate_reason=reason,
+        ordinary_rates=ordinary_rates,
+        held_signal=held,
+        rule_sha256=(
+            rule_sha256() if (k, threshold_pct) == (DEFAULT_K_NEAREST, DEFAULT_OUTCOME_THRESHOLD_PCT) else ""
+        ),
     )
 
 
@@ -956,7 +985,8 @@ __all__ = [
     "FORWARD_HORIZONS_DAYS",
     "MIN_STATE_COVERAGE",
     "DEFAULT_OUTCOME_THRESHOLD_PCT",
-    "LIQUIDITY_STATE_ORDERING",
+    "TRIAL_ID",
+    "ESTIMATE_ON_HOLD",
     "STATE_VECTOR_FEATURES",
     "MarketStateVector",
     "HistoricalAnalog",
@@ -967,9 +997,7 @@ __all__ = [
     "StateInput",
     "cosine_similarity",
     "normalize_zscore",
-    "normalize_minmax",
     "normalize_clamp_div",
-    "normalize_ordinal",
     "compute_base_rate",
     "find_nearest_analogs",
     "confidence_signal_from_base_rates",
@@ -979,5 +1007,6 @@ __all__ = [
     "build_state_vector",
     "query_historical_states",
     "read_forward_returns",
+    "rule_sha256",
     "build_pattern_match_report",
 ]
