@@ -20,6 +20,12 @@ TODAY = datetime.now(timezone.utc).date()
 SOCIAL, CNN, FED = 11, 12, 13
 
 
+@pytest.fixture(autouse=True)
+def _same_day_throughout(monkeypatch):
+    """The scorer asks for the date on each call; a run may cross midnight UTC."""
+    monkeypatch.setattr(ss, "_utc_today", lambda: TODAY)
+
+
 @pytest.fixture
 def engine():
     eng = _make_engine()
@@ -99,7 +105,7 @@ def test_wallstreetbets_is_dated_by_the_day_it_describes(engine):
 @pytest.mark.parametrize("described", [
     (TODAY - timedelta(days=3)).isoformat(),  # old mood, fetched inside the limit
     None, "not a date",
-])
+], ids=["old", "unknown", "malformed"])    # no date in a test's name: see test_sffed_news_sentiment.py
 def test_wallstreetbets_abstains_when_its_day_is_old_or_unknown(engine, described):
     _wsb(engine, 0.3, described, fetched=TODAY - timedelta(days=2))
     assert ss._score_social_sentiment(engine).abstain_reason == "no_recent_social_reading"
