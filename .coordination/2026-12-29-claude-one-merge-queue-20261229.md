@@ -1,0 +1,5 @@
+- 2026-12-29 claude, branch `claude/one-merge-queue-20261229`, base origin/main 90aa4d09. Anik decided on 2026-12-29 that the GRID project on claude.ai does all the GRID merging (23:41 UTC, [the decision](https://claude.ai/code/project/chan_01NMtwc5TALt3AwxtkaLH8Ku?thread=cmsg_01NMtwc5TALt3AwxtkaLH8KuYayM2TXm5HCTpmSKxHPm7R)).
+  - `AGENTS.md`, "Deployment and handoff": one new item says so, why (the deploy queue is one deep), what the queue checks before each merge, and how another session asks for a slot. Reason: that evening two merges (#1971, #1976) came from outside the queue.
+  - Not changed: which approvals a merge needs. #1981 edits that item; the two changes touch different items and merge together without a conflict.
+  - Verified: `tests/test_coordination_entries.py`; test merge with #1981. Documentation only; nothing run on any server.
+  - Left: independent review, CI, Anik's yes.
