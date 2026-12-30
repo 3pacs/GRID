@@ -37,7 +37,7 @@ openpyxl>=3.1.5
 scikit-learn>=1.4.0
 scipy>=1.15.3
 statsmodels>=0.15.0
-tsfresh>=0.21.2
+tsfresh>=0.22.0
 
 # Graph analytics
 networkx>=3.2.0
