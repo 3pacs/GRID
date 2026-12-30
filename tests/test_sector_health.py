@@ -199,7 +199,7 @@ def test_compute_sector_health_query_failure_is_unavailable():
 def test_snapshot_all_sectors_skips_unavailable(monkeypatch):
     """An unavailable sector must never be persisted as a 50.0 snapshot row."""
     engine = MagicMock()
-    builds = MagicMock()
+    builds = MagicMock(return_value=(1, "c" * 32))
     monkeypatch.setattr(sh, "start_list_build", builds)
     monkeypatch.setattr(
         sh, "compute_sector_health",

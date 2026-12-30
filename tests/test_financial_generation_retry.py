@@ -221,6 +221,59 @@ def test_sector_legitimate_no_data_is_distinct_from_source_failure(sector_job):
     assert not any("sector_health_snapshots (" in str(c.args[0]) for c in conn.execute.call_args_list)
 
 
+NO_DATA = sh._unavailable("Technology", "no underlying data")
+FAILED = {**sh._unavailable("Technology", "computation failed"), "failed": True}
+
+
+@pytest.mark.parametrize("broken", [FAILED, RuntimeError("bad row")])
+def test_a_failed_compute_beside_a_written_peer_keeps_the_day_due(sector_job, monkeypatch, broken):
+    import analysis.sector_map as sector_map
+    from scripts import hermes_operator as ho
+    from scripts.hermes_health import OperatorState
+    engine, _conn, _generation, compute = sector_job
+    builds = MagicMock(return_value=(1, "c" * 32))
+    monkeypatch.setattr(sh, "start_list_build", builds)
+    monkeypatch.setattr(sector_map, "SECTOR_MAP", {"Technology": {}, "Energy": {}})
+    compute.side_effect = [broken, sector_result()]
+    state, results = OperatorState(), {}
+    now = datetime(2026, 11, 8, 10, tzinfo=timezone.utc)
+    state.last_sector_health = prior = now - timedelta(days=1)
+    ho._maybe_run_sector_health_snapshot(engine, state, now, results)
+    assert results["sector_health_snapshot"]["outcome"] == "failure"
+    assert state.last_sector_health == prior
+    assert [c.args[2] for c in builds.call_args_list] == ["Energy"]  # no build for the failed one
+
+
+@pytest.mark.parametrize("computed", [NO_DATA, FAILED, sector_result()])
+def test_sector_cancelled_during_compute_records_no_build(sector_job, monkeypatch, computed):
+    engine, _conn, _generation, compute = sector_job
+    compute.return_value = computed
+    builds = MagicMock()
+    monkeypatch.setattr(sh, "start_list_build", builds)
+    result = sh.snapshot_all_sectors(engine, should_continue=MagicMock(side_effect=[True, False]))
+    assert result["aborted_stale"] is True and result["upsert_failed"] == 0
+    builds.assert_not_called()
+
+
+def test_no_data_superseded_by_other_sources_leaves_the_sector_due(sector_job, monkeypatch):
+    engine, _conn, _generation, compute = sector_job
+    compute.return_value = NO_DATA
+    monkeypatch.setattr(sh, "start_list_build", _superseded(False))
+    with pytest.raises(sh.FinancialGenerationRetry, match="newer build"):
+        sh.snapshot_all_sectors(engine)
+    monkeypatch.setattr(sh, "start_list_build", _superseded(True))
+    assert sh.snapshot_all_sectors(engine)["snapshots_stale_skipped"] == 1
+
+
+@pytest.mark.parametrize("reads", [[A, A, B], [A, A, A, B]])
+def test_no_data_build_checks_its_sources_until_after_the_commit(sector_job, reads):
+    engine, _conn, generation, compute = sector_job
+    compute.return_value = NO_DATA
+    generation.side_effect = reads
+    with pytest.raises(sh.FinancialGenerationRetry):
+        sh.snapshot_all_sectors(engine)
+
+
 def test_no_data_computation_still_checks_source_stability(monkeypatch):
     monkeypatch.setattr(sh, "get_financial_generation", MagicMock(side_effect=[A, B]))
     monkeypatch.setattr(sh, "_SCORERS", {key: lambda *args: None for key in sh.WEIGHTS})

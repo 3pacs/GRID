@@ -577,6 +577,45 @@ def compute_sector_health(engine: Engine, sector_name: str) -> dict[str, Any]:
     }
 
 
+def _upsert_snapshot(
+    conn: Any, sector_name: str, result: dict[str, Any], today: date,
+    computed_at: datetime, sid: str, build_id: int,
+) -> int:
+    """Write one sector's row for the day. 0 when a newer row or moved SEC data rejects it."""
+    import json
+
+    return conn.execute(
+        text(
+            """
+            INSERT INTO sector_health_snapshots
+                (sector_name, score, components, snapshot_date, as_of, sec_generation,
+                 sec_scope_id, sec_build_id)
+            SELECT :s, :sc, CAST(:c AS JSONB), :d, :as_of, :sec_generation, :sid, :build_id
+            WHERE :sec_generation = (
+                SELECT generation FROM sec_financial_scope_generation WHERE scope_id = :sid)
+            ON CONFLICT (sector_name, snapshot_date) DO UPDATE
+            SET score = EXCLUDED.score,
+                components = EXCLUDED.components,
+                as_of = EXCLUDED.as_of,
+                sec_generation = EXCLUDED.sec_generation,
+                sec_scope_id = EXCLUDED.sec_scope_id,
+                sec_build_id = EXCLUDED.sec_build_id
+            WHERE sector_health_snapshots.as_of IS NULL
+               OR sector_health_snapshots.as_of < EXCLUDED.as_of
+            """
+        ).bindparams(
+            s=sector_name,
+            sc=float(result["score"]),
+            c=json.dumps(result["components"]),
+            d=today,
+            as_of=computed_at,
+            sec_generation=result["sec_generation"],
+            sid=sid,
+            build_id=build_id,
+        )
+    ).rowcount
+
+
 def snapshot_all_sectors(
     engine: Engine,
     snapshot_date: date | None = None,
@@ -629,7 +668,7 @@ def snapshot_all_sectors(
             attempt whose ``computed_at`` happened to equal the stored row's
             ``as_of`` clobber it; ``<`` closes that.
         should_continue: Optional callable, checked before each sector's
-            compute AND again immediately before each sector's upsert.
+            compute AND again right after it, before anything is written.
             When it returns False, the loop stops where it is (an ordinary
             return, not an exception) and the result carries
             ``"aborted_stale": True`` plus the counters accumulated so far.
@@ -648,8 +687,6 @@ def snapshot_all_sectors(
     data moves is not reported as written; the others are still finished, and
     ``FinancialGenerationRetry`` is raised at the end so the day stays due.
     """
-    import json
-
     from analysis.sector_map import SECTOR_MAP
 
     today = snapshot_date if snapshot_date is not None else datetime.now(timezone.utc).date()
@@ -683,94 +720,57 @@ def snapshot_all_sectors(
             retry[sector_name] = str(exc)
             continue
         except Exception as exc:
+            # Not "nothing to score": the sector stays due, and an earlier build
+            # of the same SEC data must not make this run look finished.
+            upsert_failed += 1
             log.warning("snapshot_all_sectors: {s} failed: {e}",
                         s=sector_name, e=str(exc))
-            continue
-
-        out["sectors"][sector_name] = {
-            "score": result["score"],
-            "trend_30d": result["trend_30d"],
-        }
-
-        if result.get("score") is None or not result.get("sec_generation"):
-            # An unavailable sector must not be written as a 50.0 row:
-            # the 30d trend and the oracle's sector routing both read
-            # this table as measured history.
-            out["sectors"][sector_name]["status"] = "unavailable"
-            skipped += 1
-            log.info("snapshot_all_sectors: {s} unavailable, not written ({r})",
-                     s=sector_name, r=result.get("reason"))
-            if result.get("status") == "unavailable" and not result.get("failed"):
-                # Measured: this sector has nothing to score. Record it, so it
-                # is not taken for a list that is waiting for a rebuild.
-                try:
-                    with engine.begin() as conn:
-                        _require_generation(conn, attempt_generation, tickers)
-                        start_list_build(
-                            conn, SECTOR_HEALTH_LIST, sector_name, tickers, attempt_generation,
-                            as_of=today, computed_at=computed_at, rows_served=0)
-                except ListBuildSuperseded:
-                    pass  # A later attempt already has this sector and day.
-                except FinancialGenerationRetry as exc:
-                    retry[sector_name] = str(exc)
-                except Exception as exc:
-                    upsert_failed += 1
-                    log.warning("snapshot_all_sectors: build record failed for {s}: {e}",
-                                s=sector_name, e=str(exc))
-            continue
-
-        if result["sec_generation"] != attempt_generation:
-            retry[sector_name] = "Sector snapshot attempt spans financial generations"
             continue
 
         if should_continue is not None and not should_continue():
             aborted_stale = True
             log.info(
-                "snapshot_all_sectors: aborting immediately before {s}'s upsert "
-                "— should_continue() returned False (a newer attempt has "
+                "snapshot_all_sectors: aborting before {s} is written — "
+                "should_continue() returned False (a newer attempt has "
                 "superseded this one)",
                 s=sector_name,
             )
             break
+
+        entry = {"score": result["score"], "trend_30d": result["trend_30d"]}
+        out["sectors"][sector_name] = entry
+        scored = result.get("score") is not None
+        if result.get("failed") or (scored and not result.get("sec_generation")):
+            entry["status"] = "failed"
+            upsert_failed += 1
+            log.warning("snapshot_all_sectors: {s} not computed, not written ({r})",
+                        s=sector_name, r=result.get("reason", "no SEC generation"))
+            continue
+        if not scored:
+            # An unavailable sector must not be written as a 50.0 row:
+            # the 30d trend and the oracle's sector routing both read
+            # this table as measured history. Its build is recorded with no
+            # rows, so it is not taken for a list that waits for a rebuild.
+            entry["status"] = "unavailable"
+            skipped += 1
+            log.info("snapshot_all_sectors: {s} unavailable, not written ({r})",
+                     s=sector_name, r=result.get("reason"))
+        elif result["sec_generation"] != attempt_generation:
+            retry[sector_name] = "Sector snapshot attempt spans financial generations"
+            continue
 
         try:
             with engine.begin() as conn:
                 _require_generation(conn, attempt_generation, tickers)
                 build_id, sid = start_list_build(
                     conn, SECTOR_HEALTH_LIST, sector_name, tickers, attempt_generation,
-                    as_of=today, computed_at=computed_at, rows_served=1)
-                upsert_result = conn.execute(
-                    text(
-                        """
-                        INSERT INTO sector_health_snapshots
-                            (sector_name, score, components, snapshot_date, as_of, sec_generation,
-                             sec_scope_id, sec_build_id)
-                        SELECT :s, :sc, CAST(:c AS JSONB), :d, :as_of, :sec_generation, :sid, :build_id
-                        WHERE :sec_generation = (
-                            SELECT generation FROM sec_financial_scope_generation WHERE scope_id = :sid)
-                        ON CONFLICT (sector_name, snapshot_date) DO UPDATE
-                        SET score = EXCLUDED.score,
-                            components = EXCLUDED.components,
-                            as_of = EXCLUDED.as_of,
-                            sec_generation = EXCLUDED.sec_generation,
-                            sec_scope_id = EXCLUDED.sec_scope_id,
-                            sec_build_id = EXCLUDED.sec_build_id
-                        WHERE sector_health_snapshots.as_of IS NULL
-                           OR sector_health_snapshots.as_of < EXCLUDED.as_of
-                        """
-                    ).bindparams(
-                        s=sector_name,
-                        sc=float(result["score"]),
-                        c=json.dumps(result["components"]),
-                        d=today,
-                        as_of=computed_at,
-                        sec_generation=result["sec_generation"],
-                        sid=sid,
-                        build_id=build_id,
-                    )
-                )
+                    as_of=today, computed_at=computed_at, rows_served=int(scored))
+                rows = 1
+                if scored:
+                    rows = _upsert_snapshot(
+                        conn, sector_name, result, today, computed_at, sid, build_id)
                 _require_generation(conn, attempt_generation, tickers)
-                if upsert_result.rowcount != 1:
+                if rows != 1:
                     # The build record goes with it: no build without its row.
                     raise FinancialGenerationRetry(
                         "Sector write rejected without a current-generation replacement")
@@ -778,7 +778,7 @@ def snapshot_all_sectors(
             # Catch a source change between the statement snapshot and commit.
             with engine.connect() as conn:
                 _require_generation(conn, attempt_generation, tickers)
-            written += 1
+            written += int(scored)
         except ListBuildSuperseded as exc:
             # Only a build of the same companies and SEC data has done this work.
             if exc.same_sources:
