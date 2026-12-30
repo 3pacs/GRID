@@ -28,7 +28,14 @@ from typing import Any
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
-from evaluation.prices import COMPLETED_CLOSE, DAILY_SIGNAL_SPOT, session_closes
+from evaluation.prices import (
+    COMPLETED_CLOSE,
+    DAILY_SIGNAL_SPOT,
+    in_basis_of,
+    recorded_splits,
+    session_close_states,
+)
+from store.availability import measured_or_none
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -137,12 +144,12 @@ def _get_price_moves(
 ) -> list[dict[str, Any]]:
     """Fetch daily price data and compute daily returns.
 
-    resolved_series first. Otherwise one price per session, each the
-    session's own: its completed close when one is on record
-    (``evaluation.prices.session_closes``), else its own
-    options_daily_signals row (an intraday capture). A session with neither
-    is absent; no other day fills it. raw_series YF closes are read only
-    when no source above has any row. ``basis`` names what each row is.
+    resolved_series first. Otherwise one price per session, on the newest
+    one's share basis: its completed close, or, only when no close is on
+    record, its own options_daily_signals row (an intraday capture). A session
+    whose close is disputed or on an unknown basis is absent, like one with no
+    price at all; no other day fills it (``evaluation.prices``, "One session's
+    close"). ``basis`` names what each row is.
 
     Returns list of {date, close, pct_change, direction, basis} sorted oldest-first.
     """
@@ -150,7 +157,6 @@ def _get_price_moves(
     cutoff = today - timedelta(days=days + 10)
     prices: list[dict[str, Any]] = []
     basis_of: dict[str, str] = {}
-    default_basis = "resolved_series"
 
     with engine.connect() as conn:
         # Try resolved_series first (PIT-correct)
@@ -164,34 +170,27 @@ def _get_price_moves(
         """), {"fid": f"%{ticker}%close%", "c": cutoff}).fetchall()
 
         if not rows:
-            # Each session's own price: completed close, else the day's own
-            # options_daily_signals spot_price
-            by_day: dict[str, float] = {}
-            for d, value in session_closes(conn, ticker.upper(), start=cutoff, end=today).items():
-                by_day[str(d)] = value
-                basis_of[str(d)] = COMPLETED_CLOSE
-            signal_rows = conn.execute(visible_sql("""
+            now = datetime.now(timezone.utc)
+            symbol = ticker.upper()
+            states = session_close_states(conn, symbol, start=cutoff, end=today, as_of_ts=now)
+            by_day = {d: c.value for d, c in states.items() if c.value is not None}
+            basis_of = {str(d): COMPLETED_CLOSE for d in by_day}
+            for r in conn.execute(visible_sql("""
                 SELECT signal_date, spot_price
                 FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-                WHERE ticker = :t AND signal_date >= :c AND spot_price > 0
+                WHERE ticker = :t AND signal_date >= :c AND signal_date <= :today AND spot_price > 0
                 ORDER BY signal_date
-            """), {"t": ticker.upper(), "c": cutoff}).fetchall()
-            for r in signal_rows:
-                key = str(r[0])[:10]
-                if key not in by_day:
-                    by_day[key] = r[1]
-                    basis_of[key] = DAILY_SIGNAL_SPOT
-            rows = sorted(by_day.items())
-
-        if not rows:
-            # Last resort: raw_series YF close
-            default_basis = "raw_series"
-            rows = conn.execute(text("""
-                SELECT obs_date, value
-                FROM raw_series
-                WHERE series_id = :sid AND obs_date >= :c AND pull_status = 'SUCCESS'
-                ORDER BY obs_date
-            """), {"sid": f"YF:{ticker.upper()}:close", "c": cutoff}).fetchall()
+            """), {"t": symbol, "c": cutoff, "today": today}).fetchall():
+                day = date.fromisoformat(str(r[0])[:10])
+                price = measured_or_none(r[1])
+                if day not in states and price is not None:
+                    by_day[day] = price
+                    basis_of[str(day)] = DAILY_SIGNAL_SPOT
+            if by_day:
+                last = max(by_day)
+                splits = recorded_splits(conn, symbol, start=min(by_day), end=last, as_of_ts=now)
+                if splits is not None:
+                    rows = [(d, in_basis_of(p, d, last, splits)) for d, p in sorted(by_day.items())]
 
     if not rows:
         return []
@@ -211,7 +210,7 @@ def _get_price_moves(
             "close": price,
             "pct_change": pct,
             "direction": _direction_label(pct),
-            "basis": basis_of.get(str(dt), default_basis),
+            "basis": basis_of.get(str(dt), "resolved_series"),
         })
 
     return prices

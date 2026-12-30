@@ -22,7 +22,6 @@ as evidence accumulates. Recent signals are exponentially weighted (half-life 90
 from __future__ import annotations
 
 import json
-import logging
 import math
 import re
 from dataclasses import dataclass
@@ -41,15 +40,13 @@ from ingestion.altdata.quiverquant_identity import (
     is_calendar_dated_leftover,
 )
 from evaluation.prices import (
-    DAILY_SIGNAL_SPOT,
     closed_session_on_or_before,
+    in_basis_of,
+    recorded_splits,
     session_close,
-    session_on_or_before,
 )
 from ingestion.altdata import quiverquant_transactions as tx
 from intelligence.actor_identity import is_placeholder_ticker
-from store.availability import measured_or_none
-from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
 # ── Constants ──────────────────────────────────────────────────────────────
@@ -141,18 +138,10 @@ _SPOT_PRICE_KEYS: tuple[str, ...] = (
 )
 
 # ── Price lookup guards ────────────────────────────────────────────────────
-# 2026-09-10: the trust cycle was issuing ~11,000 failing yfinance downloads
-# a day. Every PENDING signal past its window with no stored close hit
-# yfinance twice per cycle, and ~250 of those tickers can never price
-# (pseudo tickers such as MACRO / NONE, warrants, delisted names, class
-# shares spelled BRK.A instead of BRK-A). The guards below keep the live
-# fetch to symbols yfinance can serve, remember dead symbols for a while,
-# and bound the raw_series lookup so it never walks the whole hypertable.
-# Since 2026-12-09 that bound is one session: ``_get_price_near_date`` reads
-# nothing dated before the session its target date names.
-
-#: How long a symbol that returned no data stays out of the live fetch.
-YF_NO_DATA_TTL_HOURS: int = 72
+# Signals are priced from closes GRID has on record, never from a live fetch: a
+# price fetched while scoring was not known at the scoring instant, and a
+# re-run could not reproduce it. A symbol no close series can carry (MACRO,
+# NONE, ...) is skipped before any read.
 
 #: Symbols yfinance can plausibly serve: 1-6 alphanumerics, optional
 #: class/currency suffix (BRK-B, HVT-A, BTC-USD).
@@ -162,9 +151,6 @@ _YF_SYMBOL_RE = re.compile(r"^[A-Z][A-Z0-9]{0,5}(-[A-Z]{1,3})?$")
 _UNPRICEABLE_TICKERS: frozenset[str] = frozenset({
     "MACRO", "NONE", "NA", "N/A", "NULL", "UNKNOWN", "MARKET", "CASH", "USD",
 })
-
-#: yfinance symbol -> when it last returned no data (UTC).
-_YF_NO_DATA: dict[str, datetime] = {}
 
 
 def yf_symbol(ticker: str) -> str:
@@ -181,64 +167,6 @@ def is_priceable_ticker(ticker: str | None) -> bool:
         return False
     return bool(_YF_SYMBOL_RE.match(sym))
 
-
-def _yf_negative_cached(sym: str, now: datetime | None = None) -> bool:
-    """True when *sym* returned no data within YF_NO_DATA_TTL_HOURS."""
-    seen = _YF_NO_DATA.get(sym)
-    if seen is None:
-        return False
-    now = now or datetime.now(timezone.utc)
-    if now - seen > timedelta(hours=YF_NO_DATA_TTL_HOURS):
-        _YF_NO_DATA.pop(sym, None)
-        return False
-    return True
-
-
-def _remember_yf_no_data(sym: str, now: datetime | None = None) -> None:
-    _YF_NO_DATA[sym] = now or datetime.now(timezone.utc)
-
-
-def _last_close(
-    frame: Any, target_date: date, not_before: date | None = None,
-) -> float | None:
-    """Pick the last close at or before *target_date* from a yfinance frame.
-
-    With *not_before*, only bars dated from it to *target_date* count and a
-    frame with none of them gives ``None``: no other bar stands in, and a
-    frame whose dates cannot be read is refused.
-
-    Handles both the flat and the multi-level (ticker-keyed) column layouts
-    yfinance produces, and never calls ``float`` on a Series.
-    """
-    if frame is None or getattr(frame, "empty", True):
-        return None
-    if not_before is not None:
-        try:
-            days = frame.index.date  # type: ignore[union-attr]
-            valid = frame[(days >= not_before) & (days <= target_date)]
-        except Exception:  # noqa: BLE001 — undated frame: cannot prove the bar's day
-            return None
-        if getattr(valid, "empty", True):
-            return None
-    else:
-        try:
-            valid = frame[frame.index.date <= target_date]  # type: ignore[union-attr]
-        except Exception:  # noqa: BLE001 — index without .date (unit tests, odd frames)
-            valid = frame
-        if getattr(valid, "empty", False):
-            valid = frame
-    if "Close" not in valid.columns:
-        return None
-    close = valid["Close"]
-    if getattr(close, "ndim", 1) == 2:
-        close = close.iloc[:, 0]
-    close = close.dropna()
-    if close.empty:
-        return None
-    value = float(close.iloc[-1])
-    if math.isnan(value) or math.isinf(value) or value <= 0:
-        return None
-    return value
 
 # Direction inference for ``score_pending_signals``. Pre-2026-05-13 the
 # scorer only recognised literal "BUY" and "SELL" — every other
@@ -650,126 +578,30 @@ def _get_price_near_date(
     engine: Engine, ticker: str, target_date: date,
     as_of: datetime | None = None,
 ) -> float | None:
-    """Get the last close known at *as_of* for the session *target_date* names.
+    """Get the last completed close known at *as_of* for the session *target_date* names.
 
-    That session is the latest NYSE session on or before *target_date* that
-    had closed by *as_of*: *target_date* itself, the session before a
-    weekend or holiday, or the session before one that is still open. It is
-    never more than ``evaluation.prices.SESSION_MAX_GAP_DAYS`` before
-    *target_date*, and no older session ever stands in for it. Before
-    2026-12-09 the newest options_daily_signals row dated on or before
-    *target_date* answered, however old: a ticker whose days this reader
-    cannot see (``store.options_provenance``) was priced weeks back, ahead
-    of the real close.
+    That session is the latest one on or before *target_date* that had closed
+    by *as_of*: *target_date* itself, the session before a weekend or holiday,
+    or the session before one that is still open. It is never more than
+    ``evaluation.prices.SESSION_MAX_GAP_DAYS`` before *target_date*, and no
+    older session ever stands in for it. A 24/7 pair's sessions are UTC days.
 
-    Point-in-time bounded on both axes: nothing dated after *target_date*
-    is read (nothing after the session, when the target's own session is
-    still open), and nothing pulled after *as_of*. *as_of* defaults to now,
-    which is what the outcome scorer wants — the cycle's start time, so a
-    re-run reproduces the same closes.
-
-    Checks, all for that session (in order):
-      1. its completed close (raw_series, as traded)
-      2. its own options_daily_signals row (an intraday capture, not the close)
-      3. raw_series YF close dated from the session to the target (latest
-         vintage pulled by *as_of*; a later date exists only for instruments
-         that print on non-NYSE days)
-      4. yfinance live fetch (last resort, the same dates only)
+    The close is as traded that day and was received by *as_of* (default now;
+    the scorer passes its cycle's start, so a re-run reproduces it). A close
+    that is missing, disputed or on an unknown share basis is ``None``. Nothing
+    replaces it: not that day's options capture, which is intraday, nor a raw
+    row, nor a live fetch. The signal stays PENDING and is tried again next
+    cycle. The rule is in ``evaluation.prices``, "One session's close".
     """
     as_of = as_of or datetime.now(timezone.utc)
-    session = closed_session_on_or_before(target_date, as_of)
+    session = closed_session_on_or_before(target_date, as_of, ticker=ticker)
     if session is None:
         return None
-    # A target whose own session is still open names the session before it,
-    # and nothing dated after that session is read.
-    newest = target_date if session == session_on_or_before(target_date) else session
     with engine.connect() as conn:
         close = session_close(conn, ticker, session, as_of_ts=as_of)
-        if close is not None:
-            return close
-
-        row = conn.execute(visible_sql("""
-            SELECT spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-            WHERE ticker = :t AND signal_date = :d AND spot_price > 0
-            LIMIT 1
-        """), {"t": ticker, "d": session}).fetchone()
-        # PostgreSQL ranks NaN above every number, so "> 0" alone lets one through.
-        price = measured_or_none(row[0]) if row else None
-        if price is not None:
-            log.debug(
-                "{t} {d}: no completed close on record, priced at the day's own "
-                "options capture ({b})", t=ticker, d=session, b=DAILY_SIGNAL_SPOT,
-            )
-            return price
-
-        # Bounded on both sides: raw_series is a hypertable and an open
-        # lower bound walks every chunk for tickers with no stored closes.
-        row = conn.execute(text("""
-            SELECT value FROM raw_series
-            WHERE series_id = :sid AND obs_date <= :d AND obs_date >= :lo
-              AND pull_timestamp <= :as_of
-              AND pull_status = 'SUCCESS'
-            ORDER BY obs_date DESC, pull_timestamp DESC LIMIT 1
-        """), {
-            "sid": f"YF:{ticker}:close",
-            "d": newest,
-            "lo": session,
-            "as_of": as_of,
-        }).fetchone()
-        if row:
-            return float(row[0])
-
-    # Last resort — live yfinance
-    return _fetch_yfinance_price(ticker, newest)
-
-
-def _fetch_yfinance_price(ticker: str, target_date: date) -> float | None:
-    """Fetch the close of the session *target_date* names from yfinance.
-
-    Only a bar dated from that session (the latest NYSE session on or before
-    *target_date*) to *target_date* counts; with none, ``None``. Graceful
-    degradation if unavailable.
-
-    Skips symbols yfinance cannot serve and symbols that returned no data
-    within ``YF_NO_DATA_TTL_HOURS``; silences yfinance's own error logger so
-    a dead symbol does not spray ``Failed download`` into the journal.
-    """
-    if not is_priceable_ticker(ticker):
-        return None
-    sym = yf_symbol(ticker)
-    now = datetime.now(timezone.utc)
-    if _yf_negative_cached(sym, now):
-        return None
-    try:
-        import yfinance as yf
-
-        logging.getLogger("yfinance").setLevel(logging.CRITICAL)
-        start = target_date - timedelta(days=5)
-        end = target_date + timedelta(days=5)
-        # auto_adjust=False is load-bearing, not cosmetic. This is the last
-        # leg of a three-source price chain whose other two legs are raw,
-        # unadjusted prices: options_daily_signals.spot_price, and raw_series
-        # "YF:{ticker}:close" (written by ingestion/yfinance_pull.py, which
-        # also passes auto_adjust=False and stores the adjusted series
-        # separately as "YF:{ticker}:adj_close"). yfinance flipped this
-        # default to True in 0.2.x, which back-adjusts historical closes for
-        # dividends/splits. Scoring a signal by comparing an entry price on
-        # one basis against an exit price on the other manufactures a return
-        # equal to the cumulative adjustment factor between the two dates.
-        df = yf.download(
-            sym, start=str(start), end=str(end), progress=False,
-            auto_adjust=False,
-        )
-        price = _last_close(
-            df, target_date, not_before=session_on_or_before(target_date) or target_date,
-        )
-        if price is None:
-            _remember_yf_no_data(sym, now)
-        return price
-    except Exception as exc:
-        _remember_yf_no_data(sym, now)
-        log.debug("yfinance fallback failed for {t}: {e}", t=ticker, e=str(exc))
-        return None
+    if close.value is None:
+        log.debug("{t} {d}: no usable close ({s})", t=ticker, d=session, s=close.status)
+    return close.value
 
 
 # ── 1. Score Pending Signals ──────────────────────────────────────────────
@@ -798,23 +630,28 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
 
     summary: dict[str, Any] = {
         "scored": 0, "correct": 0, "wrong": 0, "expired": 0,
-        "skipped_no_price": 0, "skipped_unpriceable": 0,
+        "skipped_no_price": 0, "skipped_unpriceable": 0, "skipped_split_basis": 0,
         "skipped_unknown_direction": 0, "skipped_qq_gov_leftover": 0,
     }
 
-    # One price lookup per (ticker, date) per cycle, and once a ticker has
-    # proven unpriceable in this cycle its remaining signals are skipped
-    # without touching the DB or yfinance again. Every lookup is bounded
-    # at the cycle's start instant so the whole run prices off one
-    # point-in-time snapshot.
+    # One price lookup per (ticker, date) and one split read per ticker per
+    # cycle. Every lookup is bounded at the cycle's start instant so the whole
+    # run prices off one point-in-time snapshot.
     price_memo: dict[tuple[str, date], float | None] = {}
-    dead_tickers: set[str] = set()
+    split_memo: dict[str, list | None] = {}
 
     def _price(ticker: str, d: date) -> float | None:
         key = (ticker, d)
         if key not in price_memo:
             price_memo[key] = _get_price_near_date(engine, ticker, d, as_of=now)
         return price_memo[key]
+
+    def _splits(ticker: str) -> list | None:
+        if ticker not in split_memo:
+            with engine.connect() as split_conn:
+                split_memo[ticker] = recorded_splits(
+                    split_conn, ticker, start=today - timedelta(days=100), end=today, as_of_ts=now)
+        return split_memo[ticker]
 
     with engine.begin() as conn:
         rows = conn.execute(text("""
@@ -861,7 +698,7 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
 
             # Direction first: an unclassifiable row must stay PENDING rather
             # than be forced to WRONG, and resolving it before the price
-            # lookups keeps unscoreable rows off the yfinance fallback.
+            # lookups saves the reads for rows that can't be scored.
             direction = _infer_signal_direction(signal_type, signal_value)
             if direction == "unknown":
                 summary["skipped_unknown_direction"] += 1
@@ -870,18 +707,14 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
             if not is_priceable_ticker(ticker):
                 summary["skipped_unpriceable"] += 1
                 continue
-            if ticker in dead_tickers:
-                summary["skipped_no_price"] += 1
-                continue
 
             # Get price at signal time if not stored
             entry_price = _extract_price(signal_value, source_type=src_type)
+            own_price = entry_price is not None
             if entry_price is None:
                 entry_price = _price(ticker, signal_dt)
-            if entry_price is None or entry_price <= 0:
+            if entry_price is None or not math.isfinite(entry_price) or entry_price <= 0:
                 summary["skipped_no_price"] += 1
-                if _yf_negative_cached(yf_symbol(ticker)):
-                    dead_tickers.add(ticker)
                 continue
 
             # Get current/evaluation price
@@ -891,9 +724,22 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
             current_price = _price(ticker, eval_date)
             if current_price is None:
                 summary["skipped_no_price"] += 1
-                if _yf_negative_cached(yf_symbol(ticker)):
-                    dead_tickers.add(ticker)
                 continue
+
+            # Both prices are as traded on their own day. Closes either side of a
+            # split go onto the entry's shares. A price the signal brought with
+            # it may already be on either basis, so across a split it is not graded.
+            entry_day = closed_session_on_or_before(signal_dt, now, ticker=ticker) or signal_dt
+            eval_day = closed_session_on_or_before(eval_date, now, ticker=ticker) or eval_date
+            splits = _splits(ticker)
+            if splits is None:
+                summary["skipped_split_basis"] += 1
+                continue
+            rebased = in_basis_of(current_price, eval_day, entry_day, splits)
+            if own_price and rebased != current_price:
+                summary["skipped_split_basis"] += 1
+                continue
+            current_price = rebased
 
             # Compute return
             pct_change = (current_price - entry_price) / entry_price * 100.0
@@ -929,11 +775,11 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
     log.info(
         "Signal scoring complete: {s} scored ({c} correct, {w} wrong, {e} expired), "
         "{sk} skipped (no price), {su} skipped (unpriceable ticker), "
-        "{sd} left PENDING (direction unknown), {dead} tickers dead this cycle",
+        "{sd} left PENDING (direction unknown), {sb} skipped (split basis)",
         s=summary["scored"], c=summary["correct"], w=summary["wrong"],
         e=summary["expired"], sk=summary["skipped_no_price"],
         su=summary["skipped_unpriceable"],
-        sd=summary["skipped_unknown_direction"], dead=len(dead_tickers),
+        sd=summary["skipped_unknown_direction"], sb=summary["skipped_split_basis"],
     )
     return summary
 

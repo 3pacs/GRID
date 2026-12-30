@@ -796,9 +796,9 @@ def test_digest_settlement_and_marks_skip_schwab_rows(db) -> None:
             "CREATE TABLE raw_series (id INTEGER PRIMARY KEY, series_id TEXT, source_id INTEGER, obs_date DATE, "
             "value REAL, pull_timestamp TIMESTAMPTZ, pull_status TEXT, raw_payload TEXT)"))
     # A Schwab day has no row this reader may see, and the public day before it does not stand in.
-    # Until 2026-12-09 it did: (590.0, PUBLIC_DAY). The rule is in tests/test_close_readers_own_day.py.
+    # Nor does the public day's own row, an intraday capture. The rule is in tests/test_close_readers_own_day.py.
     assert options_tracker._settlement_spot(db, "SPY", SCHWAB_DAY, SCHWAB_DAY) is None
-    assert options_tracker._settlement_spot(db, "SPY", PUBLIC_DAY, SCHWAB_DAY) == (590.0, PUBLIC_DAY, "daily_signal_spot")
+    assert options_tracker._settlement_spot(db, "SPY", PUBLIC_DAY, SCHWAB_DAY) is None
     mark = options_tracker._contract_mark(db, "SPY", "CALL", PUBLIC_DAY + timedelta(days=30), 100.0,
                                           PUBLIC_DAY, UNKNOWN_DAY)
     assert mark == (1.5, PUBLIC_DAY.isoformat())

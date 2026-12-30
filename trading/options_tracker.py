@@ -27,7 +27,8 @@ from sqlalchemy.engine import Engine
 
 from evaluation.prices import (
     COMPLETED_CLOSE,
-    DAILY_SIGNAL_SPOT,
+    in_basis_of,
+    recorded_splits,
     session_close,
     session_has_closed,
     session_on_or_before,
@@ -1059,7 +1060,7 @@ def score_contract_outcome(
         settle_f = _finite_positive(settle_spot)
         if settle_f is None:
             return {"status": "UNPRICED", "return": None, "value": None,
-                    "detail": "no underlying price for the expiry session"}
+                    "detail": "no completed close for the expiry session"}
         if direction == "CALL":
             value = max(0.0, settle_f - strike_f)
         else:
@@ -1075,18 +1076,17 @@ def score_contract_outcome(
 
 
 def _settlement_spot(
-    engine: Engine, ticker: str, expiry: date, as_of: date,
+    engine: Engine, ticker: str, expiry: date, as_of: date, *, called_on: date | None = None,
 ) -> tuple[float, date, str] | None:
-    """Underlying price of the session ``expiry`` names (never after ``as_of``).
+    """Close of the session ``expiry`` names (never after ``as_of``).
 
     The session is the latest NYSE session on or before ``expiry``, at most
     ``_SETTLE_MAX_GAP_DAYS`` back. Its completed close when one was on record
-    by the end of ``as_of`` (``COMPLETED_CLOSE``), else its own
-    options_daily_signals row (``DAILY_SIGNAL_SPOT``: an intraday capture,
-    not the official close), else ``None``: the caller reports UNPRICED. An
-    earlier session never stands in, so a ticker whose day these readers
-    cannot see is unpriced, not settled on an older spot. No live-network
-    fallback in the email path.
+    by the end of ``as_of``, else ``None``: the caller reports UNPRICED. A
+    contract does not settle on an intraday capture, a disputed close or an
+    earlier session (``evaluation.prices``, "One session's close"), and the
+    email path makes no live fetch. ``called_on`` is the day the strike was
+    quoted: after a split the close goes back onto that day's shares.
 
     Returns ``(price, session, basis)``.
     """
@@ -1096,16 +1096,14 @@ def _settlement_spot(
         return None
     with engine.connect() as conn:
         close = session_close(conn, ticker, session, as_of_ts=known_at)
-        if close is not None:
-            return close, session, COMPLETED_CLOSE
-        row = conn.execute(visible_sql("""
-            SELECT spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-            WHERE ticker = :t AND signal_date = :d AND spot_price > 0
-            LIMIT 1
-        """), {"t": ticker, "d": session}).fetchone()
-    if row is None:
+        if close.value is None:
+            return None
+        if called_on is None or called_on >= session:
+            return close.value, session, COMPLETED_CLOSE
+        splits = recorded_splits(conn, ticker, start=called_on, end=session, as_of_ts=known_at)
+    if splits is None:
         return None
-    return float(row[0]), session, DAILY_SIGNAL_SPOT
+    return in_basis_of(close.value, session, called_on, splits), session, COMPLETED_CLOSE
 
 
 def _contract_mark(
@@ -1176,7 +1174,7 @@ def load_digest_track_record(
         emailed_on = emailed_at.date() if hasattr(emailed_at, "date") else emailed_at
         settle = mark = None
         if expiry < as_of:
-            settle = _settlement_spot(engine, ticker, expiry, as_of)
+            settle = _settlement_spot(engine, ticker, expiry, as_of, called_on=emailed_on)
         else:
             mark = _contract_mark(engine, ticker, direction, expiry, float(strike),
                                   emailed_on, as_of)

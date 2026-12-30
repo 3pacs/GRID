@@ -33,7 +33,6 @@ from intelligence.trust_scorer import (
     _get_price_near_date,
     score_pending_signals,
 )
-from store.options_age import OPTIONS_MAX_AGE_DAYS
 
 
 # ---------------------------------------------------------------------------
@@ -432,61 +431,31 @@ def test_rows_inside_their_window_are_left_alone(prices):
 # ---------------------------------------------------------------------------
 
 
-def test_price_lookup_sql_is_pit_bounded(monkeypatch):
-    """Same lookup the insider rule uses. Every read is for the one session
-    the target date names (2026-09-01 is a Tuesday, closed by ``as_of``):
-    the completed close, that day's own options_daily_signals row, then
-    raw_series bounded to that session and to ``pull_timestamp <= as_of``.
-    All values are bound parameters. Before 2026-12-09 the options read was
-    ``signal_date <= target`` and the raw read went 45 days back
+def test_price_lookup_sql_is_pit_bounded():
+    """Every read is for the completed close of the one session the target date
+    names (2026-09-01 is a Tuesday, closed by ``as_of``), received by ``as_of``.
+    No options capture, no raw row, no live fetch
     (tests/test_close_readers_own_day.py)."""
-    monkeypatch.setattr(trust_scorer, "_fetch_yfinance_price", lambda ticker, d: None)
     conn = _ScorerConn()
     target = date(2026, 9, 1)
     as_of = datetime(2026, 9, 10, 12, 0, tzinfo=timezone.utc)
 
-    price = _get_price_near_date(_engine_for(conn), "AAPL", target, as_of=as_of)
+    assert _get_price_near_date(_engine_for(conn), "AAPL", target, as_of=as_of) is None
 
-    assert price is None  # stub has no closes; yfinance fallback stubbed out
-    opts = [(sql, p) for sql, p in conn.calls if "FROM options_daily_signals" in sql]
-    assert len(opts) == 1
-    assert "signal_date = :d" in opts[0][0] and "signal_date <=" not in opts[0][0]
-    assert opts[0][1] == {"t": "AAPL", "d": target}
-
-    # The completed close is asked first, through store.observations.
-    completed = [p for sql, p in conn.calls if "FROM raw_series" in sql and "source_catalog" in sql]
-    assert completed and all(
-        p["sid"] == "YF:AAPL:close" and p["start"] == p["as_of"] == target and p["as_of_ts"] == as_of
-        for p in completed
-    )
-
-    raw = [(sql, p) for sql, p in conn.calls if "FROM raw_series" in sql and "source_catalog" not in sql]
-    assert len(raw) == 1
-    sql, params = raw[0]
-    assert "obs_date <= :d" in sql
-    assert "obs_date >= :lo" in sql
-    assert "pull_timestamp <= :as_of" in sql
-    assert "pull_status = 'SUCCESS'" in sql
-    assert "ORDER BY obs_date DESC, pull_timestamp DESC" in sql
-    assert params == {
-        "sid": "YF:AAPL:close",
-        "d": target,
-        "lo": target,
-        "as_of": as_of,
-    }
-    # No value is ever interpolated into the statement text.
-    assert "AAPL" not in sql
-    assert "2026" not in sql
+    assert len(conn.calls) == 2  # TIINGO, then yfinance
+    for sql, params in conn.calls:
+        assert "FROM raw_series" in sql and "source_catalog" in sql
+        assert params["sid"] == "YF:AAPL:close" and params["as_of_ts"] == as_of
+        assert params["start"] == params["as_of"] == target
+        assert "AAPL" not in sql and "2026" not in sql  # bound, never interpolated
 
 
-def test_price_lookup_defaults_as_of_to_now(monkeypatch):
-    monkeypatch.setattr(trust_scorer, "_fetch_yfinance_price", lambda ticker, d: None)
+def test_price_lookup_defaults_as_of_to_now():
     conn = _ScorerConn()
     before = datetime.now(timezone.utc)
 
     _get_price_near_date(_engine_for(conn), "AAPL", date(2026, 9, 1))
 
-    raw = [p for sql, p in conn.calls if "FROM raw_series" in sql and "source_catalog" not in sql]
-    assert len(raw) == 1
-    assert raw[0]["as_of"].tzinfo is not None
-    assert before <= raw[0]["as_of"] <= datetime.now(timezone.utc)
+    assert conn.calls
+    for _, params in conn.calls:
+        assert before <= params["as_of_ts"] <= datetime.now(timezone.utc)

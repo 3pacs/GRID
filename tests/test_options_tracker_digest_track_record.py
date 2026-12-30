@@ -85,10 +85,12 @@ class _Engine:
                 eng.calls.append((sql, params))
                 if "FROM options_digest_calls" in sql:
                     rows = eng.ledger
-                elif "FROM options_daily_signals" in sql:
-                    rows = [eng.spots[params["t"]]] if params["t"] in eng.spots else []
-                elif "FROM raw_series" in sql:
-                    rows = []  # no completed close on record: the day's own capture prices it
+                elif "FROM raw_series" in sql:  # (obs_date, value, pulled, source, payload)
+                    rows = [
+                        (day, spot, datetime(day.year, day.month, day.day, 23, tzinfo=timezone.utc), "TIINGO", None)
+                        for ticker, (spot, day) in eng.spots.items()
+                        if params["sid"] == f"YF:{ticker}:close" and params["source"] == "TIINGO"
+                    ]
                 elif "FROM options_snapshots" in sql:
                     rows = [eng.marks[params["t"]]] if params["t"] in eng.marks else []
                 else:
@@ -118,7 +120,7 @@ def test_track_record_dedupes_scores_and_stays_point_in_time():
     assert by["VKTX"]["return"] == pytest.approx(5.06 / 0.79 - 1)
     assert by["CMCSA"]["return"] == -1.0
     assert by["BEAM"]["status"] == "OPEN" and by["BEAM"]["return"] == pytest.approx(2.96 / 5.10 - 1)
-    assert by["CLDX"]["status"] == "UNPRICED"                # no spot near expiry
+    assert by["CLDX"]["status"] == "UNPRICED"                # no close for the expiry
     assert rec["settled"] == 2 and rec["settled_wins"] == 1 and rec["settled_hit_rate"] == 0.5
     assert rec["open"] == 1 and rec["unpriced"] == 1
 
@@ -127,10 +129,12 @@ def test_track_record_dedupes_scores_and_stays_point_in_time():
     # day the reader cannot see) cannot settle on an older price.
     expiries = {date(2026, 10, 2), date(2026, 9, 11), date(2026, 10, 16)}  # all Fridays, all sessions
     for sql, params in eng.calls:
-        if "options_daily_signals" in sql:
-            assert "signal_date = :d" in sql and params["d"] in expiries
+        assert "options_daily_signals" not in sql            # an intraday capture settles nothing
         if "raw_series" in sql:
-            assert params["start"] == params["as_of"] and params["start"] in expiries
+            if params["sid"].endswith(":split_factor"):          # from the day the strike was quoted
+                assert params["start"] < params["end"] and params["end"] in expiries
+            else:
+                assert params["start"] == params["as_of"] and params["start"] in expiries
             assert params["as_of_ts"] == datetime(2026, 11, 4, tzinfo=timezone.utc)
         if "options_snapshots" in sql:
             assert params["as_of"] == AS_OF and params["o"] == "put"

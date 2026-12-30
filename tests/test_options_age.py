@@ -13,7 +13,6 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from sqlalchemy import text
 
-from evaluation.prices import session_on_or_before
 from store.options_age import (
     OPTIONS_MAX_AGE_DAYS,
     RECENT_DAILY_SIGNALS,
@@ -82,17 +81,6 @@ def _surface_spot(engine, today):
     return VolSurfaceEngine(engine)._get_spot_price("SPY", today) or None
 
 
-def _scored_price(engine, today):
-    from intelligence.trust_scorer import _get_price_near_date
-    return _get_price_near_date(engine, "SPY", today)
-
-
-def _earnings_price(engine, today):
-    from intelligence.earnings_intel import _get_price_near
-    with engine.connect() as conn:
-        return _get_price_near(conn, "SPY", today)
-
-
 def _forensics_task(engine, today):
     from orchestration.llm_task_workers import _gen_deep_forensics
     return _gen_deep_forensics(engine, None) or None
@@ -109,14 +97,12 @@ on_postgres = pytest.mark.parametrize("db", ["pg"], indirect=True)
 
 READERS = [_crowdedness, _credit_vol, _implied_probability, _published_entry, _ticket_signal,
            _valuation_sentiment, _surface_spot, _forensics_task, _chat]
-# These price a day, so no earlier session may stand in for it (``evaluation/prices.py``, "One session's close").
-SESSION_READERS = [_scored_price, _earnings_price]
+# trust_scorer and earnings_intel read no signal row for a price (tests/test_close_readers_own_day.py).
 
 
 @pytest.mark.parametrize("read", READERS, ids=lambda f: f.__name__.strip("_"))
 def test_reader_answers_at_the_limit_and_not_one_day_later(db, monkeypatch, read) -> None:  # noqa: F811
     monkeypatch.setattr("analysis.vol_surface.feature_ids", lambda *args: [])
-    monkeypatch.setattr("intelligence.trust_scorer._fetch_yfinance_price", lambda *args: None)
     monkeypatch.setattr("api.routers.chat._get_db_engine", lambda: db)
     for age, answers in ((OPTIONS_MAX_AGE_DAYS, True), (OPTIONS_MAX_AGE_DAYS + 1, False)):
         today = PUBLIC_DAY + timedelta(days=age)
@@ -124,18 +110,9 @@ def test_reader_answers_at_the_limit_and_not_one_day_later(db, monkeypatch, read
         assert (read(db, today) is not None) is answers, (read.__name__, age)
 
 
-@pytest.mark.parametrize("read", SESSION_READERS, ids=lambda f: f.__name__.strip("_"))
-def test_a_priced_day_answers_from_its_own_session_only(db, monkeypatch, read) -> None:  # noqa: F811
-    monkeypatch.setattr("intelligence.trust_scorer._fetch_yfinance_price", lambda *args: None)
-    days = [PUBLIC_DAY + timedelta(days=age) for age in range(OPTIONS_MAX_AGE_DAYS + 1)]
-    assert [day for day in days if read(db, day) is not None] == [
-        day for day in days if session_on_or_before(day) == PUBLIC_DAY]
-
-
-@pytest.mark.parametrize("read", READERS + SESSION_READERS, ids=lambda f: f.__name__.strip("_"))
+@pytest.mark.parametrize("read", READERS, ids=lambda f: f.__name__.strip("_"))
 def test_a_row_dated_after_today_never_hides_a_valid_one(db, monkeypatch, read) -> None:  # noqa: F811
     monkeypatch.setattr("analysis.vol_surface.feature_ids", lambda *args: [])
-    monkeypatch.setattr("intelligence.trust_scorer._fetch_yfinance_price", lambda *args: None)
     monkeypatch.setattr("api.routers.chat._get_db_engine", lambda: db)
     today = PUBLIC_DAY + timedelta(days=1)
     monkeypatch.setattr("store.options_age._utc_today", lambda: today)
@@ -153,13 +130,6 @@ def test_a_row_dated_after_today_never_hides_a_valid_one(db, monkeypatch, read) 
 def _comparable(value):
     """The answer without its own clock reading."""
     return replace(value, computed_at=None) if hasattr(value, "computed_at") else value
-
-
-def test_a_day_that_was_priced_still_scores_from_its_own_row(db, monkeypatch) -> None:  # noqa: F811
-    """The limit counts back from the day being priced, not from today."""
-    monkeypatch.setattr("store.options_age._utc_today", lambda: PUBLIC_DAY + timedelta(days=300))
-    assert _scored_price(db, PUBLIC_DAY + timedelta(days=1)) == 600.0
-    assert _earnings_price(db, PUBLIC_DAY + timedelta(days=1)) == 600.0
 
 
 @pytest.mark.parametrize(("age", "shown"), [(OPTIONS_MAX_AGE_DAYS, ["SPY"]), (OPTIONS_MAX_AGE_DAYS + 1, [])])

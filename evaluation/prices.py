@@ -15,6 +15,7 @@ from math import isfinite
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from evaluation.realized_outcomes import yf_symbol
 from evaluation.signal_outcomes import SPLIT_REBASED_CLOSE
 from evaluation.signal_outcomes import AmbiguousPriceError as _EvaluationAmbiguous
 from evaluation.signal_outcomes import UncorroboratedBasisError as _EvaluationUncorroborated
@@ -382,26 +383,63 @@ class CompletedCloseAccessor:
 # 1. A date names one NYSE session: the latest session on or before it, at
 #    most ``SESSION_MAX_GAP_DAYS`` back (a weekend plus a holiday). No older
 #    session ever stands in for it.
-# 2. That session's price is its completed close when one is on record
-#    (:func:`session_closes`), else the ``options_daily_signals`` row dated
-#    that same session (an intraday capture; each reader's own filtered
-#    query, labelled ``DAILY_SIGNAL_SPOT``), else unavailable.
+#    A 24/7 pair (``BTC-USD``; ``BTC``, ``ETH`` and ``SOL`` name theirs, as in
+#    ``evaluation.realized_outcomes``) has its own calendar: every UTC day is
+#    a session and closes when that day ends. It is never priced on a New York
+#    session, nor a stock on a UTC day.
+# 2. :func:`session_close` says what is on record for that session:
+#    ``completed`` with a value, or ``missing``, ``conflict`` or
+#    ``basis_unknown`` with none. A grade, a settlement or a return uses
+#    completed closes only. A price that is on record but refused is never
+#    replaced by another one: no older raw row, no live fetch, no intraday
+#    capture. Only ``missing`` may show that session's own
+#    ``options_daily_signals`` row, and only where the output says it is one
+#    (``DAILY_SIGNAL_SPOT``; today only ``forensics.py``).
+# 3. A return or a series puts its prices on one share basis with the
+#    recorded splits (:func:`recorded_splits`, :func:`in_basis_of`). Splits
+#    recorded for something that cannot split leave it without a price.
 #
-# :func:`session_closes` is deliberately the cheap, strict subset of
-# ``store.observations.read_completed_closes_on_basis``. It reads no split
-# book (that read walks every chunk of ``raw_series``: 30-50 ms a ticker on
-# griddb, and the trust cycle prices up to ~150,000 ticker-dates). Instead:
-# a label needs a TIINGO vintage (as traded by definition, the #1550
-# known-basis rule), and every completed vintage of the label, TIINGO or
-# yfinance, must agree with it as stored. A Yahoo vintage that was divided
-# by a later split therefore refuses the label; it is never rebased here.
-# The value is the label's own as-traded close: right against a strike or
-# another price of the same day. A return across a split is not corrected
-# here, as it was not before.
+# :func:`session_close_states` is the as-traded, cheap counterpart of
+# ``store.observations.read_completed_closes_on_basis``: it reads no split
+# book, because the trust cycle prices up to ~150,000 ticker-dates. A label
+# needs a TIINGO vintage (as traded by definition, the #1550 known-basis
+# rule; a Yahoo close is enough for what cannot split), and every completed
+# vintage of the label, TIINGO or yfinance, must agree with it as stored. A
+# Yahoo vintage that was divided by a later split is a ``conflict``; it is
+# never rebased here.
 
 SESSION_MAX_GAP_DAYS = 4
 COMPLETED_CLOSE = "completed_close"        # TIINGO close, pulled after the session closed
-DAILY_SIGNAL_SPOT = "daily_signal_spot"    # that session's own intraday options capture
+DAILY_SIGNAL_SPOT = "daily_signal_spot"    # that session's own intraday options capture, not a close
+
+CLOSE_COMPLETED = "completed"              # the one status with a value
+CLOSE_MISSING = "missing"                  # nothing captured after the session closed and known by then
+CLOSE_CONFLICT = "conflict"                # the captures of that close disagree
+CLOSE_BASIS_UNKNOWN = "basis_unknown"      # Yahoo only: whether it was divided by a split can't be told
+
+
+@dataclass(frozen=True)
+class SessionClose:
+    """What is on record for one session's close. ``value`` is ``None`` unless ``completed``."""
+
+    session: date
+    status: str
+    value: Optional[float] = None
+
+
+def close_symbol(ticker: str) -> str:
+    """The symbol in ``ticker``'s ``YF:{symbol}:close`` series (class shares use a dash)."""
+    symbol = yf_symbol((ticker or "").strip().upper())
+    return symbol if symbol == "DX-Y.NYB" else symbol.replace(".", "-")
+
+
+def trades_every_day(ticker: Optional[str]) -> bool:
+    """Whether ``ticker`` names a 24/7 pair, whose sessions are UTC days."""
+    return ticker is not None and _CRYPTO_TICKER_PATTERN.match(close_symbol(ticker)) is not None
+
+
+def _utc_day_boundary(obs_date: date) -> datetime:
+    return datetime.combine(obs_date + timedelta(days=1), time.min, timezone.utc)
 
 
 def session_on_or_before(day: date, *, max_gap_days: int = SESSION_MAX_GAP_DAYS) -> Optional[date]:
@@ -419,68 +457,104 @@ def session_on_or_before(day: date, *, max_gap_days: int = SESSION_MAX_GAP_DAYS)
     return None
 
 
-def session_has_closed(session: date, as_of_ts: Optional[datetime] = None) -> bool:
-    """Whether ``session``'s close was complete (17:00 New York) by ``as_of_ts`` (default now)."""
-    edge = us_listed_close_boundary(session)
+def session_has_closed(
+    session: date, as_of_ts: Optional[datetime] = None, *, ticker: Optional[str] = None,
+) -> bool:
+    """Whether ``session``'s close was complete by ``as_of_ts`` (default now).
+
+    17:00 New York; the end of the UTC day when ``ticker`` is a 24/7 pair.
+    """
+    edge = _utc_day_boundary(session) if trades_every_day(ticker) else us_listed_close_boundary(session)
     return edge is not None and edge <= (as_of_ts or datetime.now(timezone.utc))
 
 
 def closed_session_on_or_before(
     day: date, as_of_ts: Optional[datetime] = None, *, max_gap_days: int = SESSION_MAX_GAP_DAYS,
+    ticker: Optional[str] = None,
 ) -> Optional[date]:
     """The latest session on or before ``day`` that had closed by ``as_of_ts`` (default now).
 
     For "the last close known by then" readers: a date whose own session is
     still open names the session before it. Never more than ``max_gap_days``
-    before ``day``; ``None`` otherwise.
+    before ``day``; ``None`` otherwise. ``ticker`` picks the calendar
+    (:func:`trades_every_day`); without it, New York's.
     """
     for back in range(max_gap_days + 1):
         candidate = day - timedelta(days=back)
-        if session_has_closed(candidate, as_of_ts):
+        if session_has_closed(candidate, as_of_ts, ticker=ticker):
             return candidate
     return None
+
+
+def session_close_states(
+    conn, ticker: str, *, start: date, end: date, as_of_ts: Optional[datetime] = None,
+) -> dict[date, SessionClose]:
+    """What is on record for each session's close in ``[start, end]``, as known at ``as_of_ts``.
+
+    The rule is in the section comment above; a completed close is as traded
+    that day. A session that is not in the answer is ``missing``. Two bounded
+    reads through ``store.observations.read_completed_closes``, which drops
+    captures taken before the close, received after ``as_of_ts``, or not a
+    positive finite number; a failed read raises.
+    """
+    from store.observations import COMPLETED_CLOSE_REL_TOLERANCE, cannot_split, read_completed_closes
+
+    symbol = close_symbol(ticker)
+    boundary = _utc_day_boundary if trades_every_day(ticker) else us_listed_close_boundary
+    known_at = as_of_ts or datetime.now(timezone.utc)
+    tiingo, yahoo = (
+        read_completed_closes(conn, f"YF:{symbol}:close", start=start, end=end,
+                              boundary=boundary, source=source, as_of_ts=known_at)
+        for source in ("TIINGO", "yfinance")
+    )
+    out: dict[date, SessionClose] = {}
+    for session in sorted(set(tiingo) | set(yahoo)):
+        anchor = tiingo.get(session) or (yahoo[session] if cannot_split(symbol) else None)
+        if anchor is None:
+            out[session] = SessionClose(session, CLOSE_BASIS_UNKNOWN)
+            continue
+        value = anchor.latest.value
+        captures = [v for closes in (tiingo, yahoo) if session in closes for _pulled, v in closes[session].vintages]
+        if (max(captures) - min(captures)) / min(captures) > COMPLETED_CLOSE_REL_TOLERANCE:
+            out[session] = SessionClose(session, CLOSE_CONFLICT)
+        else:
+            out[session] = SessionClose(session, CLOSE_COMPLETED, value)
+    return out
 
 
 def session_closes(
     conn, ticker: str, *, start: date, end: date, as_of_ts: Optional[datetime] = None,
 ) -> dict[date, float]:
-    """Completed as-traded closes of ``YF:{ticker}:close`` per session in ``[start, end]``.
-
-    Only labels that pass the rule in the section comment above; a session
-    with no such close is absent, never filled from another day. Two bounded
-    reads through ``store.observations.read_completed_closes``; a failed read
-    raises.
-    """
-    from store.observations import COMPLETED_CLOSE_REL_TOLERANCE, read_completed_closes
-
-    known_at = as_of_ts or datetime.now(timezone.utc)
-    series_id = f"YF:{ticker}:close"
-    anchored = read_completed_closes(
-        conn, series_id, start=start, end=end, boundary=us_listed_close_boundary,
-        source="TIINGO", as_of_ts=known_at,
-    )
-    if not anchored:
-        return {}
-    yahoo = read_completed_closes(
-        conn, series_id, start=start, end=end, boundary=us_listed_close_boundary,
-        source="yfinance", as_of_ts=known_at,
-    )
-    out: dict[date, float] = {}
-    for session, close in anchored.items():
-        if close.ambiguous:
-            continue
-        value = close.latest.value
-        other = yahoo.get(session)
-        if other is not None and any(
-            abs(v - value) / value > COMPLETED_CLOSE_REL_TOLERANCE for _pulled, v in other.vintages
-        ):
-            continue
-        out[session] = value
-    return out
+    """The completed closes of :func:`session_close_states`, as traded; no other session appears."""
+    states = session_close_states(conn, ticker, start=start, end=end, as_of_ts=as_of_ts)
+    return {day: close.value for day, close in states.items() if close.value is not None}
 
 
 def session_close(
     conn, ticker: str, session: date, *, as_of_ts: Optional[datetime] = None,
-) -> Optional[float]:
-    """``session``'s completed as-traded close, or ``None`` (:func:`session_closes`)."""
-    return session_closes(conn, ticker, start=session, end=session, as_of_ts=as_of_ts).get(session)
+) -> SessionClose:
+    """What is on record for ``session``'s close (:func:`session_close_states`)."""
+    states = session_close_states(conn, ticker, start=session, end=session, as_of_ts=as_of_ts)
+    return states.get(session) or SessionClose(session, CLOSE_MISSING)
+
+
+def recorded_splits(
+    conn, ticker: str, *, start: date, end: date, as_of_ts: Optional[datetime] = None,
+) -> Optional[list]:
+    """Splits of ``ticker`` effective in ``[start, end]`` and recorded by ``as_of_ts``.
+
+    ``None`` when one is recorded for something that cannot split: its share
+    basis is then unknown, so nothing may be compared across those days.
+    """
+    from store.observations import cannot_split, read_splits
+
+    symbol = close_symbol(ticker)
+    splits = read_splits(conn, symbol, start=start, end=end, as_of_ts=as_of_ts or datetime.now(timezone.utc))
+    return None if splits and cannot_split(symbol) else splits
+
+
+def in_basis_of(price: float, day: date, basis_day: date, splits: list) -> float:
+    """An as-traded ``price`` of ``day``, in the shares that traded on ``basis_day``."""
+    from store.observations import price_in_basis
+
+    return price_in_basis(price, day, basis_date=basis_day, splits=splits)

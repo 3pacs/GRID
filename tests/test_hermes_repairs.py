@@ -18,7 +18,7 @@ from __future__ import annotations
 import inspect
 import sys
 import types
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -93,9 +93,6 @@ def _engine(conn):
 
 
 class TestPriceGuards:
-    def setup_method(self):
-        ts._YF_NO_DATA.clear()
-
     @pytest.mark.parametrize("ticker", ["AAPL", "BRK.A", "BRK-B", "BTC-USD", "hvt.a", "GOOGL"])
     def test_priceable(self, ticker):
         assert ts.is_priceable_ticker(ticker)
@@ -108,75 +105,18 @@ class TestPriceGuards:
         assert ts.yf_symbol("brk.a") == "BRK-A"
         assert ts.yf_symbol(" AAPL ") == "AAPL"
 
-    def test_negative_cache_expires_after_ttl(self):
-        now = datetime(2026, 9, 10, tzinfo=UTC)
-        ts._remember_yf_no_data("DEAD", now)
-        assert ts._yf_negative_cached("DEAD", now + timedelta(hours=1))
-        later = now + timedelta(hours=ts.YF_NO_DATA_TTL_HOURS + 1)
-        assert not ts._yf_negative_cached("DEAD", later)
-        assert "DEAD" not in ts._YF_NO_DATA
-
-    def _fake_yfinance(self, monkeypatch, downloader):
+    def test_a_missing_close_reads_one_session_and_fetches_nothing(self, monkeypatch):
         fake = types.ModuleType("yfinance")
-        fake.download = downloader
-        monkeypatch.setitem(sys.modules, "yfinance", fake)
-
-    def test_unpriceable_ticker_never_reaches_yfinance(self, monkeypatch):
-        calls = []
-        self._fake_yfinance(monkeypatch, lambda *a, **k: calls.append(a))
-        assert ts._fetch_yfinance_price("MACRO", date(2026, 9, 1)) is None
-        assert calls == []
-
-    def test_empty_download_is_negative_cached_and_symbol_is_dashed(self, monkeypatch):
-        pd = pytest.importorskip("pandas")
-        calls = []
-
-        def download(sym, **kwargs):
-            calls.append(sym)
-            return pd.DataFrame()
-
-        self._fake_yfinance(monkeypatch, download)
-        assert ts._fetch_yfinance_price("BRK.A", date(2026, 9, 1)) is None
-        assert ts._fetch_yfinance_price("BRK.A", date(2026, 9, 2)) is None
-        assert calls == ["BRK-A"]
-        assert ts._yf_negative_cached("BRK-A")
-
-    def test_download_exception_is_negative_cached(self, monkeypatch):
-        def download(sym, **kwargs):
-            raise RuntimeError("boom")
-
-        self._fake_yfinance(monkeypatch, download)
-        assert ts._fetch_yfinance_price("ZZZZ", date(2026, 9, 1)) is None
-        assert ts._yf_negative_cached("ZZZZ")
-
-    def test_last_close_handles_multiindex_columns(self):
-        pd = pytest.importorskip("pandas")
-        idx = pd.to_datetime(["2026-08-28", "2026-08-31", "2026-09-02"])
-        cols = pd.MultiIndex.from_tuples([("Close", "AAPL"), ("Open", "AAPL")])
-        frame = pd.DataFrame([[100.0, 99.0], [101.5, 100.0], [110.0, 108.0]], index=idx, columns=cols)
-        assert ts._last_close(frame, date(2026, 9, 1)) == 101.5
-
-    def test_last_close_flat_frame_and_nan(self):
-        pd = pytest.importorskip("pandas")
-        idx = pd.to_datetime(["2026-08-31", "2026-09-01"])
-        frame = pd.DataFrame({"Close": [100.0, float("nan")]}, index=idx)
-        assert ts._last_close(frame, date(2026, 9, 1)) == 100.0
-        assert ts._last_close(pd.DataFrame(), date(2026, 9, 1)) is None
-
-    def test_raw_series_lookup_is_bounded(self):
+        monkeypatch.setitem(sys.modules, "yfinance", fake)  # any use of it raises AttributeError
         conn = _RecordingConn([])
-        engine = _engine(conn)
-        target = date(2026, 9, 1)
-        assert ts._get_price_near_date(engine, "MACRO", target) is None
-        raw_sql, params = next((s, p) for s, p in conn.calls if "obs_date >= :lo" in s)
-        assert "FROM raw_series" in raw_sql
-        # One session, not 45 days: 2026-09-01 is a Tuesday (tests/test_close_readers_own_day.py).
-        assert params["lo"] == target == params["d"]
+        target = date(2026, 9, 1)  # a Tuesday
+        assert ts._get_price_near_date(_engine(conn), "brk.b", target) is None
+        assert [p["sid"] for _, p in conn.calls] == ["YF:BRK-B:close"] * 2
+        assert all(p["start"] == p["as_of"] == target for _, p in conn.calls)
 
 
 class TestScorePendingMemo:
-    def test_one_lookup_per_ticker_date_and_dead_tickers_skip(self, monkeypatch):
-        ts._YF_NO_DATA.clear()
+    def test_one_lookup_per_ticker_and_date(self, monkeypatch):
         today = date.today()
         sig_date = today - timedelta(days=40)  # past the insider window, inside 90 d
         rows = [
@@ -196,7 +136,6 @@ class TestScorePendingMemo:
         def fake_price(engine_, ticker, d, as_of=None):
             lookups.append((ticker, d))
             if ticker == "ZZZZ":
-                ts._remember_yf_no_data("ZZZZ")  # what the live fetch does on no data
                 return None
             return 100.0 if d == sig_date else 105.0
 
@@ -207,7 +146,7 @@ class TestScorePendingMemo:
         assert summary["scored"] == 2 and summary["correct"] == 2
         assert summary["skipped_unpriceable"] == 1
         assert summary["skipped_no_price"] == 3
-        assert lookups.count(("ZZZZ", sig_date)) == 1  # dead after the first miss
+        assert lookups.count(("ZZZZ", sig_date)) == 1  # the miss is remembered for the cycle
         assert len([lk for lk in lookups if lk[0] == "AAPL"]) == 2  # entry + eval, memoised
         assert not any(lk[0] == "MACRO" for lk in lookups)
         updates = [s for s, _ in conn.calls if s.startswith("UPDATE signal_sources")]

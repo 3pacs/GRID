@@ -26,7 +26,7 @@ import hashlib
 import json
 from collections import defaultdict
 from dataclasses import dataclass, asdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from loguru import logger as log
@@ -35,9 +35,11 @@ from sqlalchemy.engine import Engine
 from evaluation.prices import (
     SESSION_MAX_GAP_DAYS,
     closed_session_on_or_before,
+    in_basis_of,
+    recorded_splits,
     session_closes,
+    session_has_closed,
 )
-from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
 # ---------------------------------------------------------------------------
@@ -198,28 +200,16 @@ def _get_watchlist_tickers(engine: Engine) -> list[str]:
         return []
 
 
-def _as_day(value: Any) -> date:
-    """A DATE column value as a ``date`` (drivers hand back date, datetime or text)."""
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    return date.fromisoformat(str(value)[:10])
-
-
 def _get_price_after(
     engine: Engine, ticker: str, after_date: datetime, days: int = RETURN_WINDOW_DAYS,
 ) -> float | None:
     """Get the price return in the N days after a given date.
 
-    One price per session, each the session's own: its completed close when
-    one is on record, else its own options_daily_signals row (an intraday
-    capture); raw_series only when neither source has any row in the window.
-    The return runs from the first priced session to the last, and both ends
-    are bounded: the first must fall within ``SESSION_MAX_GAP_DAYS`` of
-    ``after_date`` and the last must reach the latest closed session of the
-    window (``days`` after ``after_date``, or today if that is sooner). A
-    series that stops early is not a return over the window: ``None``.
+    From the close of the first session on or after ``after_date`` to the last
+    close in the window, which must reach the latest closed session of the
+    ``days`` after it (or of today if that is sooner). Completed closes only,
+    on one share basis (``evaluation.prices``, "One session's close"): a first
+    session without a usable close, or a series that stops early, is ``None``.
 
     Returns fractional return (e.g. 0.03 for +3%) or None if data missing.
     """
@@ -228,48 +218,22 @@ def _get_price_after(
 
     try:
         with engine.connect() as conn:
-            by_day: dict[date, float] = dict(session_closes(conn, ticker, start=start, end=end))
-            rows = conn.execute(visible_sql("""
-                SELECT signal_date, spot_price
-                FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-                WHERE ticker = :t
-                  AND signal_date >= :s
-                  AND signal_date <= :e
-                  AND spot_price > 0
-                ORDER BY signal_date
-                LIMIT 20
-            """), {"t": ticker, "s": start, "e": end}).fetchall()
-            for r in rows:
-                by_day.setdefault(_as_day(r[0]), float(r[1]))
-
-            if not by_day:
-                rows = conn.execute(text("""
-                    SELECT obs_date, value
-                    FROM raw_series
-                    WHERE series_id = :sid
-                      AND obs_date >= :s
-                      AND obs_date <= :e
-                      AND pull_status = 'SUCCESS'
-                    ORDER BY obs_date, pull_timestamp
-                    LIMIT 40
-                """), {"sid": f"YF:{ticker}:close", "s": start, "e": end}).fetchall()
-                for r in rows:
-                    by_day[_as_day(r[0])] = float(r[1])  # latest vintage of a day wins
-
-            series = sorted(by_day.items())
-            if len(series) < 2:
+            now = datetime.now(timezone.utc)
+            by_day = session_closes(conn, ticker, start=start, end=end, as_of_ts=now)
+            first_day = next(
+                (d for d in (start + timedelta(days=i) for i in range(SESSION_MAX_GAP_DAYS + 1))
+                 if session_has_closed(d, now, ticker=ticker)), None)
+            due = closed_session_on_or_before(min(start + timedelta(days=days), now.date()), now, ticker=ticker)
+            if first_day not in by_day or due is None:
                 return None
-
-            (first_day, p0), (last_day, p1) = series[0], series[-1]
-            if (first_day - start).days > SESSION_MAX_GAP_DAYS:
+            last_day = max(by_day)
+            if last_day < due or last_day <= first_day:
                 return None
-            today = datetime.now(timezone.utc).date()
-            due = closed_session_on_or_before(min(start + timedelta(days=days), today))
-            if due is not None and last_day < due:
+            splits = recorded_splits(conn, ticker, start=first_day, end=last_day, as_of_ts=now)
+            if splits is None:
                 return None
-            if p0 <= 0:
-                return None
-            return (p1 - p0) / p0
+            p0 = by_day[first_day]
+            return (in_basis_of(by_day[last_day], last_day, first_day, splits) - p0) / p0
     except Exception:
         return None
 
