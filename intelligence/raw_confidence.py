@@ -41,7 +41,12 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from intelligence.confidence_calibration import _bucket_for, _load_curve, ensure_tables
-from store.options_provenance import VISIBLE_ORACLE_PREDICTIONS
+from store.options_provenance import (
+    ORACLE_PRIVATE_USE_KEY,
+    ORACLE_PRIVATE_USE_SCHWAB,
+    VISIBLE_ORACLE_PREDICTIONS,
+    visible_sql,
+)
 
 RAW_KEY = "confidence_raw"
 STATUS_KEY = "confidence_status"
@@ -93,7 +98,10 @@ def confidence_context(raw: float, model_name: str | None, engine: Engine) -> di
 
 @dataclass(frozen=True)
 class GradedCall:
-    """One fairly graded forecast. ``raw`` is None where the writer kept none."""
+    """One fairly graded forecast. ``raw`` is None where the writer kept none.
+
+    ``private`` marks a private-use forecast. The public cohort holds none.
+    """
 
     model_name: str
     raw: float | None
@@ -102,6 +110,7 @@ class GradedCall:
     is_long: bool
     created: date
     expiry: date
+    private: bool = False
 
 
 @dataclass(frozen=True)
@@ -117,6 +126,7 @@ class Cell:
     excess: float
     p: float | None
     status: str
+    private_calls: int = 0
 
 
 def _one_sided_p(values: Sequence[float]) -> float:
@@ -166,7 +176,8 @@ def judge_cells(calls: Iterable[GradedCall]) -> list[Cell]:
     proven = {cell for _, cell in judged[:passed]}
     return [
         Cell(cell[0], cell[1], len(members[cell]), sum(c.hit for c, _ in members[cell]),
-             days, n_months, round(excess, 4), p, "proven" if cell in proven else "provisional")
+             days, n_months, round(excess, 4), p, "proven" if cell in proven else "provisional",
+             sum(c.private for c, _ in members[cell]))
         for cell, (days, n_months, excess, p) in sorted(stats.items())
     ]
 
@@ -192,14 +203,15 @@ def _made_before_and_graded_after_the_close(
 
 
 def _graded_calls_sql() -> str:
-    """Graded public forecasts. Built from repository constants; values are bound."""
+    """Graded forecasts of the public cohort. Built from repository constants; values are bound."""
     from evaluation.realized_outcomes import GRADEABLE_DIRECTION_SQL, LONG_DIRECTION_SQL
 
     return (
         """
         SELECT model_name, flow_context ->> :raw_key AS raw,
                verdict = 'hit' AS hit, ticker, direction IN """ + LONG_DIRECTION_SQL + """ AS is_long,
-               created_at, expiry, scored_at
+               created_at, expiry, scored_at,
+               COALESCE(flow_context ->> :private_key, '') = :private_value AS private
           FROM """ + VISIBLE_ORACLE_PREDICTIONS + """ oracle_predictions
          WHERE created_at >= NOW() - make_interval(days => :days)
            AND verdict IN ('hit', 'miss', 'partial')
@@ -212,6 +224,26 @@ def _graded_calls_sql() -> str:
     )
 
 
+def fairly_graded_calls(conn: Any, days: int, include_private: Any = False) -> list[GradedCall]:
+    """Forecasts made before their own close and graded after it, newest ``days`` days.
+
+    The public cohort, unless ``include_private`` is exactly ``True``: then the
+    private-use forecasts are read too. Only
+    ``intelligence.admin_confidence`` may ask for that
+    (``tests/test_admin_confidence.py``). One statement and one rule for both,
+    so the two cohorts cannot drift apart.
+    """
+    rows = conn.execute(
+        visible_sql(_graded_calls_sql(), include_private),
+        {"days": int(days), "raw_key": RAW_KEY,
+         "private_key": ORACLE_PRIVATE_USE_KEY, "private_value": ORACLE_PRIVATE_USE_SCHWAB},
+    ).fetchall()
+    return [
+        GradedCall(r[0], _raw_value(r[1]), bool(r[2]), r[3], bool(r[4]), r[5].date(), r[6], bool(r[8]))
+        for r in rows if _made_before_and_graded_after_the_close(r[3], r[6], r[5], r[7])
+    ]
+
+
 def build_raw_cells(engine: Engine, days: int = 365) -> dict[str, Any]:
     """Judge every raw-confidence cell and store the proven ones, in one transaction.
 
@@ -221,11 +253,7 @@ def build_raw_cells(engine: Engine, days: int = 365) -> dict[str, Any]:
     summary: dict[str, Any] = {"calls": 0, "calls_with_raw": 0, "proven": 0, "cells": [], "failed": False}
     try:
         with engine.begin() as conn:
-            rows = conn.execute(text(_graded_calls_sql()), {"days": int(days), "raw_key": RAW_KEY}).fetchall()
-            calls = [
-                GradedCall(r[0], _raw_value(r[1]), bool(r[2]), r[3], bool(r[4]), r[5].date(), r[6])
-                for r in rows if _made_before_and_graded_after_the_close(r[3], r[6], r[5], r[7])
-            ]
+            calls = fairly_graded_calls(conn, days)
             cells = judge_cells(calls)
             proven = [c for c in cells if c.status == "proven"]
             conn.execute(

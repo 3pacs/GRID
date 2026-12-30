@@ -864,6 +864,10 @@ class SchwabOptionsClient:
                 "calls": list(page["calls"]), "puts": list(page["puts"]),
                 "quote": dict(chain["quote"])}
 
+    def downloaded_expirations(self, ticker: str) -> list[int]:
+        """Every expiry in ``ticker``'s download, those past ``max_expirations`` included. Requests nothing."""
+        return list(self._chain["expirations"]) if self._ticker == ticker and self._chain is not None else []
+
     def get_options(self, ticker: str, expiry_ts: int | None = None) -> Any:
         self.last_no_chain = False
         if self._stopped is not None:

@@ -583,7 +583,7 @@ jobs:
           TESTING: "true"
         run: |
           set -o pipefail
-          python -m pytest tests/test_options_append_only_pg.py -q -rA | tee /tmp/grid-options-append-only-pg.txt
+          python -m pytest tests/test_options_append_only_pg.py tests/test_options_long_expiry_pg.py -q -rA | tee /tmp/grid-options-append-only-pg.txt
           if grep -q "SKIPPED" /tmp/grid-options-append-only-pg.txt; then
             echo "::error::Options append-only PostgreSQL contract was skipped"
             exit 1
