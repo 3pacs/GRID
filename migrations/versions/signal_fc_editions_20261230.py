@@ -1,7 +1,7 @@
 """Create ``signal_forecast_editions`` and ``signal_forecast_edition_values``.
 
 Revision ID: signal_fc_editions_20261230
-Revises: confidence_admin_cells_20261229
+Revises: risk_real_cap_20261229
 
 Why
 ---
@@ -25,7 +25,7 @@ downgrade() drops both tables.
 from alembic import op
 
 revision = "signal_fc_editions_20261230"
-down_revision = "confidence_admin_cells_20261229"
+down_revision = "risk_real_cap_20261229"
 branch_labels = None
 depends_on = None
 
