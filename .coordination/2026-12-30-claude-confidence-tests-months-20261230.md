@@ -1,0 +1,4 @@
+- 2026-12-30 claude, branch `claude/confidence-tests-months-20261230`, base `d6ea0b82`. Tests only.
+  - Why: `test_a_small_cell_is_stored_and_served_without_a_number` seeded one expiry per 30 days back from today and expected four expiry months. On 2026-12-30 two of them fall in October, so it reads "3 of 6" and "PostgreSQL tests (skipped by the suite)" fails on every pull request that runs that day. The same happens on 21 days of the next 365.
+  - Change: `_seed` places each expiry on the 15th, one calendar month apart.
+  - Checked: the test fails on main at `d6ea0b82` on 2026-12-30 and passes here. No assertion changed.
