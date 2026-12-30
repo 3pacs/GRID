@@ -1061,8 +1061,22 @@ def _score_timesfm_consensus(engine: Engine, accuracy: float) -> dict:
         total = summary.get("total_forecasted", 0)
         if total == 0:
             return _verdict("timesfm_consensus", "TimesFM Signal Consensus",
-                0, 0, "no forecasts", "", "No TimesFM forecasts available. Run forecast cycle first.",
+                0, 0, "no forecasts", "",
+                "UNKNOWN: no current TimesFM forecasts, so this model has no data and no vote.",
                 status="no_data", historical_accuracy=accuracy)
+
+        # Which run these forecasts came from, and how many signals it could not
+        # forecast. A partial run still votes, but says so.
+        edition = summary["edition"]
+        eligible = summary["eligible"]
+        partial = summary["partial"]
+        receipt = {
+            **edition,
+            "eligible_now": eligible,
+            "forecasted": total,
+            "without_forecast": len(summary["without_forecast"]),
+            "partial": partial,
+        }
 
         consensus = summary.get("consensus", "MIXED")
         up_pct = summary.get("up_pct", 50)
@@ -1103,10 +1117,13 @@ def _score_timesfm_consensus(engine: Engine, accuracy: float) -> dict:
         volume_conf = min(20, total / 5)
         confidence = band_conf + volume_conf + (accuracy * 15)
 
-        return _verdict(
+        verdict = _verdict(
             "timesfm_consensus", "TimesFM Signal Consensus",
             score, confidence,
-            data_point=f"{total} signals: {up_pct:.0f}% UP, {down_pct:.0f}% DOWN",
+            data_point=(
+                f"{total} of {eligible} eligible signals{' (partial)' if partial else ''}: "
+                f"{up_pct:.0f}% UP, {down_pct:.0f}% DOWN"
+            ),
             threshold=">60% UP = bullish, >60% DOWN = bearish, else mixed",
             reasoning=(
                 f"TimesFM forecasts {total} signals 30 days ahead. "
@@ -1114,10 +1131,16 @@ def _score_timesfm_consensus(engine: Engine, accuracy: float) -> dict:
                 f"Consensus: {consensus}. "
                 f"Equity signals avg {equity_net:+.1f}% expected move. "
                 + ("Rising volatility signals detected — adds uncertainty. " if vol_up > vol_down else "")
-                + "This is the only FORWARD-LOOKING model in the scorer."
+                + (f"{receipt['without_forecast']} eligible signals have no forecast. " if partial else "")
+                + f"Forecast run {edition['id']}, method {edition['method']}, "
+                f"data read {edition['read_started_at']}. "
+                "This is the only FORWARD-LOOKING model in the scorer."
             ),
+            data_age_hours=edition["age_hours"],
             historical_accuracy=accuracy,
         )
+        verdict["receipt"] = receipt
+        return verdict
     except Exception as exc:
         log.debug("TimesFM consensus scorer error: {e}", e=str(exc))
         return _verdict("timesfm_consensus", "TimesFM Signal Consensus",
@@ -3246,6 +3269,7 @@ def snapshot_thesis(engine: Engine, thesis: dict[str, Any]) -> int | None:
                 "data_point": m["data_point"],
                 "reasoning": m["reasoning"],
                 "status": m["status"],
+                **({"receipt": m["receipt"]} if "receipt" in m else {}),
             }
 
         top_risk_limit = globals().get("TOP_RISK_FACTORS_LIMIT", 3)

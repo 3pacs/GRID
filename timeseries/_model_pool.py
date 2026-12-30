@@ -56,14 +56,17 @@ def get_timesfm_model(
 
         _model = model
         _model_version = version
-        _model_context = context_len
+        # What the library compiled, not what was asked for: v2.5 caps the
+        # context and rounds it up to whole patches.
+        config = getattr(model, "forecast_config", None)
+        _model_context = config.max_context if config is not None else context_len
         log.info("Shared TimesFM loaded: {v}", v=version)
 
         return _model, _model_version
 
 
 def loaded_context_length() -> int | None:
-    """The context length the shared model was loaded with, None before a load.
+    """The context length the shared model really uses, None before a load.
 
     Later callers get the same model whatever context they ask for.
     """

@@ -352,15 +352,21 @@ _EDITION_KEY = {
 
 
 def _current_edition(conn: Connection, max_age_hours: int) -> dict[str, Any] | None:
-    """The newest edition of the current method, or None when it is too old."""
+    """The current method's edition with the newest inputs, None when too old.
+
+    Two runs can finish out of order, so editions rank and age by when they
+    started reading, not by when they were stored. Times after now are refused.
+    """
     row = conn.execute(text("""
         SELECT id, generated_at, input_as_of, read_started_at, read_finished_at,
-               EXTRACT(EPOCH FROM NOW() - generated_at) / 3600, withheld
+               EXTRACT(EPOCH FROM NOW() - read_started_at) / 3600, withheld,
+               eligible_features, forecast_features
         FROM signal_forecast_editions
         WHERE input_method = :method AND model_version = :model
           AND context_length = :context AND horizon = :horizon
-          AND generated_at > NOW() - make_interval(hours => :max_age)
-        ORDER BY generated_at DESC, id DESC LIMIT 1
+          AND read_started_at > NOW() - make_interval(hours => :max_age)
+          AND read_finished_at <= NOW() AND generated_at <= NOW()
+        ORDER BY read_started_at DESC, id DESC LIMIT 1
     """), {**_EDITION_KEY, "max_age": max_age_hours}).fetchone()
     if row is None:
         return None
@@ -368,6 +374,7 @@ def _current_edition(conn: Connection, max_age_hours: int) -> dict[str, Any] | N
         "id": row[0], "generated_at": row[1], "input_as_of": row[2],
         "read_started_at": row[3], "read_finished_at": row[4],
         "age_hours": float(row[5]), "withheld": row[6],
+        "eligible_features": row[7], "forecast_features": row[8],
     }
 
 
@@ -517,6 +524,7 @@ def get_forecast_summary(engine: Engine) -> dict[str, Any]:
     - Average expected move by family
     - Overall market direction from signal consensus
     - ``without_forecast``: each eligible feature that has none, and why
+    - ``partial``: True when any eligible feature has none
 
     With no usable edition, ``total_forecasted`` is 0, the percentages are None
     and the consensus is UNKNOWN. The thesis scorer reports that as "no data".
@@ -568,10 +576,16 @@ def get_forecast_summary(engine: Engine) -> dict[str, Any]:
         "up_pct": None if up_pct is None else round(up_pct, 1),
         "down_pct": None if down_pct is None else round(down_pct, 1),
         "families": families,
+        "eligible": len(rows),
         "without_forecast": without,
+        "partial": bool(without),
         "edition": None if edition is None else {
             "id": edition["id"],
             **_EDITION_KEY,
+            "eligible_features": edition["eligible_features"],
+            "forecast_features": edition["forecast_features"],
+            "withheld_features": len(edition["withheld"]),
+            "age_hours": round(edition["age_hours"], 1),
             "input_as_of": edition["input_as_of"].isoformat(),
             "read_started_at": edition["read_started_at"].isoformat(),
             "read_finished_at": edition["read_finished_at"].isoformat(),

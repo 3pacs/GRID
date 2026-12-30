@@ -13,8 +13,11 @@ The forecasts come from a stand-in model. Skips without PostgreSQL
 from __future__ import annotations
 
 import importlib.util
+import sys
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import numpy as np
@@ -315,7 +318,7 @@ def test_a_fresh_edition_is_not_repeated_and_an_old_one_is_not_used(db, model):
     assert timesfm_service.forecast_signals(db) == []
     assert model.runs == 1
     with db.begin() as conn:
-        conn.execute(text("UPDATE signal_forecast_editions SET generated_at = NOW() - INTERVAL '25 hours'"))
+        conn.execute(text("UPDATE signal_forecast_editions SET read_started_at = NOW() - INTERVAL '25 hours'"))
     assert timesfm_service.get_forecast_summary(db)["consensus"] == "UNKNOWN"
     assert timesfm_service.get_forecast(db, "a_full") is None
 
@@ -346,3 +349,66 @@ def test_a_non_finite_forecast_is_withheld_not_flat(db, model, monkeypatch):
     summary = timesfm_service.get_forecast_summary(db)
     assert summary["total_forecasted"] == 0
     assert summary["without_forecast"] == {"a_full": "the model returned a non-finite forecast"}
+
+
+def test_older_inputs_stored_later_do_not_win(db, model, monkeypatch):
+    """Hermes and the cron job can overlap: the first to read may be the last to store."""
+    _long(db, "a_full")
+    timesfm_service.forecast_signals(db)
+    newest = timesfm_service.get_forecast_summary(db)["edition"]["id"]
+    late = timesfm_service._extract_signals(db)
+    early = late.read_started_at - timedelta(hours=1)
+    slow = replace(late, read_started_at=early, read_finished_at=early)
+    monkeypatch.setattr(timesfm_service, "_extract_signals", lambda *a, **k: slow)
+    monkeypatch.setattr(model, "factor", 0.5)
+    timesfm_service.forecast_signals(db, force=True)
+    summary = timesfm_service.get_forecast_summary(db)
+    assert _count(db, "signal_forecast_editions") == 2
+    assert (summary["edition"]["id"], summary["up_pct"]) == (newest, 100.0)
+
+
+def test_age_counts_from_the_read_not_from_the_store(db, model):
+    _long(db, "a_full")
+    timesfm_service.forecast_signals(db)
+    with db.begin() as conn:
+        conn.execute(text("UPDATE signal_forecast_editions SET read_started_at = NOW() - INTERVAL '5 hours', "
+                          "generated_at = NOW()"))
+    assert timesfm_service.get_forecast(db, "a_full")["age_hours"] == 5.0
+    assert len(timesfm_service.forecast_signals(db)) == 1
+
+
+@pytest.mark.parametrize("column", ["read_finished_at", "generated_at"])
+def test_an_edition_from_the_future_is_refused(db, model, column):
+    _long(db, "a_full")
+    timesfm_service.forecast_signals(db)
+    with db.begin() as conn:
+        conn.execute(text(f"UPDATE signal_forecast_editions SET {column} = NOW() + INTERVAL '1 hour'"))
+    assert timesfm_service.get_forecast_summary(db)["consensus"] == "UNKNOWN"
+
+
+def test_the_thesis_verdict_names_its_run_and_what_is_missing(db, model):
+    _long(db, "a_full")
+    timesfm_service.forecast_signals(db)
+    whole = _score_timesfm_consensus(db, 0.5)
+    assert whole["data_point"] == "1 of 1 eligible signals: 100% UP, 0% DOWN"
+    assert whole["receipt"]["partial"] is False
+
+    _feature(db, "no_rows")
+    timesfm_service.forecast_signals(db, force=True)
+    part = _score_timesfm_consensus(db, 0.5)
+    assert part["data_point"] == "1 of 2 eligible signals (partial): 100% UP, 0% DOWN"
+    assert (part["status"], part["score"]) == ("active", whole["score"])
+    receipt = part["receipt"]
+    assert (receipt["eligible_features"], receipt["forecast_features"], receipt["withheld_features"]) == (2, 1, 1)
+    assert (receipt["method"], receipt["model"]) == (timesfm_service.INPUT_METHOD, timesfm_service.MODEL_VERSION)
+    assert receipt["read_started_at"] <= receipt["read_finished_at"]
+
+
+def test_the_pool_reports_the_context_the_library_compiled(monkeypatch):
+    loaded = SimpleNamespace(forecast_config=SimpleNamespace(max_context=1024))
+    for name in ("_model", "_model_version", "_model_context"):
+        monkeypatch.setattr(_model_pool, name, None)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(set_float32_matmul_precision=lambda _p: None))
+    monkeypatch.setattr(_model_pool, "_try_load_v25", lambda *a: (loaded, timesfm_service.MODEL_VERSION))
+    _model_pool.get_timesfm_model(context_len=1000)
+    assert _model_pool.loaded_context_length() == 1024

@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS signal_forecast_editions (
 
 EDITIONS_INDEX = """
 CREATE INDEX IF NOT EXISTS ix_signal_forecast_editions_method
-    ON signal_forecast_editions (input_method, generated_at DESC)
+    ON signal_forecast_editions (input_method, read_started_at DESC)
 """
 
 VALUES = """
