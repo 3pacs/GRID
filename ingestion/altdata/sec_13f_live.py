@@ -37,6 +37,13 @@ A stored quarter is read again only when EDGAR lists an amendment that was
 filed after what is stored, and only among the filer's newest
 ``_AMENDMENT_RECHECK_QUARTERS`` quarters.
 
+A stored row is deleted in one case: a restatement of its quarter, read in
+full, no longer lists the position (``SEC13FLiveIngestor._rows_to_remove``).
+Only rows of that filer, that quarter and this source are deleted, and each is
+copied to ``institutional_holdings_replaced`` first, in the transaction that
+writes the restated quarter. When it is not certain that the restatement drops
+a row, the whole stored quarter stays as it is and is reported as withheld.
+
 The writer uses ``source='sec_13f_live'`` so rows produced here can be
 distinguished from the hand-curated bootstrap rows
 (``source='sec_13f_curated'``).
@@ -58,6 +65,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import date
 from datetime import datetime as _datetime
+from datetime import timezone
 from itertools import chain
 from typing import Any, Iterable, Iterator
 
@@ -65,6 +73,7 @@ import requests
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from ingestion.altdata import institutional_flows as _flows_13f
 from ingestion.altdata.value_unit_13f import ValueUnit, in_dollars, settle_value_unit
@@ -88,6 +97,11 @@ _EDGAR_RATE_DELAY: float = 0.15
 # submissions index is fetched anyway. A pending amendment costs 2 requests
 # for its cover page and about 3 for each filing the quarter is made of.
 _AMENDMENT_RECHECK_QUARTERS: int = 4
+
+# A restatement that drops more than this share of the stored rows is left for a
+# person to look at. A filer can tick "restatement" on an amendment that lists
+# only its additions, and nothing in the filing would show it.
+_MOST_ROWS_A_RESTATEMENT_REMOVES: float = 0.5
 
 # ── Filer universe ────────────────────────────────────────────────────────────
 #
@@ -242,6 +256,10 @@ class LatestFiling:
             were filed on or after this quarter's filing, so any of them may
             amend it. ``latest_quarter`` in each is the newest quarter on file
             when it was filed.
+        restated_on: Filing date of the restatement a settled quarter stands
+            on. ``None`` when it stands on an original filing.
+        declares_omissions: A cover page of the settled quarter says that
+            positions were left out for confidential treatment.
     """
 
     accession: str
@@ -250,6 +268,8 @@ class LatestFiling:
     form: str
     quarter_filings: tuple[dict[str, Any], ...] = field(default=(), compare=False)
     undated_amendments: tuple[dict[str, Any], ...] = field(default=(), compare=False)
+    restated_on: date | None = field(default=None, compare=False)
+    declares_omissions: bool = field(default=False, compare=False)
 
 
 def _index_entry(filing: LatestFiling) -> dict[str, Any]:
@@ -405,8 +425,19 @@ _UPSERT_SQL = text(
         shares_held = EXCLUDED.shares_held,
         value_usd   = EXCLUDED.value_usd,
         cusip       = EXCLUDED.cusip,
-        filed_date  = EXCLUDED.filed_date,
-        source      = EXCLUDED.source
+        filed_date  = EXCLUDED.filed_date
+    WHERE institutional_holdings.cik = EXCLUDED.cik
+      AND institutional_holdings.source = 'sec_13f_live'
+    """
+)
+# The unique key names neither the filer nor the source, so another filer's row or
+# a curated one can hold it. Such a row is never this writer's to change: the upsert
+# above skips it, and this finds it first.
+HELD_ELSEWHERE_SQL = text(
+    """
+    SELECT ticker FROM institutional_holdings
+    WHERE holder_name = :holder_name AND report_date = :report_date
+      AND (COALESCE(cik, '') <> :cik OR COALESCE(source, '') <> 'sec_13f_live')
     """
 )
 
@@ -452,15 +483,40 @@ _STORED_FILED_DATE_SQL = text(
     WHERE cik = :cik AND report_date = :report_date AND source = 'sec_13f_live'
     """
 )
-_STORED_TICKERS_SQL = text(
-    """
-    SELECT DISTINCT ticker FROM institutional_holdings
+_STORED_ROWS = """
+    SELECT id, ticker, cusip, filed_date FROM institutional_holdings
     WHERE cik = :cik AND report_date = :report_date AND source = 'sec_13f_live'
+    ORDER BY id
+    """
+_STORED_ROWS_SQL, _STORED_ROWS_LOCKED_SQL = text(_STORED_ROWS), text(_STORED_ROWS + " FOR UPDATE")
+
+# Removing one row a restatement dropped. The copy is made from the stored row
+# itself, and the delete finds nothing to delete unless that copy is there. Both
+# name the filer, the quarter and the source again beside the id.
+# ``people_events_pipeline/readonly.py`` recognises these copies by the prefix.
+REMOVAL_RUN_PREFIX: str = "13f-live-"
+_ARCHIVE_REMOVED_SQL = text(
+    """
+    INSERT INTO institutional_holdings_replaced
+        (run_id, row_id, change, cik, report_date, holder_name, ticker, cusip,
+         shares_held, value_usd, filed_date, source, created_at, replaced_at)
+    SELECT :run_id, id, 'deleted', cik, report_date, holder_name, ticker, cusip,
+           shares_held, value_usd, filed_date, source, created_at, :replaced_at
+    FROM institutional_holdings
+    WHERE id = :id AND cik = :cik AND report_date = :report_date AND source = 'sec_13f_live'
+    """
+)
+_DELETE_ARCHIVED_SQL = text(
+    """
+    DELETE FROM institutional_holdings
+    WHERE id = :id AND cik = :cik AND report_date = :report_date AND source = 'sec_13f_live'
+      AND EXISTS (SELECT 1 FROM institutional_holdings_replaced r
+                  WHERE r.run_id = :run_id AND r.row_id = institutional_holdings.id AND r.change = 'deleted')
     """
 )
 
 
-# Rename-collision guard for ``_upsert_positions`` (same fix, write side).
+# Rename-collision guard for ``_write_quarter`` (same fix, write side).
 # Even with continuity keyed on ``cik``, a write must never be allowed to
 # create a *second* holder_name key for a ``(cik, report_date)`` that
 # already has rows under a different name -- that unique index still can't
@@ -475,6 +531,27 @@ _EXISTING_HOLDER_NAMES_SQL = text(
     WHERE cik = :cik AND report_date = :report_date AND source = 'sec_13f_live'
     """
 )
+
+
+def _named(tickers: Iterable[str]) -> str:
+    """The first ten tickers, for a log line."""
+    names = sorted(tickers)
+    return ", ".join(names[:10]) + (", ..." if len(names) > 10 else "")
+
+
+@dataclass(frozen=True)
+class QuarterWrite:
+    """What writing one quarter did.
+
+    Attributes:
+        rows: Rows upserted.
+        removed: Tickers whose stored row was archived and deleted.
+        kept: Why nothing was written and the stored rows stay, if so.
+    """
+
+    rows: int = 0
+    removed: tuple[str, ...] = ()
+    kept: str | None = None
 
 
 @dataclass
@@ -504,6 +581,9 @@ class FilerResult:
         option_lines: Put and call lines left out of those filings' rows.
         unpriced: One line per quarter stored with rows that have shares and no
             value, because the value unit of a filing is unsettled.
+        rows_removed: Stored rows archived and deleted because a restatement
+            no longer lists them.
+        removed: One line per quarter such rows were deleted from.
     """
 
     filer: Filer
@@ -517,6 +597,8 @@ class FilerResult:
     withheld: list[str] = field(default_factory=list)
     option_lines: int = 0
     unpriced: list[str] = field(default_factory=list)
+    rows_removed: int = 0
+    removed: list[str] = field(default_factory=list)
 
 
 # ── Orchestrator ─────────────────────────────────────────────────────────────
@@ -533,11 +615,13 @@ class _FilingReader(_flows_13f.InstitutionalFlowsPuller):
     checked first (``value_unit_13f``), before a supplement is compared with or
     added to the filing it supplements: one can be settled and the other not.
 
-    ``units`` keeps the unit found for each accession read.
+    ``units`` keeps the unit found for each accession read, ``omissions`` the
+    accessions whose cover page declares confidential omissions.
     """
 
     def __init__(self) -> None:
         self.units: dict[str, ValueUnit] = {}
+        self.omissions: set[str] = set()
 
     def _fetch_13f_filing(self, cik: str, filing: dict[str, Any]) -> _flows_13f.FilingSnapshot:
         snapshot = super()._fetch_13f_filing(cik, filing)
@@ -559,6 +643,8 @@ class _FilingReader(_flows_13f.InstitutionalFlowsPuller):
         snapshot = self._read_filing_snapshot(cik, entry)
         if not snapshot.complete:
             return str(snapshot.evidence.get("supplement_reason") or snapshot.status)
+        if snapshot.evidence.get("confidential_omitted") is True:
+            self.omissions.add(entry["accession"])
         return [
             {
                 "name_of_issuer": h["name"],
@@ -577,14 +663,17 @@ class _FilingReader(_flows_13f.InstitutionalFlowsPuller):
 class SEC13FLiveIngestor:
     """Pull live 13F-HR filings and upsert into ``institutional_holdings``."""
 
-    def __init__(self, engine: Engine, cusip_map: CusipTickerMap | None = None) -> None:
+    def __init__(self, engine: Engine, cusip_map: CusipTickerMap | None = None, dry_run: bool = False) -> None:
         """Initialise the ingestor.
 
         Parameters:
             engine: SQLAlchemy engine bound to the GRID database.
             cusip_map: Optional pre-built CUSIP map. Created lazily if ``None``.
+            dry_run: Read EDGAR and the database and decide as usual, but only
+                report what would be written and removed. Takes no lock.
         """
         self._engine = engine
+        self._dry_run = dry_run
         self._cusip_map = cusip_map or CusipTickerMap()
 
     def run(
@@ -626,8 +715,11 @@ class SEC13FLiveIngestor:
         ok = sum(1 for r in results if r.status == "ok")
         rows = sum(r.rows_written for r in results)
         log.info(
-            "SEC 13F live ingestor complete — {ok}/{tot} filers ok, {r} rows written, {w} quarters withheld",
-            ok=ok, tot=len(results), r=rows, w=sum(len(r.withheld) for r in results),
+            "SEC 13F live ingestor complete{dry} — {ok}/{tot} filers ok, {r} rows written, "
+            "{x} rows removed by restatements, {w} quarters withheld",
+            dry=" (dry run, nothing changed)" if self._dry_run else "",
+            ok=ok, tot=len(results), r=rows, x=sum(r.rows_removed for r in results),
+            w=sum(len(r.withheld) for r in results),
         )
         return results
 
@@ -738,6 +830,11 @@ class SEC13FLiveIngestor:
             filing_date=date.fromisoformat(standing["filing_date"]),
             report_date=filing.report_date,
             form=standing["form"],
+            restated_on=(
+                date.fromisoformat(selected[0]["filing_date"])
+                if selected[0].get("amendment_type") == "RESTATEMENT" else None
+            ),
+            declares_omissions=standing["accession"] in reader.omissions,
         )
         return settled, lines
 
@@ -787,18 +884,74 @@ class SEC13FLiveIngestor:
             ).scalar()
         return _flows_13f._parse_13f_date(value) or date.min
 
-    def _stored_but_not_in(
-        self, filer: Filer, report_date: date, matched: list[tuple[dict[str, Any], str]],
-    ) -> list[str]:
-        """Tickers stored for the quarter that ``matched`` does not hold."""
-        with self._engine.connect() as conn:
-            stored = {
-                row[0]
-                for row in conn.execute(
-                    _STORED_TICKERS_SQL, {"cik": filer.cik, "report_date": report_date}
-                )
-            }
-        return sorted(stored - {ticker for _pos, ticker in matched})
+    @staticmethod
+    def _rows_to_remove(
+        stored: list[dict[str, Any]], filing: LatestFiling, held: set[str], lines: list[dict[str, Any]],
+        unresolved: list[dict[str, Any]],
+    ) -> list[dict[str, Any]] | str:
+        """The stored rows ``filing`` drops, or why the stored quarter must stay.
+
+        ``held`` are the tickers ``filing`` holds, ``lines`` its share lines and
+        ``unresolved`` those of them without a known ticker. A row is dropped
+        only by a restatement that was filed no earlier than the row's own
+        filing and that does not list the row's CUSIP. A missing ticker alone is
+        no proof: the CUSIP map can have changed since the row was stored.
+
+        A stored row from a later filing than ``filing`` keeps the whole quarter,
+        also when ``filing`` holds its ticker: another writer stored a newer
+        version while this one was being read.
+        """
+        gone = [row for row in stored if row["ticker"] not in held]
+        filed = {row["ticker"]: _flows_13f._parse_13f_date(row["filed_date"]) for row in stored}
+        newer = [ticker for ticker, day in filed.items() if day is not None and day > filing.filing_date]
+        if newer:
+            return f"{_named(newer)} stored from a later filing than {filing.accession} of {filing.filing_date}"
+        if not gone:
+            return []
+
+        def kept(why: str) -> str:
+            return (f"{filing.accession} leaves out {len(gone)} stored ticker(s) "
+                    f"({_named(row['ticker'] for row in gone)}); {why}, so no row is deleted")
+
+        if filing.restated_on is None:
+            return kept("the quarter does not stand on a restatement")
+        if filing.declares_omissions:
+            return kept("a cover page says positions were left out for confidential treatment")
+        if not held:
+            return kept("it has no share line with a known ticker")
+        undated = [ticker for ticker, day in filed.items() if day is None]
+        if undated:
+            return kept(f"{_named(undated)} stored without a filing date, so may be from a later filing")
+        later = [row["ticker"] for row in gone if filed[row["ticker"]] > filing.restated_on]
+        if later:
+            return kept(f"{_named(later)} may be from a filing after the restatement of {filing.restated_on}")
+        cusips = {row["ticker"]: (row["cusip"] or "").strip().upper() for row in gone}
+        listed = {str(line.get("cusip") or "").strip().upper() for line in lines}
+        # The first six characters name the issuer: a line of the same issuer
+        # that the map can't name may be the same position.
+        unnamed = {str(line.get("cusip") or "").strip().upper()[:6] for line in unresolved}
+        unsure = [t for t, cusip in cusips.items() if not cusip or cusip in listed or cusip[:6] in unnamed]
+        if unsure:
+            return kept(f"{_named(unsure)} may still be in it under another ticker")
+        if len(gone) > _MOST_ROWS_A_RESTATEMENT_REMOVES * len(stored):
+            return kept(f"that is {len(gone)} of {len(stored)} stored rows, too many to remove unseen")
+        return gone
+
+    @staticmethod
+    def _remove_rows(conn: Connection, filer: Filer, filing: LatestFiling, rows: list[dict[str, Any]]) -> None:
+        """Copy ``rows`` to the archive and delete them, inside the caller's transaction.
+
+        Raises:
+            RuntimeError: a row was not copied, or not deleted, exactly once.
+        """
+        now = _datetime.now(timezone.utc)
+        run_id = f"{REMOVAL_RUN_PREFIX}{filing.accession}-{now:%Y%m%dT%H%M%SZ}"
+        for row in rows:
+            key = {"id": row["id"], "cik": filer.cik, "report_date": filing.report_date, "run_id": run_id}
+            if conn.execute(_ARCHIVE_REMOVED_SQL, {**key, "replaced_at": now}).rowcount != 1:
+                raise RuntimeError(f"{row['ticker']} of {filer.cik} {filing.report_date} was not archived")
+            if conn.execute(_DELETE_ARCHIVED_SQL, key).rowcount != 1:
+                raise RuntimeError(f"{row['ticker']} of {filer.cik} {filing.report_date} was not deleted")
 
     def _process_filer(self, filer: Filer, verbose: bool = False) -> FilerResult:
         """Process a single filer end-to-end.
@@ -815,10 +968,11 @@ class SEC13FLiveIngestor:
 
         A stored quarter is read again when EDGAR lists an amendment later
         than what is stored, among the filer's newest
-        ``_AMENDMENT_RECHECK_QUARTERS`` quarters. This writer never deletes a
-        row. So an amended quarter that no longer holds a stored ticker is
-        withheld and named: writing the rest would leave the removed position
-        standing beside it. The stored rows stay as they were.
+        ``_AMENDMENT_RECHECK_QUARTERS`` quarters. A stored ticker that a
+        restatement no longer lists is archived and deleted with that write
+        (``_rows_to_remove``). An amended quarter that lacks a stored ticker for
+        any other reason is withheld and named: writing the rest would leave
+        that position standing beside it. The stored rows stay as they were.
         """
         log.info("13F: {k} (CIK={c})", k=filer.key, c=filer.cik)
 
@@ -851,6 +1005,8 @@ class SEC13FLiveIngestor:
         option_lines = 0
         withheld: list[str] = []
         unpriced: list[str] = []
+        removed: list[str] = []
+        rows_removed = 0
         covers: dict[str, tuple[str | None, str, date | None]] = {}
         last_filing = filings[0]
         reader = _FilingReader()
@@ -894,24 +1050,35 @@ class SEC13FLiveIngestor:
             # The table cannot say that a row is an option, so it is left out.
             shares = [pos for pos in positions if not pos.get("put_call")]
             matched: list[tuple[dict[str, Any], str]] = []
+            unresolved: list[dict[str, Any]] = []
             for pos in shares:
                 ticker = self._cusip_map.lookup(pos.get("cusip", ""))
                 if ticker:
                     matched.append((pos, ticker))
+                else:
+                    unresolved.append(pos)
+            if verbose:
+                log.info(
+                    "  -> {n} positions, {m} resolved to ticker",
+                    n=len(shares), m=len(matched),
+                )
 
-            if filing.report_date in stored_filed:
-                gone = self._stored_but_not_in(filer, filing.report_date, matched)
-                if gone:
-                    why = (
-                        f"{filing.accession} leaves out {len(gone)} stored ticker(s) "
-                        f"({', '.join(gone[:10])}{', ...' if len(gone) > 10 else ''}); no row is deleted"
-                    )
-                    log.warning(
-                        "13F CIK={c}: keeping the stored rows of report={r} ({w})",
-                        c=filer.cik, r=filing.report_date, w=why,
-                    )
-                    withheld.append(f"{filing.report_date}: {why}")
-                    continue
+            stored_before = filing.report_date in stored_filed
+            try:
+                write = self._write_quarter(filer, filing, matched, unresolved)
+            except (SQLAlchemyError, RuntimeError) as exc:
+                if not stored_before and isinstance(exc, SQLAlchemyError):
+                    raise
+                # Rolled back. The filer's later quarters can still be written.
+                log.exception("13F CIK={c}: report={r} was not rewritten", c=filer.cik, r=filing.report_date)
+                write = QuarterWrite(kept=f"{filing.accession} could not be written ({type(exc).__name__}: {exc})")
+            if write.kept:
+                log.warning(
+                    "13F CIK={c}: keeping the stored rows of report={r} ({w})",
+                    c=filer.cik, r=filing.report_date, w=write.kept,
+                )
+                withheld.append(f"{filing.report_date}: {write.kept}")
+                continue
 
             processed += 1
             positions_total += len(shares)
@@ -920,13 +1087,11 @@ class SEC13FLiveIngestor:
             if not positions:
                 continue
 
-            if verbose:
-                log.info(
-                    "  -> {n} positions, {m} resolved to ticker",
-                    n=len(shares), m=len(matched),
-                )
-
-            written = self._upsert_positions(filer, filing, matched)
+            written = write.rows
+            if write.removed:
+                rows_removed += len(write.removed)
+                removed.append(
+                    f"{filing.report_date}: {len(write.removed)} rows not in {filing.accession} ({_named(write.removed)})")
             missing = {ticker for pos, ticker in matched if pos.get("value") is None}
             if written and missing:
                 unpriced.append(f"{filing.report_date}: {len(missing)} of {written} rows ({filing.accession})")
@@ -958,15 +1123,29 @@ class SEC13FLiveIngestor:
             withheld=withheld,
             option_lines=option_lines,
             unpriced=unpriced,
+            rows_removed=rows_removed,
+            removed=removed,
         )
 
-    def _upsert_positions(
+    def _write_quarter(
         self,
         filer: Filer,
         filing: LatestFiling,
         matched: list[tuple[dict[str, Any], str]],
-    ) -> int:
-        """Upsert matched positions into ``institutional_holdings``.
+        unresolved: Iterable[dict[str, Any]] = (),
+    ) -> QuarterWrite:
+        """Put a quarter's positions into ``institutional_holdings``, in one transaction.
+
+        ``matched`` are the share lines with a ticker, ``unresolved`` those
+        without. What is stored is read under the quarter's lock, so rows that
+        another writer put there meanwhile are seen. A stored row that is not in
+        ``matched`` is archived and deleted when ``_rows_to_remove`` says the
+        filing dropped it. Otherwise nothing is written. Nothing is written
+        either when a row of another filer or source holds a key it needs.
+
+        Raises:
+            RuntimeError: a row could not be archived, deleted or written. The
+                transaction is rolled back.
 
         Within a single filing the same ticker can appear multiple times
         (e.g. one row per share class). We aggregate shares and value
@@ -1006,51 +1185,48 @@ class SEC13FLiveIngestor:
             else:
                 bucket["value_usd"] += int(pos["value"])
 
-        if not agg:
-            return 0
-
-        with self._engine.connect() as conn:
-            existing_names = {
-                row[0]
-                for row in conn.execute(
-                    _EXISTING_HOLDER_NAMES_SQL,
-                    {"cik": filer.cik, "report_date": filing.report_date},
-                )
-                if row[0] is not None
-            }
-        conflicting = existing_names - {filer.display_name}
-        if conflicting:
-            log.error(
-                "13F rename collision: CIK={c} report_date={r} already has "
-                "institutional_holdings rows under {old} but the verified "
-                "filer map says {new!r}. Refusing to write under the new "
-                "name -- run the one-time relabel "
-                "(grid-svr:/home/grid/backups/gd0_decisions_20260928/"
-                "relabel_13f_holders.sh) first, then re-run this filer.",
-                c=filer.cik, r=filing.report_date,
-                old=sorted(conflicting), new=filer.display_name,
-            )
-            return 0
-
         rows_written = 0
         with self._engine.begin() as conn:
-            lock_quarter(conn, filer.cik, filing.report_date)
-            # The caller looked for these before the lock. The quarter may have
-            # been replaced since; writing now would leave them standing beside it.
-            gone = {
-                row[0]
-                for row in conn.execute(
-                    _STORED_TICKERS_SQL, {"cik": filer.cik, "report_date": filing.report_date}
+            if not self._dry_run:
+                lock_quarter(conn, filer.cik, filing.report_date)
+            key = {"cik": filer.cik, "report_date": filing.report_date}
+            existing_names = {row[0] for row in conn.execute(_EXISTING_HOLDER_NAMES_SQL, key) if row[0] is not None}
+            conflicting = existing_names - {filer.display_name}
+            if conflicting and agg:
+                log.error(
+                    "13F rename collision: CIK={c} report_date={r} already has "
+                    "institutional_holdings rows under {old} but the verified "
+                    "filer map says {new!r}. Refusing to write under the new "
+                    "name -- run the one-time relabel "
+                    "(grid-svr:/home/grid/backups/gd0_decisions_20260928/"
+                    "relabel_13f_holders.sh) first, then re-run this filer.",
+                    c=filer.cik, r=filing.report_date,
+                    old=sorted(conflicting), new=filer.display_name,
                 )
-            } - set(agg)
+                return QuarterWrite(kept=f"its rows are stored under another holder name ({_named(conflicting)})")
+
+            elsewhere = set(agg).intersection(
+                conn.execute(HELD_ELSEWHERE_SQL, {**key, "holder_name": filer.display_name}).scalars())
+            if elsewhere:
+                return QuarterWrite(kept=(
+                    f"another filer or source holds the holder name, ticker and date of {len(elsewhere)} "
+                    f"row(s) of {filing.accession} ({_named(elsewhere)})"))
+
+            row_locks = conn.dialect.name == "postgresql" and not self._dry_run
+            stored = [dict(row) for row in conn.execute(
+                _STORED_ROWS_LOCKED_SQL if row_locks else _STORED_ROWS_SQL, key).mappings()]
+            unresolved = list(unresolved)
+            gone = self._rows_to_remove(
+                stored, filing, set(agg), [pos for pos, _ticker in matched] + unresolved, unresolved)
+            if isinstance(gone, str):
+                return QuarterWrite(kept=gone)
+            removed = tuple(sorted(row["ticker"] for row in gone))
+            if self._dry_run:
+                return QuarterWrite(rows=len(agg), removed=removed)
             if gone:
-                log.warning(
-                    "13F CIK={c}: report={r} changed while it was read ({n} other stored tickers); nothing written",
-                    c=filer.cik, r=filing.report_date, n=len(gone),
-                )
-                return 0
+                self._remove_rows(conn, filer, filing, gone)
             for bucket in agg.values():
-                conn.execute(
+                upserted = conn.execute(
                     _UPSERT_SQL,
                     {
                         "cik": filer.cik,
@@ -1063,8 +1239,17 @@ class SEC13FLiveIngestor:
                         "filed_date": filing.filing_date,
                     },
                 )
+                if upserted.rowcount != 1:
+                    raise RuntimeError(
+                        f"{bucket['ticker']} of {filer.cik} {filing.report_date} was not written: "
+                        "another filer or source holds its key")
                 rows_written += 1
-        return rows_written
+        if removed:
+            log.info(
+                "13F CIK={c}: report={r} restated by {a}, {n} rows archived and deleted ({t})",
+                c=filer.cik, r=filing.report_date, a=filing.accession, n=len(removed), t=_named(removed),
+            )
+        return QuarterWrite(rows=rows_written, removed=removed)
 
 
 # ── Scheduler entry point ────────────────────────────────────────────────────
@@ -1091,6 +1276,7 @@ def run(engine: Engine | None = None, **kwargs: Any) -> dict[str, Any]:
         "filers_up_to_date": sum(1 for r in results if r.status == "up_to_date"),
         "filers_total": len(results),
         "rows_written": sum(r.rows_written for r in results),
+        "rows_removed": sum(r.rows_removed for r in results),
         "positions_total": sum(r.positions_total for r in results),
         "positions_matched": sum(r.positions_matched for r in results),
         "option_lines_not_stored": sum(r.option_lines for r in results),
@@ -1100,6 +1286,9 @@ def run(engine: Engine | None = None, **kwargs: Any) -> dict[str, Any]:
         ],
         "quarters_withheld": [
             {"filer": r.filer.key, "quarter": w} for r in results for w in r.withheld
+        ],
+        "quarters_with_removed_rows": [
+            {"filer": r.filer.key, "quarter": q} for r in results for q in r.removed
         ],
         "quarters_without_values": [
             {"filer": r.filer.key, "quarter": u} for r in results for u in r.unpriced
