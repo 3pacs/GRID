@@ -814,6 +814,23 @@ jobs:
             exit 1
           fi
 
+      # The SPY volatility panel's reader (analysis/spy_vol_panel.py). A step of its own, so that adding a
+      # file to the step above does not conflict with it; a skip fails it too.
+      - name: SPY volatility panel reader PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          REQUIRE_OPTIONS_PROVENANCE_PG: "1"
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: |
+          set -o pipefail
+          python -m pytest tests/test_spy_vol_panel_reader_pg.py -q -rA | tee /tmp/grid-spy-vol-panel-pg.txt
+          if grep -q "SKIPPED" /tmp/grid-spy-vol-panel-pg.txt; then
+            echo "::error::SPY volatility panel reader PostgreSQL contract was skipped"
+            exit 1
+          fi
+
       # QuiverQuant gov_contracts rows the 2026-11-07 fiscal re-date could not
       # move: the SQL mirror must flag what the Python helper flags, and the
       # trust inputs and the corporate money-flow layer must leave them out.

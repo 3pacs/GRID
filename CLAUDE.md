@@ -229,6 +229,7 @@ Read the matching file only when the task calls for it — keep this core file l
 | Touching conviction multipliers, `signal_provenance`, or calibration | `docs/reference/CONVICTION_STACK.md` |
 | Generating predictions or signal/thesis logic | `docs/reference/PREDICTION_SOP.md` |
 | Working on options, the oracle engine, or trial-gem-hunter | `docs/reference/SUBSYSTEMS.md` |
+| Measuring SPY implied against realized volatility (the D2 panel, its definitions and gaps) | `docs/reference/SPY_VOL_PANEL.md` (+ `analysis/spy_vol_panel.py`, `scripts/spy_vol_panel.py`) |
 | Rebuilding SEC ingestion (edgartools) | `docs/planning/SEC_TOOLS_REBUILD.md` |
 | Standing up a web session / hooks | `docs/SERVER-SERVICES.md`, `.claude/CODEBASE_INDEX.md` |
 | Returning a number that might be missing, modelled or stale (any API/analytics output) | `docs/reference/AVAILABILITY_CONTRACT.md` (+ `store/availability.py`, `store/observations.py`) |
