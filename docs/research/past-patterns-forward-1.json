@@ -1,13 +1,24 @@
 {
   "trial": "past-patterns-forward/1",
-  "rule_sha256": "67feacc8cbb0e5f46b87621e5dd2ddac671dddc5a205481bc0ce66077c773dde",
+  "rule_sha256": "e9e2371fac17de64a2cb85e30c4ca8d218aeef4ddc786bffac942eda7f545b55",
+  "pinned": {
+    "docs/research/past-patterns-forward-1-protocol.md": "613449e4c66905cd7be3f402880f2e0bcb5ce1b772f909f11e5d2a93e639bef2",
+    "analysis/pattern_forward.py": "0cf29d1ac141d133ad0bd0835b505f9feb5ccfc2f3ed86cc24726004f64bae2a"
+  },
+  "log_dir": "/data/grid/paper_log/past_patterns_forward_1",
   "caller": "universe_ranker",
-  "not_before": "2026-12-31",
-  "horizon_days": 7,
+  "sweep_horizon_days": 90,
+  "sweep_from_utc_hour": 5,
+  "sweep_hours": 4,
+  "first_sunday": "2027-01-24",
   "weeks": 26,
+  "verdict_at": "2027-08-02T12:00:00+00:00",
+  "horizon_days": 7,
   "min_names": 50,
+  "min_scored_share": 0.9,
+  "max_lost_weeks": 2,
   "min_similar_days": 40,
   "min_ordinary_days": 250,
-  "wait_days": 14,
-  "t_needed": 1.708
+  "hac_lag_weeks": 4,
+  "t_needed": 1.714
 }

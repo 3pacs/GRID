@@ -412,20 +412,34 @@ def test_recorded_at_is_the_insert_statements_clock_not_the_transactions(scratch
     assert default == "clock_timestamp()"
 
 
-def test_the_past_patterns_forward_test_reads_its_own_weekly_rows(scratch: Engine) -> None:
+def test_the_past_patterns_forward_test_reads_its_own_sundays(scratch: Engine) -> None:
+    """Only the first 90-day sweep stored in the registered hours, and only the ids it lists."""
+    from datetime import datetime, timezone
+
     from analysis import pattern_forward as pf
+    from intelligence.universe_ranker import ensure_ranking_table
 
     reg = pf.load_registration()
-    ours = json.dumps({"pattern": {"report": {"trial": reg["trial"]}}})
-    rows = [
-        ("a", {"caller": reg["caller"], "record": ours}),
-        ("b", {"caller": "api_conviction_ticker", "record": ours}),
-        ("c", {"caller": reg["caller"], "record": json.dumps({"pattern": {"report": {"trial": "other"}}})}),
-        ("d", {"caller": reg["caller"], "record": json.dumps({"pattern": None})}),
-    ]
+    ensure_ranking_table(scratch)
     with scratch.begin() as conn:
-        for char, values in rows:
-            conn.execute(text(_INSERT_ROW), _row(record_sha256=char * 64, **values))
-    (found,) = pf.read_rows(scratch, reg)
-    assert (found["ticker"], found["report"]) == ("NVDA", {"trial": reg["trial"]})
-    assert found["recorded_at"].tzinfo is not None
+        a, b = (
+            conn.execute(text(_INSERT_ROW + " RETURNING id"), _row(
+                record_sha256=c * 64, caller=reg["caller"],
+                record=json.dumps({"pattern": {"report": {"trial": "another"}}}))).scalar_one()
+            for c in "ab"
+        )
+        for hour, horizon, ids in ((4, 90, {"NVDA": b}), (6, 7, {"NVDA": b}), (6, 90, {"NVDA": a, "GONE": None}),
+                                   (7, 90, {"NVDA": b}), (9, 90, {"NVDA": b})):
+            conn.execute(text(
+                "INSERT INTO universe_ranking_history (generated_at, universe_name, horizon_days, "
+                "tickers_attempted, tickers_succeeded, regime_signature, top_k, sector_distributions, "
+                "concentration_alerts, narrative, verdict_counts) VALUES (:at, 'x', :horizon, 2, 1, 'x', "
+                "'[]', '[]', '[]', '', CAST(:counts AS JSONB))"
+            ), {"at": datetime(2027, 1, 24, hour, tzinfo=timezone.utc), "horizon": horizon,
+                "counts": json.dumps({"decision_record_ids": ids})})
+    first, second = pf.read_cohort(scratch, reg, until=datetime(2027, 1, 31, 12, tzinfo=timezone.utc))
+    assert first.run_id == 3 and first.names_in_run == 2 and first.forecasts == ()
+    # The listed decision was found; it was stored today, not on that Sunday.
+    assert first.left_out == {"decision not stored": 1, "not saved that day": 1}
+    assert second == pf.Week(datetime(2027, 1, 31).date())
+    assert len(pf.read_cohort(scratch, reg)) == reg["weeks"]

@@ -9,7 +9,7 @@ positively 68% of the time" read.
 
 On trial (``TRIAL_ID``): the outcomes after similar days are reported next to
 the ticker's ordinary ones, and no call is marked down for them.
-``confidence_signal`` stays 0.0 until a registered forward test shows that
+``confidence_signal`` stays 0.0. A registered forward test first asks whether
 similar days say more than ordinary ones
 (``docs/research/past-patterns-forward-1-protocol.md``).
 
@@ -29,12 +29,14 @@ Pipeline:
 from __future__ import annotations
 
 import hashlib
-import json
+import inspect
 import math
 from bisect import bisect_left
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
 from itertools import accumulate
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -71,14 +73,14 @@ MAX_STATE_AGE_DAYS: int = 14
 # Every market input must have data. "Similar" is claimed on all four of them.
 MIN_STATE_COVERAGE: float = 1.0
 
-# The forward test the check is on. A change to the inputs, the lookback, the
-# number of analogs or the win threshold is another check: give it a new id and
-# registration (``rule_sha256``, ``docs/research/past-patterns-forward-1.json``).
+# The forward test the check is on. Any change to this file is another check
+# (``rule_sha256``): it ends the running trial, so give it a new id and a new
+# registration (``docs/research/past-patterns-forward-1.json``).
 TRIAL_ID: str = "past-patterns-forward/1"
 
 # While True no call is marked down for its history: ``confidence_signal`` is
 # 0.0 and the estimate is only kept as ``held_signal``. Turning it off takes a
-# passed test and the owner's word.
+# registered test of ``held_signal`` itself and the owner's word.
 ESTIMATE_ON_HOLD: bool = True
 
 # Stated in every report: which version of the market inputs past days are
@@ -755,21 +757,21 @@ def _decision_instant(as_of: date | None, as_of_ts: datetime | None) -> tuple[da
     return as_of_ts.astimezone(_NEW_YORK).date(), as_of_ts.astimezone(timezone.utc)
 
 
+@lru_cache(maxsize=1)
 def rule_sha256() -> str:
-    """Hash of the settings that decide what the check forecasts."""
-    rule = {
-        "features": STATE_VECTOR_FEATURES,
-        "lags": {k: [v.days, v.unit] for k, v in STATE_PUBLICATION_LAGS.items()},
-        "k": DEFAULT_K_NEAREST,
-        "lookback_days": LOOKBACK_DAYS_DEFAULT,
-        "zscore_days": ZSCORE_LOOKBACK_DAYS,
-        "zscore_min": MIN_OBSERVATIONS_FOR_ZSCORE,
-        "max_age_days": MAX_STATE_AGE_DAYS,
-        "min_coverage": MIN_STATE_COVERAGE,
-        "threshold_pct": DEFAULT_OUTCOME_THRESHOLD_PCT,
-        "grace_days": FORWARD_GRACE_DAYS,
-    }
-    return hashlib.sha256(json.dumps(rule, sort_keys=True).encode()).hexdigest()
+    """Hash of the code that decides what the check forecasts.
+
+    This file, which holds every setting, and the three shared readers its
+    inputs and prices come through. A change to any of them is another check:
+    its reports carry another hash and don't count in the running trial.
+    """
+    from intelligence.hypothesis_trials import load_completed_closes
+    from store.observations import read_completed_closes_on_basis
+
+    parts = [Path(__file__).read_text(encoding="utf-8")]
+    parts += [inspect.getsource(reader) for reader in (
+        read_window_known_at, load_completed_closes, read_completed_closes_on_basis)]
+    return hashlib.sha256("\0".join(parts).replace("\r\n", "\n").encode()).hexdigest()
 
 
 def build_pattern_match_report(

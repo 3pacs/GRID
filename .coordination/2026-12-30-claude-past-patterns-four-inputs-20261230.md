@@ -1,7 +1,8 @@
 - 2026-12-30 claude (cloud session), branch `claude/past-patterns-four-inputs-20261230`, base main at d6ea0b82c (`intelligence/pattern_library.py`, `analysis/pattern_forward.py`, `docs/research/past-patterns-forward-1*`, tests). No schema, config or scheduler change.
   - Why: eight of the past-patterns check's twelve inputs were never built. The owner chose on 2026-12-29 (D-c352) to drop them and test the other four forward against a baseline first.
   - Change: four inputs, all required. With four of four the check would start marking calls down, so `ESTIMATE_ON_HOLD` keeps `confidence_signal` at 0.0 and stores the estimate as `held_signal`. No verdict moves. The report also saves `ordinary_rates` (every past session, the baseline), the trial id and a hash of the settings.
-  - Forward test: registered in `docs/research/past-patterns-forward-1-protocol.md`. It uses the reports the weekly sweep already stores in `gateway_decision_records`: 26 weeks, 7 days ahead, scored once by `python -m analysis.pattern_forward verdict`. No new log, job or table.
-  - It starts with the first weekly sweep after merge and after `grid-intelligence` runs the new release.
-  - Verified: pattern, forward-test, gateway and provenance tests; the forward test's query on PostgreSQL 16.
-  - Left: the intelligence activation (the owner's), and the verdict after 26 weeks.
+  - Forward test: registered in `docs/research/past-patterns-forward-1-protocol.md`. It uses the reports the Sunday sweep already stores: 26 fixed Sundays from 2027-01-24, 7 days ahead, one claimed look from 2027-08-02. No new log, job or table.
+  - Each report carries a hash of the check's file and its three shared readers. Changing one of them ends the trial, and `tests/test_pattern_forward.py` says so. `store/observations.py` and `intelligence/hypothesis_trials.py` can still change outside those functions.
+  - Review of 8cf2bf2f taken up: fixed Sundays and the sweep's own list of decisions, a claim before any outcome is read, 90 % coverage with a final INSUFFICIENT, Newey-West beside the plain t, and a pass no longer allows marking a call down.
+  - Verified: pattern, forward-test, gateway and provenance tests; the cohort query on PostgreSQL 16.
+  - Left: merge and the `grid-intelligence` activation before 2027-01-24 (the owner's), and the owner's word for the look in August.
