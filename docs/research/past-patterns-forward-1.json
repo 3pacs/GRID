@@ -1,12 +1,13 @@
 {
   "trial": "past-patterns-forward/1",
-  "rule_sha256": "e9e2371fac17de64a2cb85e30c4ca8d218aeef4ddc786bffac942eda7f545b55",
+  "rule_sha256": "5b65ce649fb1f006423538349ef99d12e307f56faf45090bbb5e8f37e0144940",
   "pinned": {
-    "docs/research/past-patterns-forward-1-protocol.md": "613449e4c66905cd7be3f402880f2e0bcb5ce1b772f909f11e5d2a93e639bef2",
-    "analysis/pattern_forward.py": "0cf29d1ac141d133ad0bd0835b505f9feb5ccfc2f3ed86cc24726004f64bae2a"
+    "docs/research/past-patterns-forward-1-protocol.md": "f136194f352bf7d9673ad87924e93f9b0612684d283a6e7a00896f8cd1c684c2",
+    "analysis/pattern_forward.py": "a47b902d6339369cc094c303048cb9d8288f06bd12409e67c1180f11b3ff95b2"
   },
   "log_dir": "/data/grid/paper_log/past_patterns_forward_1",
   "caller": "universe_ranker",
+  "trigger": "weekly_sweep",
   "sweep_horizon_days": 90,
   "sweep_from_utc_hour": 5,
   "sweep_hours": 4,

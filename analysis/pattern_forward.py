@@ -33,14 +33,12 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from statistics import mean
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
 
 REPO = Path(__file__).resolve().parents[1]
 REGISTRATION = REPO / "docs/research/past-patterns-forward-1.json"
-_NEW_YORK = ZoneInfo("America/New_York")
 
 
 class Refused(RuntimeError):
@@ -109,14 +107,23 @@ def _share(rates: Any, horizon: int, least: int) -> float | None:
     return float(share)
 
 
-def forecast_of(ticker: str, day: date, row: Mapping[str, Any] | None, reg: Mapping[str, Any]) -> Forecast | str:
-    """The forecast in one decision of ``day``'s sweep, or why it has none."""
+def sweep_opens(day: date, reg: Mapping[str, Any]) -> datetime:
+    return datetime.combine(day, time(reg["sweep_from_utc_hour"]), timezone.utc)
+
+
+def forecast_of(ticker: str, day: date, row: Mapping[str, Any] | None, stored_at: datetime,
+                reg: Mapping[str, Any]) -> Forecast | str:
+    """The forecast in one decision of ``day``'s sweep, or why it has none.
+
+    ``stored_at`` is when the sweep's own row was stored. Both times are the
+    database's clock.
+    """
     if row is None:
         return "decision not stored"
     if row["ticker"] != ticker or row["caller"] != reg["caller"]:
         return "not the sweep's decision"
-    if row["recorded_at"].astimezone(_NEW_YORK).date() != day:
-        return "not saved that day"
+    if not sweep_opens(day, reg) <= row["recorded_at"] <= stored_at:
+        return "not saved during the sweep"
     report = row["report"]
     if not isinstance(report, Mapping):
         return "no pattern report"
@@ -139,7 +146,7 @@ def week_of(day: date, run: Mapping[str, Any] | None, decisions: Mapping[int, Ma
     if run is None:
         return Week(day)
     ids = {str(t).strip().upper(): i for t, i in (run["decision_ids"] or {}).items()}
-    found = [forecast_of(t, day, decisions.get(ids[t]), reg) for t in sorted(ids)]
+    found = [forecast_of(t, day, decisions.get(ids[t]), run["stored_at"], reg) for t in sorted(ids)]
     return Week(
         day, run["id"], len(ids), tuple(f for f in found if isinstance(f, Forecast)),
         dict(Counter(f for f in found if isinstance(f, str))),
@@ -147,20 +154,25 @@ def week_of(day: date, run: Mapping[str, Any] | None, decisions: Mapping[int, Ma
 
 
 def read_cohort(engine: Engine, reg: Mapping[str, Any], until: datetime | None = None) -> list[Week]:
-    """Every registered week, a missed one included, from one snapshot. Reads no price."""
+    """Every registered week, a missed one included, from one snapshot. Reads no price.
+
+    A week's sweep is the scheduled job's own row (``trigger``), stored in the
+    registered hours; a ranking stored by anything else never takes its place.
+    """
     weeks: list[Week] = []
     with engine.connect() as conn:
         conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
         for day in registered_days(reg):
-            opens = datetime.combine(day, time(reg["sweep_from_utc_hour"]), timezone.utc)
+            opens = sweep_opens(day, reg)
             if until is not None and opens > until:
                 break
             run = conn.execute(text(
-                "SELECT id, verdict_counts->'decision_record_ids' AS decision_ids "
-                "FROM universe_ranking_history "
-                "WHERE horizon_days = :horizon AND generated_at >= :opens AND generated_at < :closes "
-                "ORDER BY id LIMIT 1"
-            ), {"horizon": reg["sweep_horizon_days"], "opens": opens,
+                "SELECT id, stored_at, decision_ids FROM ("
+                "SELECT id, CAST(verdict_counts->>'stored_at' AS TIMESTAMPTZ) AS stored_at, "
+                "verdict_counts->'decision_record_ids' AS decision_ids FROM universe_ranking_history "
+                "WHERE horizon_days = :horizon AND verdict_counts->>'trigger' = :trigger) AS sweeps "
+                "WHERE stored_at >= :opens AND stored_at < :closes ORDER BY id LIMIT 1"
+            ), {"horizon": reg["sweep_horizon_days"], "trigger": reg["trigger"], "opens": opens,
                 "closes": opens + timedelta(hours=reg["sweep_hours"])}).mappings().first()
             ids = [i for i in ((run or {}).get("decision_ids") or {}).values() if i is not None]
             rows = conn.execute(text(
@@ -181,13 +193,20 @@ def cohort_digest(weeks: list[Week]) -> str:
 
 # ── The score ─────────────────────────────────────────────────────────────
 
-def t_values(gains: list[float], lag: int) -> tuple[float, float]:
-    """Student's t of the mean, and Newey-West's with ``lag`` weeks of memory."""
-    n, centre = len(gains), mean(gains)
-    off = [g - centre for g in gains]
-    plain = sum(o * o for o in off) / (n - 1)
+def t_values(gains: Mapping[int, float], lag: int) -> tuple[float, float]:
+    """Student's t of the mean, and Newey-West's with ``lag`` weeks of memory.
+
+    ``gains`` is by calendar week (0 is the first registered Sunday), so two
+    weeks around a lost one are two weeks apart. A lost week has no value: it
+    is in neither the mean nor any product. Every term, at every lag, is
+    divided by the counted weeks minus one, not by its own number of pairs;
+    with the falling weights that keeps the variance from going negative.
+    """
+    n, centre = len(gains), mean(gains.values())
+    off = {week: g - centre for week, g in gains.items()}
+    plain = sum(o * o for o in off.values()) / (n - 1)
     robust = plain + 2 * sum(
-        (1 - k / (lag + 1)) * sum(off[i] * off[i - k] for i in range(k, n)) / (n - 1)
+        (1 - k / (lag + 1)) * sum(off[w] * off[w - k] for w in off if w - k in off) / (n - 1)
         for k in range(1, lag + 1)
     )
     return tuple(centre / math.sqrt(v / n) if v > 1e-18 else 0.0 for v in (plain, robust))
@@ -202,7 +221,7 @@ def score(weeks: list[Week], rose: Mapping[int, bool], reg: Mapping[str, Any]) -
     outcomes; the others are listed, never replaced.
     """
     table: list[dict[str, Any]] = []
-    gains: list[float] = []
+    gains: dict[int, float] = {}
     for week in weeks:
         scored = [f for f in week.forecasts if f.record_id in rose]
         problem = (
@@ -216,17 +235,23 @@ def score(weeks: list[Week], rose: Mapping[int, bool], reg: Mapping[str, Any]) -
                  "forecasts": len(week.forecasts), "without_outcome": len(week.forecasts) - len(scored),
                  "not_counted": problem}
         if problem is None:
-            gains.append(mean(
-                (f.ordinary - rose[f.record_id]) ** 2 - (f.similar - rose[f.record_id]) ** 2 for f in scored))
-            entry["gain"] = gains[-1]
+            entry["gain"] = gains[(week.day - weeks[0].day).days // 7] = mean(
+                (f.ordinary - rose[f.record_id]) ** 2 - (f.similar - rose[f.record_id]) ** 2 for f in scored)
         table.append(entry)
     result: dict[str, Any] = {"trial": reg["trial"], "weeks_counted": len(gains), "weeks": table}
     if len(gains) < reg["weeks"] - reg["max_lost_weeks"]:
         return {**result, "decision": "INSUFFICIENT"}
     plain, robust = t_values(gains, reg["hac_lag_weeks"])
     passed = min(plain, robust) >= reg["t_needed"]
-    return {**result, "mean_gain": mean(gains), "t": plain, "t_newey_west": robust,
+    return {**result, "mean_gain": mean(gains.values()), "t": plain, "t_newey_west": robust,
             "t_needed": reg["t_needed"], "decision": "PASS" if passed else "NO_PASS"}
+
+
+def base_session(day: date) -> date:
+    """The last session before ``day``, where its outcome window starts."""
+    from ingestion.market_calendar import trading_days_between
+
+    return trading_days_between(day - timedelta(days=10), day - timedelta(days=1))[-1]
 
 
 def read_outcomes(engine: Engine, weeks: list[Week], reg: Mapping[str, Any]) -> dict[int, bool]:
@@ -236,7 +261,6 @@ def read_outcomes(engine: Engine, weeks: list[Week], reg: Mapping[str, Any]) -> 
     after the horizon, the window the check measures on past days, with the
     prices GRID held at the registered instant, however late this runs.
     """
-    from ingestion.market_calendar import trading_days_between
     from intelligence.pattern_library import (
         DEFAULT_OUTCOME_THRESHOLD_PCT,
         PriceHistoryUnavailable,
@@ -246,7 +270,7 @@ def read_outcomes(engine: Engine, weeks: list[Week], reg: Mapping[str, Any]) -> 
     horizon, known_at = reg["horizon_days"], datetime.fromisoformat(reg["verdict_at"])
     by_ticker: dict[str, list[tuple[int, date]]] = {}
     for week in weeks:
-        base = trading_days_between(week.day - timedelta(days=10), week.day - timedelta(days=1))[-1]
+        base = base_session(week.day)
         for f in week.forecasts:
             by_ticker.setdefault(f.ticker, []).append((f.record_id, base))
     out: dict[int, bool] = {}
@@ -300,14 +324,15 @@ def write_verdict(
     from intelligence.pattern_library import rule_sha256
 
     if rule_sha256() != reg["rule_sha256"]:
-        raise Refused("the check or its price readers are not the registered ones")
+        raise Refused("the check or its readers are not the registered ones: run the last commit that has them")
     log_dir = Path(reg["log_dir"])
     log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     if (log_dir / "claim.json").exists():
         raise Refused(f"{log_dir / 'claim.json'} exists: the one look is spent")
     weeks = cohort(engine, reg)
     claim = {"trial": reg["trial"], "claimed_at": now.isoformat(), "owner_word": owner_word,
-             "cohort_sha256": cohort_digest(weeks), "weeks": [w.to_dict() for w in weeks]}
+             "cohort_sha256": cohort_digest(weeks),
+             "base_sessions": [base_session(w.day).isoformat() for w in weeks], "weeks": [w.to_dict() for w in weeks]}
     _write_once(log_dir / "claim.json", claim)
     possible = sum(has_enough_names(w, reg) for w in weeks)
     rose = outcomes(engine, weeks, reg) if possible >= reg["weeks"] - reg["max_lost_weeks"] else {}

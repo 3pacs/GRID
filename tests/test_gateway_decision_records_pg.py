@@ -413,7 +413,7 @@ def test_recorded_at_is_the_insert_statements_clock_not_the_transactions(scratch
 
 
 def test_the_past_patterns_forward_test_reads_its_own_sundays(scratch: Engine) -> None:
-    """Only the first 90-day sweep stored in the registered hours, and only the ids it lists."""
+    """Only the scheduled job's first 90-day row stored in the registered hours, and only the ids it lists."""
     from datetime import datetime, timezone
 
     from analysis import pattern_forward as pf
@@ -428,18 +428,39 @@ def test_the_past_patterns_forward_test_reads_its_own_sundays(scratch: Engine) -
                 record=json.dumps({"pattern": {"report": {"trial": "another"}}}))).scalar_one()
             for c in "ab"
         )
-        for hour, horizon, ids in ((4, 90, {"NVDA": b}), (6, 7, {"NVDA": b}), (6, 90, {"NVDA": a, "GONE": None}),
-                                   (7, 90, {"NVDA": b}), (9, 90, {"NVDA": b})):
+        for hour, horizon, trigger, ids in (
+            (4, 90, "weekly_sweep", {"NVDA": b}), (6, 7, "weekly_sweep", {"NVDA": b}),
+            (6, 90, None, {"NVDA": b}),                  # by hand, stored first in the same hours
+            (6, 90, "weekly_sweep", {"NVDA": a, "GONE": None}),
+            (7, 90, "weekly_sweep", {"NVDA": b}), (9, 90, "weekly_sweep", {"NVDA": b}),
+        ):
+            at = datetime(2027, 1, 24, hour, tzinfo=timezone.utc)
             conn.execute(text(
                 "INSERT INTO universe_ranking_history (generated_at, universe_name, horizon_days, "
                 "tickers_attempted, tickers_succeeded, regime_signature, top_k, sector_distributions, "
                 "concentration_alerts, narrative, verdict_counts) VALUES (:at, 'x', :horizon, 2, 1, 'x', "
                 "'[]', '[]', '[]', '', CAST(:counts AS JSONB))"
-            ), {"at": datetime(2027, 1, 24, hour, tzinfo=timezone.utc), "horizon": horizon,
-                "counts": json.dumps({"decision_record_ids": ids})})
+            ), {"at": at, "horizon": horizon, "counts": json.dumps(
+                {"decision_record_ids": ids, "trigger": trigger, "stored_at": at.isoformat()})})
     first, second = pf.read_cohort(scratch, reg, until=datetime(2027, 1, 31, 12, tzinfo=timezone.utc))
-    assert first.run_id == 3 and first.names_in_run == 2 and first.forecasts == ()
+    assert first.run_id == 4 and first.names_in_run == 2 and first.forecasts == ()
     # The listed decision was found; it was stored today, not on that Sunday.
-    assert first.left_out == {"decision not stored": 1, "not saved that day": 1}
+    assert first.left_out == {"decision not stored": 1, "not saved during the sweep": 1}
     assert second == pf.Week(datetime(2027, 1, 31).date())
     assert len(pf.read_cohort(scratch, reg)) == reg["weeks"]
+
+
+def test_a_stored_ranking_says_what_started_it_and_when(scratch: Engine) -> None:
+    from intelligence import universe_ranker as ur
+
+    report = ur.UniverseRankingReport(
+        universe_name="x", tickers_attempted=0, tickers_succeeded=0, top_k=[], all_rankings=[], sector_distributions=[],
+        concentration_alerts=[], regime_signature="mixed", narrative="", horizon_days=90,
+        verdict_counts={"high": 0, "decision_record_ids": {"NVDA": 1}})
+    ids = [ur.persist_ranking(scratch, report), ur.persist_ranking(scratch, report, trigger=ur.TRIGGER_WEEKLY_SWEEP)]
+    with scratch.connect() as conn:
+        rows = conn.execute(text(
+            "SELECT verdict_counts, CAST(verdict_counts->>'stored_at' AS TIMESTAMPTZ) <= clock_timestamp() "
+            "FROM universe_ranking_history WHERE id = ANY(:ids) ORDER BY id"), {"ids": ids}).all()
+    assert [r[0]["trigger"] for r in rows] == [None, "weekly_sweep"]
+    assert all(r[1] and r[0]["high"] == 0 and r[0]["decision_record_ids"] == {"NVDA": 1} for r in rows)

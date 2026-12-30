@@ -12,11 +12,17 @@ import pytest
 
 from analysis import pattern_forward as pf
 from intelligence import pattern_library as pl
+from intelligence import universe_ranker as ur
 
 REG = pf.load_registration()          # refuses when a pinned file changed
 SMALL = {**REG, "weeks": 6, "min_names": 2, "max_lost_weeks": 1, "hac_lag_weeks": 1}
 SUNDAY = date.fromisoformat(REG["first_sunday"])
 DUE = datetime.fromisoformat(REG["verdict_at"])
+STORED = datetime(2027, 1, 24, 6, 30, tzinfo=timezone.utc)      # when the first Sunday's sweep row was stored
+
+
+def by_week(*gains: float | None) -> dict[int, float]:
+    return {w: g for w, g in enumerate(gains) if g is not None}
 
 
 def test_the_registration_is_the_check_that_runs() -> None:
@@ -24,10 +30,39 @@ def test_the_registration_is_the_check_that_runs() -> None:
     assert (REG["trial"], REG["rule_sha256"]) == (pl.TRIAL_ID, pl.rule_sha256())
     assert REG["horizon_days"] in pl.FORWARD_HORIZONS_DAYS
     assert pl.ESTIMATE_ON_HOLD
+    assert REG["trigger"] == ur.TRIGGER_WEEKLY_SWEEP
     days = pf.registered_days(REG)
     assert {d.weekday() for d in days} == {6} and (len(days), days[-1]) == (26, date(2027, 7, 18))
     # Every outcome has ended, with a week to spare, when the look opens.
     assert DUE.date() - days[-1] >= timedelta(days=REG["horizon_days"] + pl.FORWARD_GRACE_DAYS)
+
+
+def test_the_hash_covers_everything_the_check_reaches(monkeypatch: pytest.MonkeyPatch) -> None:
+    sources = pl.rule_sources()
+    assert {"intelligence.pattern_library", "intelligence.hypothesis_trials.load_completed_closes",
+            "store.observations.read_window_known_at", "store.observations._WINDOW_SQL",
+            "store.observations.price_in_basis", "store.observations.cumulative_split_factor",
+            "evaluation.prices.us_listed_close_boundary", "evaluation.prices.US_CLOSE_COMPLETE_AFTER",
+            "ingestion.market_calendar.trading_days_between", "ingestion.market_calendar.market_holidays",
+            "tiingo_symbol_contract.is_foreign_tiingo_row", "oracle.uncertainty._wilson_interval"} <= set(sources)
+    assert "ingestion.market_calendar.SPECIAL_CLOSURES" not in sources
+    # A neighbour the check never calls can change; a function three calls down can't.
+    assert "store.observations.read_latest_n" not in sources
+    for name in ("store.observations.cumulative_split_factor", "ingestion.market_calendar.is_weekend"):
+        monkeypatch.setattr(pl, "rule_sources", lambda n=name: {**sources, n: sources[n] + " "})
+        pl.rule_sha256.cache_clear()
+        assert pl.rule_sha256() != REG["rule_sha256"]
+    monkeypatch.undo()
+    pl.rule_sha256.cache_clear()
+
+
+def test_only_the_scheduled_job_marks_its_row() -> None:
+    marked = [p for p in ("intelligence", "api", "scripts", "analysis", "ingestion")
+              for f in (pf.REPO / p).rglob("*.py") if "TRIGGER_WEEKLY_SWEEP" in f.read_text(encoding="utf-8")
+              for p in [f.relative_to(pf.REPO).as_posix()]]
+    assert sorted(marked) == ["intelligence/scheduler.py", "intelligence/universe_ranker.py"]
+    assert "persist_ranking(engine, report, trigger=TRIGGER_WEEKLY_SWEEP)" in (
+        pf.REPO / "intelligence/scheduler.py").read_text(encoding="utf-8")
 
 
 def test_a_changed_pinned_file_is_refused(tmp_path: Path) -> None:
@@ -61,17 +96,20 @@ def decision(record_id: int, ticker: str, day: date = SUNDAY, similar: float = 0
     ({"ordinary_rates": None}, "too few past prices"),
     ({"row": {"ticker": "B"}}, "not the sweep's decision"),
     ({"row": {"caller": "api_conviction_top"}}, "not the sweep's decision"),
-    ({"row": {"recorded_at": datetime(2027, 1, 25, 6, tzinfo=timezone.utc)}}, "not saved that day"),
+    ({"row": {"recorded_at": STORED + timedelta(seconds=1)}}, "not saved during the sweep"),    # same day, after the run
+    ({"row": {"recorded_at": STORED - timedelta(hours=2)}}, "not saved during the sweep"),
+    ({"row": {"recorded_at": STORED + timedelta(days=1)}}, "not saved during the sweep"),
     ({"row": {"report": None}}, "no pattern report"),
 ])
 def test_a_decision_outside_the_rules_says_why(change: dict[str, Any], why: str) -> None:
-    assert isinstance(pf.forecast_of("A", SUNDAY, decision(1, "A"), REG), pf.Forecast)
-    assert pf.forecast_of("A", SUNDAY, decision(1, "A", **change), REG) == why
+    assert isinstance(pf.forecast_of("A", SUNDAY, decision(1, "A"), STORED, REG), pf.Forecast)
+    assert pf.forecast_of("A", SUNDAY, decision(1, "A", **change), STORED, REG) == why
 
 
 def test_a_week_is_exactly_the_decisions_its_sweep_lists() -> None:
     stored = {i: decision(i, t) for i, t in ((1, "A"), (2, "B"), (9, "Z"))}   # Z: not in the run
-    week = pf.week_of(SUNDAY, {"id": 7, "decision_ids": {"A": 1, " b ": 2, "C": None, "D": 4}}, stored, REG)
+    week = pf.week_of(SUNDAY, {"id": 7, "stored_at": STORED, "decision_ids": {"A": 1, " b ": 2, "C": None, "D": 4}},
+                      stored, REG)
     assert [(f.ticker, f.record_id) for f in week.forecasts] == [("A", 1), ("B", 2)]
     assert (week.run_id, week.names_in_run, week.left_out) == (7, 4, {"decision not stored": 2})
     assert pf.week_of(SUNDAY, None, stored, REG) == pf.Week(SUNDAY)
@@ -103,12 +141,30 @@ def test_only_a_better_forecast_passes(similar: float, decision_: str) -> None:
 
 def test_neighbouring_weeks_that_move_together_lower_the_robust_t() -> None:
     together, apart = [1.0] * 6 + [-0.5] * 6, [1.0, -0.5] * 6
-    (plain, robust), (same_plain, higher) = pf.t_values(together, 4), pf.t_values(apart, 4)
+    (plain, robust), (same_plain, higher) = pf.t_values(by_week(*together), 4), pf.t_values(by_week(*apart), 4)
     assert plain == pytest.approx(same_plain)
     assert robust < plain < higher
-    assert pf.t_values(apart, 0) == pytest.approx((plain, plain))
+    assert pf.t_values(by_week(*apart), 0) == pytest.approx((plain, plain))
     assert plain == pytest.approx(0.25 / math.sqrt(0.75**2 * 12 / 11 / 12))
-    assert pf.t_values([0.0] * 5, 4) == (0.0, 0.0)
+    assert pf.t_values(by_week(*[0.0] * 5), 4) == (0.0, 0.0)
+
+
+def test_the_weeks_around_a_lost_one_are_two_apart() -> None:
+    """Gains 1, lost, 3, 2 (mean 2): only weeks 2 and 3 are neighbours, only 0 and 2 are two apart."""
+    plain, robust = pf.t_values(by_week(1.0, None, 3.0, 2.0), 2)
+    assert plain == pytest.approx(2 / math.sqrt((1 + 1 + 0) / 2 / 3))
+    lag_1, lag_2 = 1.0 * 0.0, -1.0 * 1.0                       # by calendar week, each over n - 1 = 2
+    assert robust == pytest.approx(2 / math.sqrt((1 + 2 * (2 / 3 * lag_1 + 1 / 3 * lag_2) / 2) / 3))
+    squeezed = pf.t_values(by_week(1.0, 3.0, 2.0), 2)          # what dropping the lost week would say
+    assert squeezed[0] == pytest.approx(plain) and squeezed[1] != pytest.approx(robust)
+
+
+def test_the_score_keeps_a_lost_week_in_its_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    cohort, seen = weeks(), []
+    cohort[2] = pf.Week(cohort[2].day)
+    monkeypatch.setattr(pf, "t_values", lambda gains, lag: seen.append(sorted(gains)) or (0.0, 0.0))
+    pf.score(cohort, outcomes_of(cohort), SMALL)
+    assert seen == [[0, 1, 3, 4, 5]]
 
 
 def test_both_t_values_must_reach_the_bar(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -143,6 +199,7 @@ class Look:
         def outcomes(_engine: Any, cohort: list[pf.Week], _reg: Any) -> dict[int, bool]:
             claim = json.loads((self.dir / "claim.json").read_text())   # written before this read
             assert claim["cohort_sha256"] == pf.cohort_digest(cohort)
+            assert claim["base_sessions"][:2] == ["2027-01-22", "2027-01-29"]
             self.reads += 1
             if fail:
                 raise RuntimeError("interrupted")

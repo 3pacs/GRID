@@ -9,9 +9,14 @@ only kept as `held_signal`. Nothing here trades.
 "Looked like today" means four market inputs: the yield curve (T10Y2Y), VIX, the BBB credit spread and the dollar index. Eight more were
 planned and never built; the owner chose on 2026-12-29 to drop them and test these four against a baseline. All four must have data.
 
-Every stored report carries `rule_sha256`: the hash of `intelligence/pattern_library.py` and of the three shared readers its inputs and prices
-come through. So the row itself shows which code made it, on the service that ran it. A report with another hash does not count. A change
-to that code ends this trial and needs a new id and registration; `tests/test_pattern_forward.py` fails until then.
+Every stored report carries `rule_sha256`: the hash of `intelligence/pattern_library.py` and of every function, class and constant in GRID that
+it reaches, however deep: the input and price readers with their SQL, the splits rule and the market calendar. The outcomes are read through
+the same code. So the row itself shows which code made it, on the service that ran it, and a report with another hash does not count. A change to
+that code ends this trial and needs a new id and registration; `tests/test_pattern_forward.py` fails until then. After the last Sunday such a
+change only means that the look runs from the last commit with the registered hash.
+
+Two lists of facts are not in the hash: the calendar's one-off closures, since the exchange can close on a day nobody planned, and the ticker
+status file (delisted and renamed companies).
 
 ## The forecasts
 They are saved already. The Sunday sweep (05:00 UTC, 90-day horizon) stores one row in `universe_ranking_history` with the id of every decision
@@ -21,9 +26,10 @@ used, both "rose more than 0.5 % by the first close at or after 7 days":
 - **ordinary** (the baseline): over every past session of the last five years that the 50 were picked from.
 
 ## Fixed now, in `past-patterns-forward-1.json`
-- **Weeks:** the 26 Sundays from 2027-01-24 to 2027-07-18. A Sunday's sweep is the first ranking row stored between 05:00 and 09:00 UTC, and its
-  names are exactly the decisions that row lists. A run by hand, on another day or through the API is never in it. A missed Sunday
-  stays missed: it is listed and not replaced.
+- **Weeks:** the 26 Sundays from 2027-01-24 to 2027-07-18. A Sunday's sweep is the scheduled job's own ranking row: the first 90-day one marked
+  `trigger = weekly_sweep`, which only that job writes, and stored between 05:00 and 09:00 UTC by the database's clock (`stored_at`). A ranking stored
+  by hand in the same hours has no such mark and never takes its place. The week's names are exactly the decisions that row lists, each
+  saved between 05:00 and the moment the row was stored. A missed Sunday stays missed: it is listed and not replaced.
 - **Names:** every ticker of that sweep whose report has at least 40 similar and 250 ordinary days. The others are counted by reason.
 - **Outcome:** GRID's stored completed closes, from the last session before the forecast to the first close at or after 7 days, as GRID held
   them at 2027-08-02 12:00 UTC. A later run reads the same prices.
@@ -38,12 +44,14 @@ Each forecast's error is its squared distance from what happened (1 rose, 0 did 
 ordinary error minus the similar error. All names of a week share the same 50 days, so the week is the unit, not the name.
 
 **It passes when the weekly results average above zero with a t of at least 1.714 on both counts:** the plain one, and Newey-West's with four weeks of
-memory, because the market state changes slowly and neighbouring weeks can be alike. (1.714 is the one-sided 5 % point at 23 degrees of
+memory, because the market state changes slowly and neighbouring weeks can be alike. Weeks are compared by calendar distance: the weeks on either
+side of a lost one are two apart, and a lost week is left out of the mean and of every product, never filled in. Each term is divided by the
+number of weeks that count minus one, at every distance. (1.714 is the one-sided 5 % point at 23 degrees of
 freedom, the fewest weeks that count.)
 
 ## One look
 `python -m analysis.pattern_forward verdict --owner-word LINK`, from 2027-08-02 12:00 UTC, with the owner's go for this look. It first writes the cohort
-(every week, run, decision id and hash) with its digest to `claim.json` in the registered directory, exclusively and flushed to disk. Only then
+(every week, run, decision id and hash, and the session each week's outcome starts from) with its digest to `claim.json` in the registered directory, exclusively and flushed to disk. Only then
 does it read an outcome. While the claim exists nothing is scored again, also after an interrupted run. `status` shows counts and never a score.
 
 ## What the bar means

@@ -28,8 +28,8 @@ Pipeline:
 
 from __future__ import annotations
 
+import ast
 import hashlib
-import inspect
 import math
 from bisect import bisect_left
 from dataclasses import asdict, dataclass, field
@@ -757,21 +757,96 @@ def _decision_instant(as_of: date | None, as_of_ts: datetime | None) -> tuple[da
     return as_of_ts.astimezone(_NEW_YORK).date(), as_of_ts.astimezone(timezone.utc)
 
 
+_REPO = Path(__file__).resolve().parents[1]
+
+# Left out of the hash: a list of facts, not a rule. The exchange can close on
+# a day nobody planned, and that day must not end the trial.
+_FACTS_NOT_RULES: frozenset[str] = frozenset({"ingestion.market_calendar.SPECIAL_CLOSURES"})
+
+
+@lru_cache(maxsize=None)
+def _module_names(module: str) -> dict[str, list[tuple[str, ast.AST]]] | None:
+    """Each top-level name of a GRID module with the source that defines it; None outside GRID."""
+    base = _REPO.joinpath(*module.split("."))
+    path = next((p for p in (base.with_suffix(".py"), base / "__init__.py") if p.is_file()), None)
+    if path is None:
+        return None
+    source = path.read_text(encoding="utf-8")
+    lines, names = source.splitlines(), {}
+    todo: list[ast.stmt] = list(ast.parse(source).body)
+    while todo:
+        node = todo.pop(0)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            found = [node.name]
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:      # each name alone: another name on the line is no change
+                one = (ast.ImportFrom(node.module, [alias], node.level) if isinstance(node, ast.ImportFrom)
+                       else ast.Import([alias]))
+                names.setdefault(alias.asname or alias.name.split(".")[0], []).append((ast.unparse(one), one))
+            continue
+        elif isinstance(node, (ast.If, ast.Try, ast.With)):
+            todo += [n for n in ast.walk(node) if isinstance(n, ast.stmt) and n is not node]
+            continue
+        else:
+            found = [n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+        first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+        for name in found:
+            names.setdefault(name, []).append(("\n".join(lines[first - 1:node.end_lineno]), node))
+    return names
+
+
+def rule_sources() -> dict[str, str]:
+    """The source of everything in GRID this check runs on, by ``module.name``.
+
+    This file, and from each name it imports every function, class and constant
+    that one refers to in turn: the readers, their SQL, the splits rule and the
+    market calendar. Outcomes are read through the same functions.
+    """
+    out: dict[str, str] = {}
+
+    def follow_import(node: ast.AST) -> None:
+        if isinstance(node, ast.ImportFrom):
+            if node.level:
+                raise ValueError(f"relative import not followed: {ast.unparse(node)}")
+            for alias in node.names:
+                follow(node.module, alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                whole_file(alias.name)
+
+    def whole_file(module: str) -> None:
+        for name in _module_names(module) or {}:
+            follow(module, name)
+
+    def follow(module: str, name: str) -> None:
+        key, names = f"{module}.{name}", _module_names(module)
+        if key in out or key in _FACTS_NOT_RULES or names is None:
+            return
+        if name not in names:
+            whole_file(key)      # ``from package import module``
+            return
+        out[key] = "\n".join(source for source, _ in names[name])
+        for _, defined in names[name]:
+            for node in ast.walk(defined):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    follow_import(node)
+                elif isinstance(node, ast.Name) and node.id in names:
+                    follow(module, node.id)
+
+    whole_file("intelligence.pattern_library")
+    out["intelligence.pattern_library"] = "\n".join(Path(__file__).read_text(encoding="utf-8").splitlines())
+    return out
+
+
 @lru_cache(maxsize=1)
 def rule_sha256() -> str:
-    """Hash of the code that decides what the check forecasts.
+    """Hash of the code that decides what the check forecasts and how it is scored.
 
-    This file, which holds every setting, and the three shared readers its
-    inputs and prices come through. A change to any of them is another check:
-    its reports carry another hash and don't count in the running trial.
+    A change to any of :func:`rule_sources` is another check: its reports carry
+    another hash and don't count in the running trial.
     """
-    from intelligence.hypothesis_trials import load_completed_closes
-    from store.observations import read_completed_closes_on_basis
-
-    parts = [Path(__file__).read_text(encoding="utf-8")]
-    parts += [inspect.getsource(reader) for reader in (
-        read_window_known_at, load_completed_closes, read_completed_closes_on_basis)]
-    return hashlib.sha256("\0".join(parts).replace("\r\n", "\n").encode()).hexdigest()
+    return hashlib.sha256("\0".join(
+        f"{name}\0{source}" for name, source in sorted(rule_sources().items())).encode()).hexdigest()
 
 
 def build_pattern_match_report(
