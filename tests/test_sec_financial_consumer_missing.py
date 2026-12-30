@@ -171,12 +171,21 @@ def test_incomplete_fundamentals_do_not_publish_trading_verdict(monkeypatch):
         "AAA": {"revenue_cagr": 0.5, "margin_trend": None, "shareholder_yield": 0.1},
     })
     monkeypatch.setattr(fd, "_load_batch_price_cagrs", lambda *args: {"AAA": -0.5})
-    monkeypatch.setattr(fd, "get_financial_generation", lambda conn: "a" * 32)
+    monkeypatch.setattr(fd, "verified_financial_actors", lambda *args: {"AAA"})
+    monkeypatch.setattr(fd, "get_financial_generation", lambda conn, actor_ids: "a" * 32)
     assert fd.compute_divergence(MagicMock(), as_of=date(2026, 11, 8)) == []
 
 
 def sector_rows(amounts, year=2025):
-    return [(date(year, 12, 31), metric, value) for metric, value in amounts.items()]
+    return [("NVDA", date(year, 12, 31), metric, value) for metric, value in amounts.items()]
+
+
+def flows(conn):
+    """What both financial scorers read: one statement for the whole sector."""
+    result = sh._load_annual_flows(conn, ["NVDA"])
+    assert "capital_flows_current" in str(conn.execute.call_args.args[0])
+    assert conn.execute.call_count == 1
+    return result
 
 
 @pytest.mark.parametrize("missing", sorted(COMPLETE.keys() - {"tax", "r_and_d", "acquisitions"}))
@@ -185,7 +194,7 @@ def test_sector_capital_score_requires_all_components(monkeypatch, missing):
     amounts = dict(COMPLETE)
     del amounts[missing]
     conn = mock_connection(sector_rows(amounts))
-    assert sh._capital_allocation_score(conn, ["NVDA"]) is None
+    assert sh._capital_allocation_score(flows(conn), ["NVDA"]) is None
 
 
 def test_sector_reported_zero_components_remain_valid(monkeypatch):
@@ -193,7 +202,7 @@ def test_sector_reported_zero_components_remain_valid(monkeypatch):
     amounts = {metric: 0.0 for metric in COMPLETE}
     amounts["revenue"] = 100.0
     conn = mock_connection(sector_rows(amounts))
-    assert sh._capital_allocation_score(conn, ["NVDA"]) == pytest.approx(2 / 3)
+    assert sh._capital_allocation_score(flows(conn), ["NVDA"]) == pytest.approx(2 / 3)
 
 
 @pytest.mark.parametrize("missing_year", [2022, 2025])
@@ -205,11 +214,11 @@ def test_sector_margin_does_not_substitute_older_endpoint(monkeypatch, missing_y
         if year == missing_year:
             del amounts["cogs"]
         rows.extend(sector_rows(amounts, year))
-    assert sh._margin_score(mock_connection(rows), ["NVDA"]) is None
+    assert sh._margin_score(flows(mock_connection(rows)), ["NVDA"]) is None
 
 
 def test_sector_revenue_only_is_not_a_margin_or_capital_score(monkeypatch):
     monkeypatch.setattr(sh, "_table_exists", lambda *args: True)
     rows = sector_rows({"revenue": 100}, 2025) + sector_rows({"revenue": 90}, 2024)
-    assert sh._margin_score(mock_connection(rows), ["NVDA"]) is None
-    assert sh._capital_allocation_score(mock_connection(rows), ["NVDA"]) is None
+    assert sh._margin_score(flows(mock_connection(rows)), ["NVDA"]) is None
+    assert sh._capital_allocation_score(flows(mock_connection(rows)), ["NVDA"]) is None
