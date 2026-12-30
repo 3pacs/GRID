@@ -27,12 +27,18 @@ Checks
   below the out-of-sample median (logit ``<= 0``). With overlapping labels the
   last ``gap`` rows of every block are dropped, so no label spans two blocks
   (the split stays symmetric).
-* **DSR**, #979's corrected deflated Sharpe ratio
+* **Luck test** (:func:`matrix_max_sharpe`), which decides since gate v2: a
+  candidate must beat the best of ``n_trials`` worthless trials with 95%
+  confidence. The null is a joint block bootstrap of the centred trial returns
+  (White 2000), so it reflects sampling luck and the trials' correlation only.
+* **DSR**, reported but no longer deciding: #979's deflated Sharpe ratio
   (:func:`alpha_research.validation.gauntlet.deflated_sharpe_ratio`): per-period
   Sharpe, ``n_trials`` from the caller's ledger (every declared trial, not
   just the matrix columns) and the *cross-trial* variance of the matrix
   columns' Sharpe ratios. With overlapping labels the observation count is
-  deflated to ``T // (overlap_depth + 1)``.
+  deflated to ``T // (overlap_depth + 1)``. That variance mixes luck with real
+  differences between the trials: a few losing trials push the bar past a
+  genuinely good one, which is why gate v1's use of it as a pass rule ended.
 
 The embargo reuses #979's dependence sizing
 (:func:`analysis.offline_research_proof.autocorrelation_block` on the
@@ -40,7 +46,8 @@ matrix's cross-trial mean return): ``max(ceil(embargo_fraction * T),
 block - 1)``.
 
 Pre-registered thresholds (:class:`OverfitGateConfig`): PBO < 0.5 and every
-candidate trial's DSR > 0.95. Thresholds may be made stricter, never looser,
+candidate trial's luck-test confidence > 0.95 (``dsr_min``, the name v1 gave
+the same 95% level). Thresholds may be made stricter, never looser,
 and the structural settings (groups, partitions, embargo fraction) are fixed.
 """
 
@@ -61,14 +68,15 @@ from scipy import stats
 from alpha_research.validation.gauntlet import (
     DSR_CONFIDENCE,
     DeflatedSharpe,
+    MaxSharpeTest,
     deflated_sharpe_ratio,
     trial_sharpe_variance,
 )
 from analysis.offline_research_proof import autocorrelation_block
 
-GATE_VERSION = "s11-overfit-gate-v1"
+GATE_VERSION = "s11-overfit-gate-v2"
 PBO_MAX = 0.5  # pass iff PBO < PBO_MAX
-DSR_MIN = DSR_CONFIDENCE  # pass iff DSR > DSR_MIN (0.95)
+DSR_MIN = DSR_CONFIDENCE  # pass iff the luck test's confidence > DSR_MIN (0.95)
 CPCV_GROUPS = 10
 CPCV_TEST_GROUPS = 2
 CSCV_PARTITIONS = 16
@@ -76,6 +84,10 @@ EMBARGO_FRACTION = 0.01
 # Rows each CSCV block must keep after its gap (a Sharpe needs a few points).
 MIN_ROWS_PER_PARTITION = 4
 CSCV_CHUNK = 2048
+# The luck test's bootstrap: fixed, so the same matrix always gives the same verdict.
+BOOTSTRAP_DRAWS = 4999
+BOOTSTRAP_SEED = 20261230
+BOOTSTRAP_CHUNK = 512
 
 
 class OverfitInputError(ValueError):
@@ -501,6 +513,93 @@ def matrix_deflated_sharpe(
     )
 
 
+def _bootstrap_max_t(
+    centred: np.ndarray, block: int, draws: int, seed: int, columns: Sequence[int]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Circular block bootstrap of the columns' t statistics under a true mean of 0.
+
+    Rows are resampled jointly, so the trials keep their correlation. Returns
+    the largest t over all columns per draw, and the t of ``columns``.
+    """
+    n, k = centred.shape
+    rng = np.random.default_rng(seed)
+    squares = centred**2
+    per_draw = math.ceil(n / block)
+    offsets = np.arange(block)
+    largest = np.empty(draws)
+    own = np.empty((draws, len(columns)))
+    for start in range(0, draws, BOOTSTRAP_CHUNK):
+        m = min(BOOTSTRAP_CHUNK, draws - start)
+        begins = rng.integers(0, n, size=(m, per_draw))
+        rows = ((begins[:, :, None] + offsets) % n).reshape(m, -1)[:, :n]
+        flat = (rows + np.arange(m)[:, None] * n).ravel()
+        weights = np.bincount(flat, minlength=m * n).reshape(m, n).astype(float)
+        sharpe = _sharpe_from_moments(np.full(m, float(n)), weights @ centred, weights @ squares)
+        t = sharpe * math.sqrt(n)
+        largest[start : start + m] = t.max(axis=1)
+        own[start : start + m] = t[:, list(columns)]
+    return largest, own
+
+
+def matrix_max_sharpe(
+    matrix: pd.DataFrame,
+    candidates: Sequence[str],
+    *,
+    n_trials: int,
+    overlap_depth: int = 0,
+    confidence: float = DSR_MIN,
+) -> dict[str, MaxSharpeTest]:
+    """The luck test: does a candidate beat the best of ``n_trials`` worthless trials?
+
+    Every column is centred to a true mean of 0 and the rows are resampled in
+    circular blocks (White 2000), which gives the distribution of the *largest*
+    t statistic the measured trials reach by luck, with their correlation, tails
+    and serial dependence. The spread of the trials' own Sharpes plays no part.
+    Declared trials without a column are taken as independent worthless trials
+    (factor ``Phi(t / s) ** missing``, ``s`` the candidate's own bootstrap
+    standard error, at least 1), so an unmeasured trial still raises the bar.
+
+    The block covers the candidates' and the mean trial's autocorrelation and is
+    never shorter than ``overlap_depth + 1``.
+    """
+    values = validate_matrix(matrix)
+    names = list(matrix.columns)
+    for candidate in candidates:
+        if candidate not in names:
+            raise OverfitInputError(f"candidate {candidate!r} is not a matrix column")
+    if n_trials < len(names):
+        raise OverfitInputError("n_trials cannot be below the matrix's trial count")
+    where = [names.index(c) for c in candidates]
+    depth = int(overlap_depth)
+    block = max(
+        autocorrelation_block(series, depth)[0]
+        for series in [values.mean(axis=1), *(values[:, j] for j in where)]
+    )
+    n = len(values)
+    observed = per_period_sharpe(values, axis=0) * math.sqrt(n)
+    largest, own = _bootstrap_max_t(
+        values - values.mean(axis=0), int(block), BOOTSTRAP_DRAWS, BOOTSTRAP_SEED, where
+    )
+    missing = int(n_trials) - len(names)
+    out = {}
+    for i, candidate in enumerate(candidates):
+        t = float(observed[where[i]])
+        p = (1 + int(np.sum(largest >= t))) / (BOOTSTRAP_DRAWS + 1)
+        scale = max(1.0, float(own[:, i].std(ddof=1)))
+        value = float((1 - p) * stats.norm.cdf(t / scale) ** missing)
+        out[candidate] = MaxSharpeTest(
+            confidence=value,
+            passed=bool(value > confidence),
+            required=float(confidence),
+            n_trials=int(n_trials),
+            n_measured=len(names),
+            method="block_bootstrap_max",
+            block=int(block),
+            n_bootstrap=BOOTSTRAP_DRAWS,
+        )
+    return out
+
+
 def embargo_rows(
     matrix: pd.DataFrame, overlap_depth: int = 0, fraction: float = EMBARGO_FRACTION
 ) -> tuple[int, dict[str, Any]]:
@@ -530,9 +629,11 @@ def evaluate_trial_matrix(
     overlap_depth: int = 0,
     config: OverfitGateConfig | None = None,
 ) -> dict[str, Any]:
-    """PBO, CPCV and per-candidate DSR over the full matrix, with the pass/fail verdict.
+    """PBO, CPCV and the luck test over the full matrix, with the pass/fail verdict.
 
-    Passes iff ``PBO < pbo_max`` and every candidate's ``DSR > dsr_min``.
+    Passes iff ``PBO < pbo_max`` and every candidate beats the best of
+    ``n_trials`` worthless trials with confidence above ``dsr_min``. Each
+    candidate's DSR is reported beside it and decides nothing.
     Raises :class:`OverfitInputError` when the matrix cannot support the checks.
     """
     config = config or OverfitGateConfig()
@@ -560,6 +661,19 @@ def evaluate_trial_matrix(
     pbo_passed = pbo.pbo < config.pbo_max
     if not pbo_passed:
         reasons.append(f"PBO {pbo.pbo:.4f} >= {config.pbo_max}")
+    luck = matrix_max_sharpe(
+        matrix,
+        candidates,
+        n_trials=n_trials,
+        overlap_depth=int(overlap_depth),
+        confidence=config.dsr_min,
+    )
+    for candidate, test in luck.items():
+        if not test.passed:
+            reasons.append(
+                f"luck test of {candidate[:12]}: {test.confidence:.4f} <= {config.dsr_min} "
+                f"that it beats the best of {test.n_trials} worthless trials"
+            )
     dsr: dict[str, dict[str, Any]] = {}
     for candidate in candidates:
         try:
@@ -571,12 +685,10 @@ def evaluate_trial_matrix(
                 confidence=config.dsr_min,
             )
         except ValueError as exc:  # e.g. non-positive Sharpe variance from extreme moments
-            dsr[candidate] = {"dsr": None, "passed": False, "error": str(exc)}
-            reasons.append(f"DSR of {candidate[:12]} unavailable: {exc}")
+            dsr[candidate] = {"dsr": None, "error": str(exc)}
             continue
         dsr[candidate] = {
             "dsr": result.dsr,
-            "passed": result.passed,
             "sharpe_per_period": result.sharpe,
             "sr0_per_period": result.sr0,
             "expected_max_z": result.expected_max_z,
@@ -586,15 +698,14 @@ def evaluate_trial_matrix(
             "skewness": result.skewness,
             "kurtosis": result.kurtosis,
         }
-        if not result.passed:
-            reasons.append(f"DSR of {candidate[:12]} {result.dsr:.4f} <= {config.dsr_min}")
     return {
         "passed": not reasons,
         "reasons": reasons,
         "pbo": pbo.as_dict(),
         "pbo_passed": pbo_passed,
+        "max_sharpe": {c: asdict(test) for c, test in luck.items()},
+        "max_sharpe_passed": all(test.passed for test in luck.values()),
         "dsr": dsr,
-        "dsr_passed": all(d["passed"] for d in dsr.values()),
         "cpcv": cpcv.as_dict(),
         "embargo": embargo,
         "embargo_basis": embargo_basis,

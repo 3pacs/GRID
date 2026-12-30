@@ -797,9 +797,8 @@ class TestGauntletCalibrationAndVerdict:
         assert "deflated_sharpe_unavailable" in res_unavail.details
         assert "verdict_downgrade_reason" in res_unavail.details
 
-        # 2. DSR computed and FAILED (huge trial Sharpe variance + many trials) -> MARGINAL
-        wide_trials = np.linspace(-2.0, 2.0, 100)
-        res_fail_dsr = gauntlet.run_gauntlet(
+        # 2a. The siblings' spread alone does not sink a strong signal (the DSR's bar did).
+        res_wide = gauntlet.run_gauntlet(
             signal,
             fwd,
             n_models_tested=100,
@@ -808,10 +807,34 @@ class TestGauntletCalibrationAndVerdict:
             n_permutations=39,
             n_subsample_splits=10,
             seed=42,
-            trial_sharpes=wide_trials,
+            trial_sharpes=np.linspace(-2.0, 2.0, 100),
             calendar=dates,
         )
+        assert res_wide.deflated_sharpe < 0.01  # reported, no longer deciding
+        assert res_wide.deflated_sharpe_passed is True
+        assert res_wide.verdict == "ROBUST"
+
+        # 2b. A weak signal that one try would pass and the best of 100 lucky tries
+        # would match: the luck test FAILS it -> MARGINAL. Near-identical siblings
+        # (almost no spread) let the DSR wave it through.
+        weak_rng = np.random.default_rng(7)
+        weak_sig = weak_rng.normal(size=(n, k))
+        weak_fwd = 0.0006 * weak_sig + weak_rng.normal(0.0, 0.01, size=(n, k))
+        res_fail_dsr = gauntlet.run_gauntlet(
+            pd.DataFrame(weak_sig, index=dates, columns=cols),
+            pd.DataFrame(weak_fwd, index=dates, columns=cols),
+            n_models_tested=100,
+            top_n=3,
+            cost_bps=0.0,
+            n_permutations=39,
+            n_subsample_splits=10,
+            seed=42,
+            trial_sharpes=np.linspace(-1e-6, 1e-6, 100),
+            calendar=dates,
+        )
+        assert res_fail_dsr.deflated_sharpe > 0.95
         assert res_fail_dsr.deflated_sharpe_passed is False
+        assert "luck test failed" in res_fail_dsr.details["verdict_downgrade_reason"]
         assert res_fail_dsr.verdict == "MARGINAL"
         assert "verdict_downgrade_reason" in res_fail_dsr.details
 

@@ -181,6 +181,8 @@ def shard_cost(shard: dict) -> float:
         if cell["test"] == "gauntlet_full":
             per += cell["n"] * 0.08
         return reps * per
+    if cell["test"] == "max_sharpe_best_of":  # 4,999 bootstrap draws of n rows
+        return reps * (0.02 + cell["n"] * 1e-4)
     if cell["test"] == "dsr_best_of":
         return reps * (1e-4 * int(params.get("n_trials", 1)) + 1e-3)
     return reps * (0.02 + cell["n"] * 1e-4)

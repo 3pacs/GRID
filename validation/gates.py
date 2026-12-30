@@ -177,7 +177,7 @@ def _check_recorded_overfitting(
                     if status_key in entry and entry[status_key] is not None:
                         if str(entry[status_key]).strip().upper() == "FAIL":
                             return False, f"{key}.{status_key}=FAIL"
-                for sub_bool in ("pbo_passed", "dsr_passed", "deflated_sharpe_passed"):
+                for sub_bool in ("pbo_passed", "dsr_passed", "deflated_sharpe_passed", "max_sharpe_passed"):
                     if entry.get(sub_bool) is False:
                         return False, f"{key}.{sub_bool}=False"
             else:
@@ -189,6 +189,7 @@ def _check_recorded_overfitting(
             "pbo_passed",
             "dsr_passed",
             "deflated_sharpe_passed",
+            "max_sharpe_passed",
         ):
             if bool_key in container and container[bool_key] is not None:
                 recorded = True

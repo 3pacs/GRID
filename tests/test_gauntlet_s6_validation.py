@@ -21,7 +21,9 @@ import pytest
 from alpha_research.validation import gauntlet
 from alpha_research.validation.gauntlet import (
     deflated_sharpe_ratio,
+    effective_observations,
     expected_max_sharpe,
+    max_sharpe_test,
     permutation_block_length,
     permutation_test,
     probabilistic_sharpe_ratio,
@@ -134,7 +136,10 @@ def test_run_gauntlet_reports_dsr_in_consistent_units(monkeypatch, small_panels)
     assert result.deflated_threshold == pytest.approx(dsr["sr0_per_period"] * math.sqrt(252))
     assert result.deflated_threshold > 1.0
     assert result.deflated_sharpe == dsr["dsr"]
-    assert result.deflated_sharpe_passed == (dsr["dsr"] > 0.95)
+    # the luck test decides, the DSR is reported
+    luck = result.details["max_sharpe_test"]
+    assert luck["n_trials"] == 96 and luck["method"] == "independent_trials"
+    assert result.deflated_sharpe_passed == (luck["confidence"] > 0.95)
     assert result.min_attainable_p == pytest.approx(1 / 21)
 
 
@@ -150,6 +155,54 @@ def test_run_gauntlet_dsr_unavailable_without_trial_sharpes(monkeypatch, small_p
     assert "cross-trial" in result.details["deflated_sharpe_unavailable"]
     with pytest.raises(ValueError, match="one per-period Sharpe"):
         run_gauntlet(signal, returns, n_models_tested=4, trial_sharpes=[0.1, 0.2])
+
+
+def test_max_sharpe_test_is_the_chance_every_worthless_trial_lands_lower():
+    one = max_sharpe_test(0.1, 1, 250, skewness=-0.5, kurtosis=5.0)
+    assert one.confidence == pytest.approx(probabilistic_sharpe_ratio(0.1, 0.0, 250, -0.5, 5.0))
+    many = max_sharpe_test(0.1, 40, 250, skewness=-0.5, kurtosis=5.0)
+    assert many.confidence == pytest.approx(one.confidence**40) and many.confidence < one.confidence
+    for bad in ({"n_trials": 0}, {"n_trials": 2.5}, {"n_observations": 1}, {"confidence": 1.0}):
+        with pytest.raises(ValueError):
+            max_sharpe_test(**{"sharpe": 0.1, "n_trials": 10, "n_observations": 250, **bad})
+
+
+@pytest.mark.parametrize("n_trials", [10, 100])
+def test_max_sharpe_test_size_on_the_best_of_worthless_trials(n_trials):
+    """The winner of N worthless trials passes 5% of the time, whatever N is."""
+    best = np.random.default_rng(1).normal(0, 1 / math.sqrt(1000), (4000, n_trials)).max(axis=1)
+    rate = np.mean([max_sharpe_test(s, n_trials, 1000).passed for s in best])
+    assert 0.035 <= rate <= 0.065
+
+
+def test_effective_observations_shrink_only_for_positive_dependence():
+    rng = np.random.default_rng(4)
+    noise = rng.normal(size=4000)
+    trending, reverting = np.empty(4000), np.empty(4000)
+    trending[0] = reverting[0] = noise[0]
+    for t in range(1, 4000):
+        trending[t] = 0.3 * trending[t - 1] + noise[t]
+        reverting[t] = -0.3 * reverting[t - 1] + noise[t]
+    assert effective_observations(noise) == 4000
+    assert effective_observations(reverting) == 4000
+    # true ratio (1 - phi) / (1 + phi) = 0.54
+    assert 0.5 <= effective_observations(trending) / 4000 <= 0.65
+
+
+def test_max_sharpe_test_size_holds_on_autocorrelated_returns():
+    """AR(1) returns, best of 10: taken as independent it passes noise about 3x too often."""
+    rng = np.random.default_rng(2)
+    passed = naive = 0
+    for _ in range(400):
+        raw = rng.normal(size=(500, 10))
+        for t in range(1, 500):
+            raw[t] += 0.2 * raw[t - 1]
+        sharpes = raw.mean(axis=0) / raw.std(axis=0, ddof=1)
+        j = int(np.argmax(sharpes))
+        passed += max_sharpe_test(sharpes[j], 10, effective_observations(raw[:, j])).passed
+        naive += max_sharpe_test(sharpes[j], 10, 500).passed
+    assert naive / 400 > 0.10
+    assert passed / 400 <= 0.09
 
 
 # --- 2. block permutation null ----------------------------------------------------------

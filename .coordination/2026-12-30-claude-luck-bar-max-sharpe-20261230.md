@@ -1,0 +1,8 @@
+- 2026-12-30 claude, branch `claude/luck-bar-max-sharpe-20261230`, base origin/main abca8ae7f. Refs #1695. Pull request only; no server, ledger, stored row, service or timer touched. The merge needs Codex's accept, the coordinator's OK and Anik's word.
+  - Defect: a pass on the deflated Sharpe ratio (DSR) depended on how far apart the other trials' Sharpes were. Losing siblings raised the bar: a true annual Sharpe of 2 among nine losing trials passed 0.6% of the time. The first null-farm sweep never had losing siblings, and one test asserted the defect.
+  - Change: a maximum-statistic luck test decides (`overfitting.matrix_max_sharpe`, a joint block bootstrap; `gauntlet.max_sharpe_test` where only summary figures exist). The DSR is still computed and reported. The overfit gate is v2 with a new pinned registration, so a v1 pass on a ledger no longer satisfies `require_overfit_gate`. `validation/gates.py` also reads `max_sharpe_passed`.
+  - Measured: noise passes 3.0 to 6.6% (DSR: 0 to 4.6%); the case above passes 85.0%. Table in `docs/research/null-calibration-farm-v1.md`, "After the sweep".
+  - Trade-off for the reviewer: the DSR rule passed almost no noise, so against pure noise the new rule is looser, at its stated 5%. Against recorded results it is stricter: v3 and v5 of the ensemble looks lose their DSR pass. No recorded verdict changes.
+  - Not changed: the ensemble's frozen registrations, records and code; PBO, CPCV, thresholds (0.5 and 0.95); no caller in the repository records an overfit gate outside tests.
+  - Verified: the suites that cover these files and the others that import them pass on Python 3.12 (1,120 tests). The size tests run in CI.
+  - Left: review, CI, merge. The full null-farm sweep has not been re-run.

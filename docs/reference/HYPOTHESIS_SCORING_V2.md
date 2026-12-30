@@ -49,7 +49,7 @@ Rules:
   trial of the batch (untestable/ineligible at p = 1 count in the denominator)
   at its frozen `q` (≤ 0.10). Batches draw nothing from S11's alpha-spending
   schedule; their trials do count in `declared_trial_count`, so the S11 overfit
-  gate's DSR deflates by them and a gate passed before a batch is stale after it.
+  gate's luck test counts them and a gate passed before a batch is stale after it.
 - **Ledger before DB.** The batch record is appended (under a file lock) before
   any row changes; a crash between the two is replayed on the next run
   (`_replay_unapplied`, idempotent: only `active` rows change).
@@ -129,7 +129,7 @@ written; without the env the scorer writes nothing (`TrialLedgerNotConfigured`).
 
 ### Two ledgers, one trial count (open requirement)
 
-`declared_trial_count` (the DSR trial count the S11 overfit gate deflates by)
+`declared_trial_count` (the trial count the S11 overfit gate's luck test uses)
 counts only the ledger it is given. With hypothesis batches in the dedicated
 ledger, the canonical research ledger's gate would under-count. **Once
 `grid-hypothesis-loop` exists, the overfit gate (`evaluate_overfit_gate` /
