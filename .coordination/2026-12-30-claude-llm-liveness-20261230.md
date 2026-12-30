@@ -8,3 +8,7 @@
   - Not covered: each process still waits one full timeout the first time it meets a locked GPU. The 3090's server runs without `--slots`, so health reads `unsure` for it.
   - After the first review: only a written token clears a server that hung; odd `/slots` or chat replies prove nothing; addresses of one GPU are checked in turn; the interval is always finite; the monitor stops with grid-api; an unreadable temperature is `degraded`, not `down`, and never healed.
   - Left: CI, Codex review, Anik's word for the merge. `grid-fleet-heartbeat` runs from an older release (2316256c) and needs to move to one that has this change.
+
+After the first hosted run: the two new settings were not classified in
+`api/settings_exposure.py` (`tests/test_settings_exposure.py` failed). Both are listed as visible,
+like the other model addresses and timeouts; URL credentials stay masked.
