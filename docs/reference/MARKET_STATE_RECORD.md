@@ -428,9 +428,13 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
     split's date, that earlier session is kept, and the ticker is compared with an average on the old basis for
     that one session (about 0.2 points of breadth). It is not listed as a jump either, because a jump beside a
     recorded split is taken to be that split. A change on the split's date or one session after it is not
-    misread. Measured read-only on production rows on 2026-12-30: 14 recorded splits among the members in the
-    480 days to 2026-12-29; where the stored closes show the change (4 of them), it is on the split's own date;
-    the other 10 show no change of basis there, so those rows share one basis. None was a session early.
+    misread. A forward split stored early reads low; a reverse split would read high. Measured read-only on
+    production rows on 2026-12-30: 14 recorded splits among the members in the 480 days to 2026-12-29, each
+    checked for a close more than 10 % away from the previous stored close within 8 calendar days either side
+    of the recorded date. In 4 the stored closes change by the split's ratio, on the split's own date. In 7
+    more, with ratios from 1-for-5 to 25-for-1, no close in that window moves by anything near the ratio. The
+    last 3 have ratios within 7 % of 1, too small for that check to see either way. None of the 11 it can see
+    was a session early.
 - **Sessions.** The closes are put on the pinned XNYS sessions before anything rolls. A stored row dated a closed
   day is dropped and counted (`off_session_rows_dropped`, which keeps the count and the newest five dates): a vendor can serve a carried bar on a holiday, and one
   extra row would shift every later 50-row window by a day. A session a ticker has no close for stays empty, so
