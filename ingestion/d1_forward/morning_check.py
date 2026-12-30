@@ -15,7 +15,8 @@ not a regular session it says so and exits 0. Otherwise it checks, reading only:
 7. **reconcile**: the reconcile of S's calendar day ran (``OK`` or ``PARTIAL``), with its ``missed_by_polls``.
    One failure is not red: a day the SEC announced EDGAR closed though the market was open (:func:`edgar_closed`),
    such as 2026-12-24. Check 6 then excepts the reconcile unit too, once its journal shows that same run.
-   It is also red while an earlier day's reconcile is owed (``reconcile_owed``): the SEC can publish an index late.
+   It is also red while an earlier day's reconcile is owed (``reconcile_owed``): the SEC can publish an index late,
+   and a ``PARTIAL`` run is tried again.
 8. **raw size**: the size of each producer's ``raw/`` directory, as ``du`` counts it. Never red.
 
 It needs no database and no writer password: every check reads the producers' run records under the D1 run
@@ -226,8 +227,9 @@ def _not_that_run(closure: Closure, systemctl: Systemctl, journal: Journal) -> s
 
     A start that fails before it writes a record (a refused gate, a lock wait that ran out) leaves the records as an
     earlier run left them. So the unit's last invocation must have exited 2, as the collector does for a run that
-    ended ``FAILED``, and must have printed that run's id last. The unit first catches up any day still owed
-    (``reconcile_owed``); those runs must have ended ``OK``."""
+    ended ``FAILED``, and must have printed that run's id first. The unit then catches up any day still owed
+    (``reconcile_owed``): those runs must have printed ``OK``. A catch-up that failed without printing (its lock wait
+    ran out, or the list could not be read) makes the unit exit 3, so it is never excused."""
     got = systemctl(["show", RECONCILE_UNIT, "-p", "InvocationID", "-p", "ExecMainCode", "-p", "ExecMainStatus"])
     show = dict(line.split("=", 1) for line in got.stdout.splitlines() if "=" in line)
     if got.returncode != 0 or not show.get("InvocationID"):
@@ -243,9 +245,9 @@ def _not_that_run(closure: Closure, systemctl: Systemctl, journal: Journal) -> s
             except ValueError:
                 continue
     runs = [(r.get("run_id"), r.get("status")) for r in printed]
-    if runs[-1:] != [(closure.run_id, "FAILED")]:
-        return "its last invocation did not print that run last"
-    if any(status != "OK" for _, status in runs[:-1]):
+    if runs[:1] != [(closure.run_id, "FAILED")]:
+        return "its last invocation did not print that run first"
+    if any(status != "OK" for _, status in runs[1:]):
         return "its last invocation also ran an earlier day, and that run did not end OK"
     return None
 
@@ -293,8 +295,8 @@ def edgar_closed(root: Path, session: date) -> Closure | None:
     - the SEC announced it: the session is in ``reconcile_owed.EDGAR_CLOSED``;
     - every reconcile of the day ended ``FAILED``, and its only failure is the day's own index URL, refused as an
       absent file is (:func:`_index_absent`);
-    - the last of them is the last reconcile of any day the collector started, so no later run that died without an
-      end is hidden;
+    - no later reconcile of the day started, and each one of another day that started after it (the unit's catch-up)
+      ended ``OK``, so no later run that failed or died without an end is hidden;
     - the session's collector status is ``OK``: its closing poll read the feed without a gap;
     - nothing recorded is dated on the session's New York day: no feed entry or high-water mark a poll recorded, and
       no fetched filing's acceptance (``EDGAR_INSTANTS``). The closing poll alone is not enough, because a stale page
@@ -306,7 +308,12 @@ def edgar_closed(root: Path, session: date) -> Closure | None:
     starts = [r for r in recs if r["kind"] == "run_start" and r.get("mode") == "reconcile"]
     ends = [r for r in recs if r["kind"] == "run_end"]
     runs = [r for r in ends if r.get("mode") == "reconcile" and r.get("day") == session.isoformat()]
-    if not runs or not starts or starts[-1].get("run_id") != runs[-1].get("run_id"):
+    started = [r.get("run_id") for r in starts]
+    if not runs or runs[-1].get("run_id") not in started:
+        return None
+    later = started[started.index(runs[-1].get("run_id")) + 1:]
+    ended = {r.get("run_id"): (r.get("day"), r.get("status")) for r in ends}
+    if any(ended.get(i, (None, None))[1] != "OK" for i in later):
         return None
     url = EC.DAILY_INDEX_URL.format(y=session.year, q=(session.month - 1) // 3 + 1, ymd=session.strftime("%Y%m%d"))
     for run_ in runs:
@@ -330,10 +337,16 @@ def edgar_closed(root: Path, session: date) -> Closure | None:
 def check_reconcile(root: Path, session: date) -> Item:
     """The session's own reconcile, and no earlier day's still owed."""
     item = _session_reconcile(root, session)
-    owed = [d.isoformat() for d in RO.owed_days(root, session)]
-    if not owed:
+    got = RO.owed(root, session)
+    if not got:
         return item
-    return Item(item.name, False, f"{item.detail}; still owed: {', '.join(owed)}", {**item.data, "owed": owed})
+    owed = {"automatic": [d.isoformat() for d in got.automatic], "by_hand": [d.isoformat() for d in got.by_hand]}
+    detail = item.detail
+    if got.automatic:
+        detail += "; still owed, tried again each run: " + ", ".join(owed["automatic"])
+    if got.by_hand:
+        detail += "; still owed, needs a hand run: " + ", ".join(owed["by_hand"])
+    return Item(item.name, False, detail, {**item.data, "owed": owed})
 
 
 def _session_reconcile(root: Path, session: date) -> Item:
@@ -350,7 +363,9 @@ def _session_reconcile(root: Path, session: date) -> Item:
         return Item("reconcile", False, "no reconcile of the day" if not runs else
                     "no reconcile ended OK or PARTIAL: " + ", ".join(str(r.get("status")) for r in runs), data)
     last = good[-1]
-    return Item("reconcile", True, f"{last.get('status')}: missed_by_polls {last.get('missed_by_polls')}", data)
+    failed = f", failed {last.get('failed')}" if last.get("status") == "PARTIAL" else ""
+    return Item("reconcile", True, f"{last.get('status')}: missed_by_polls {last.get('missed_by_polls')}{failed}",
+                data)
 
 
 def du_bytes(path: Path) -> int:

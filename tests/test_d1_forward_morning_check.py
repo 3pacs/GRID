@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -657,7 +657,8 @@ def test_an_earlier_day_whose_index_came_late_stays_red_until_it_is_reconciled(t
     line = _log(tmp_path)[0]
     item = next(i for i in line["items"] if i["name"] == "reconcile")
     assert code == 1 and line["red"] == ["reconcile"] and len(pusher.calls) == 1
-    assert item["detail"] == "OK: missed_by_polls 0; still owed: 2026-12-14" and item["data"]["owed"] == ["2026-12-14"]
+    assert item["detail"] == "OK: missed_by_polls 0; still owed, tried again each run: 2026-12-14"
+    assert item["data"]["owed"] == {"automatic": ["2026-12-14"], "by_hand": []}
     _reconcile(tmp_path, day=monday, status="OK", run_id="caught-up", at=datetime(2026, 12, 16, 11, 14, tzinfo=UTC))
     assert _main(tmp_path)[0] == 0
 
@@ -668,13 +669,50 @@ def _journal_runs(*runs: tuple[str, str]):
 
 
 @pytest.mark.parametrize(("runs", "green"), [
-    ((("caught-up", "OK"), ("reconcile", "FAILED")), True),
-    ((("caught-up", "PARTIAL"), ("reconcile", "FAILED")), False),
-    ((("caught-up", "FAILED"), ("reconcile", "FAILED")), False),
-    ((("reconcile", "FAILED"), ("later", "OK")), False),
+    ((("reconcile", "FAILED"), ("caught-up", "OK")), True),
+    ((("reconcile", "FAILED"), ("caught-up", "PARTIAL")), False),
+    ((("reconcile", "FAILED"), ("caught-up", "FAILED")), False),
+    ((("caught-up", "OK"), ("reconcile", "FAILED")), False),
 ])
-def test_a_catch_up_before_a_closed_day_is_excused_only_when_it_ended_ok(announced, tmp_path: Path, runs: tuple,
+def test_a_catch_up_after_a_closed_day_is_excused_only_when_it_ended_ok(announced, tmp_path: Path, runs: tuple,
                                                                        green: bool) -> None:
     code, _ = _main(_closed(tmp_path), systemctl=_reconcile_failed_unit, journal=_journal_runs(*runs))
     assert (code == 0) is green
     assert _log(tmp_path)[0]["red"] == ([] if green else ["units"])
+
+
+def test_a_debt_older_than_the_units_reach_stays_red_and_asks_for_a_hand_run(tmp_path: Path) -> None:
+    old = date(2026, 11, 30)
+    _reconcile(tmp_path, BLOCKED, day=old, run_id="old", at=datetime(2026, 12, 1, 11, 15, tzinfo=UTC))
+    for i in range(1, (S - old).days):
+        _reconcile(tmp_path, day=old + timedelta(days=i), status="OK", run_id=f"ok-{i}",
+                   at=datetime(2026, 12, 1, 11, 15, tzinfo=UTC) + timedelta(days=i))
+    build(tmp_path)
+    code, _ = _main(tmp_path)
+    item = next(i for i in _log(tmp_path)[0]["items"] if i["name"] == "reconcile")
+    assert code == 1 and item["detail"] == "OK: missed_by_polls 0; still owed, needs a hand run: 2026-11-30"
+    assert item["data"]["owed"] == {"automatic": [], "by_hand": ["2026-11-30"]}
+
+
+def test_a_partial_reconcile_of_the_session_says_how_many_failed(tmp_path: Path) -> None:
+    build(tmp_path, reconcile={"status": "PARTIAL", "failed": 2, "missed_by_polls": 5})
+    _main(tmp_path)
+    item = next(i for i in _log(tmp_path)[0]["items"] if i["name"] == "reconcile")
+    assert item["ok"] is True and item["detail"] == "PARTIAL: missed_by_polls 5, failed 2"
+
+
+@pytest.mark.parametrize(("status", "code", "red"), [
+    ("OK", "2", []),  # the closed day, then a catch-up that ended OK: nothing hidden
+    ("OK", "3", ["units"]),  # another catch-up failed without printing: its lock wait ran out
+    ("FAILED", "3", ["units", "reconcile"]),
+    ("PARTIAL", "3", ["units", "reconcile"]),
+])
+def test_a_closed_day_beside_a_catch_up_hides_no_failed_attempt(announced, tmp_path: Path, status: str, code: str,
+                                                              red: list) -> None:
+    monday = date(2026, 12, 14)
+    _reconcile(tmp_path, BLOCKED, day=monday, run_id="monday", at=datetime(2026, 12, 15, 11, 15, tzinfo=UTC))
+    _closed(tmp_path)
+    _reconcile(tmp_path, day=monday, status=status, run_id="caught-up", at=datetime(2026, 12, 16, 11, 16, tzinfo=UTC))
+    unit = _failed(MC.RECONCILE_UNIT, shown=SHOWN.replace("ExecMainStatus=2", f"ExecMainStatus={code}"))
+    _main(tmp_path, systemctl=unit, journal=_journal_runs(("reconcile", "FAILED"), ("caught-up", status)))
+    assert _log(tmp_path)[0]["red"] == red
