@@ -428,7 +428,7 @@ def _run_shell(
             "verify=true"
         ]:
             run = verify_run if verify_run is not None else verify["run"]
-            run = run.replace("${{ github.sha }}", _EXPECTED_SHA)
+            run = run.replace("$RELEASE_SHA", _EXPECTED_SHA)
             results.append(
                 subprocess.run(
                     ["/bin/bash", "-e", "-o", "pipefail", "-c", run],

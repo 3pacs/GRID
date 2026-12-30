@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -80,7 +80,9 @@ def _seed(engine: Engine, *, months: int = 8, private: str = "all", early: bool 
     rows = []
     today = datetime.now(timezone.utc).date()
     for month in range(1, months + 1):
-        expiry = today - timedelta(days=30 * month)
+        # Counted in calendar months: steps of 30 days put two expiries in one month on some dates.
+        year, index = divmod(today.year * 12 + today.month - 1 - month, 12)
+        expiry = date(year, index + 1, 15)
         graded = datetime.combine(expiry, datetime.min.time(), timezone.utc) + timedelta(days=-3 if early else 2)
         for day in range(4):
             created = datetime.combine(expiry - timedelta(days=5 + day), datetime.min.time(), timezone.utc)
