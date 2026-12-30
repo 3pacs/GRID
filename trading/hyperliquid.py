@@ -10,6 +10,7 @@ Architecture:
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -18,6 +19,23 @@ from hyperliquid.exchange import Exchange
 from hyperliquid.info import Info
 from hyperliquid.utils import constants
 from loguru import logger as log
+
+from trading.order_gate import OrderBlocked, OrderTicket, begin_order, order_block_reason, unfinished_orders
+
+_SLIPPAGE = 0.05
+
+
+def _last_fill_time(fills: list[dict[str, Any]], size: float) -> int | None:
+    """When a coin's newest fill happened, if ``size`` is the position it left. Otherwise None."""
+    def same(a: float, b: float) -> bool:
+        return abs(a - b) <= max(abs(a), abs(b)) * 1e-6 + 1e-12
+
+    newest = max(f["time"] for f in fills)
+    # Fills of one moment have no order of their own: the last one's position is where no other starts.
+    group = [(float(f["startPosition"]), float(f["startPosition"]) + float(f["sz"]) * (1 if f["side"] == "B" else -1))
+             for f in fills if f["time"] == newest]
+    ends = [after for _, after in group if not any(same(after, start) for start, _ in group)]
+    return newest if len(ends) == 1 and same(ends[0], size) else None
 
 
 class HyperliquidTrader:
@@ -262,25 +280,35 @@ class HyperliquidTrader:
             dir=direction, coin=coin, usd=size_usd, sz=sz, px=mid_price,
         )
 
+        self._settle_earlier()
+        ticket = None
+        if self.testnet:  # no money at risk: only the switch counts
+            if blocked := order_block_reason("hyperliquid"):
+                return {"error": blocked, "status": "blocked"}
+        else:
+            try:
+                ticket = begin_order("hyperliquid", coin, usd=size_usd * (1 + _SLIPPAGE))
+            except OrderBlocked as e:
+                return {"error": str(e), "status": "blocked"}
         try:
             result = self.exchange.market_open(
                 name=coin,
                 is_buy=is_buy,
                 sz=sz,
-                slippage=0.05,
+                slippage=_SLIPPAGE,
             )
         except Exception as e:
             log.error("Order failed: {e}", e=e)
-            return {"error": f"Order execution failed: {e}"}
+            return {"error": f"Order execution failed: {e}", "status": ticket.failed(e) if ticket else "unknown"}
 
         # Parse SDK response
         status = result.get("status", "unknown")
         response = result.get("response", {})
+        statuses = response.get("data", {}).get("statuses", []) if isinstance(response, dict) else []
+        filled = statuses[0] if statuses and isinstance(statuses[0], dict) else {}
+        self._record(ticket, result, filled)
 
-        if status == "ok":
-            data = response.get("data", {})
-            statuses = data.get("statuses", [])
-            filled = statuses[0] if statuses else {}
+        if status == "ok" and "error" not in filled:
             log.info("Order filled: {r}", r=filled)
             return {
                 "status": "filled",
@@ -324,19 +352,25 @@ class HyperliquidTrader:
             dir=pos["direction"], coin=coin, sz=pos["size"],
         )
 
+        ticket = None
+        if not self.testnet:
+            try:
+                ticket = begin_order("hyperliquid", coin, reduce_only=True)  # how the SDK sends market_close
+            except OrderBlocked as e:
+                return {"error": str(e), "status": "blocked"}
         try:
             result = self.exchange.market_close(coin=coin)
         except Exception as e:
             log.error("Close failed: {e}", e=e)
-            return {"error": f"Close execution failed: {e}"}
+            return {"error": f"Close execution failed: {e}", "status": ticket.failed(e) if ticket else "unknown"}
 
         status = result.get("status", "unknown")
         response = result.get("response", {})
+        statuses = response.get("data", {}).get("statuses", []) if isinstance(response, dict) else []
+        filled = statuses[0] if statuses and isinstance(statuses[0], dict) else {}
+        self._record(ticket, result, filled)
 
-        if status == "ok":
-            data = response.get("data", {})
-            statuses = data.get("statuses", [])
-            filled = statuses[0] if statuses else {}
+        if status == "ok" and "error" not in filled:
             log.info("Position closed: {r}", r=filled)
             return {
                 "status": "closed",
@@ -353,6 +387,56 @@ class HyperliquidTrader:
                 "coin": coin,
                 "raw_response": result,
             }
+
+    def _record(self, ticket: OrderTicket | None, result: dict[str, Any], fill: dict[str, Any]) -> None:
+        """Tell the overall kill switch what the venue said about a mainnet order."""
+        if ticket is None:
+            return
+        if result.get("status") != "ok" or "error" in fill:
+            ticket.refused()
+        elif isinstance(fill.get("filled"), dict) and {"oid", "totalSz"} <= set(fill["filled"]):
+            self._settle(ticket, f"{fill['filled']['oid']}/{fill['filled']['totalSz']}", (0.0, 0.5, 1.0))
+        else:
+            ticket.unknown("the answer names no fill")
+
+    def _settle(self, ticket: OrderTicket, ref: str, waits: tuple[float, ...]) -> None:
+        """Take an order's result from the venue's own fills, and the position after them.
+
+        ``ref`` is the order's id and filled size. The closed P&L less fees
+        also covers an opening order that cut an opposite position. Fills can
+        lag the order by a moment. When they do not show up, the order stays
+        unresolved and the next open looks again.
+        """
+        coin, (oid, total) = ticket.market.split(":", 1)[1], ref.split("/")
+        for wait in waits:
+            time.sleep(wait)
+            try:
+                state = self.info.user_state(self.address)  # before the fills, so that none of its fills is missing
+                fills = {f["tid"]: f for f in self.info.user_fills(self.address) if f["coin"] == coin}
+                own = [f for f in fills.values() if str(f["oid"]) == oid]
+                if abs(sum(float(f["sz"]) for f in own) - float(total)) > float(total) * 1e-6:
+                    continue
+                held = next((p["position"] for p in state["assetPositions"] if p["position"]["coin"] == coin), None)
+                size = float(held["szi"]) if held else 0.0
+                at = _last_fill_time(list(fills.values()), size)
+                if at is None or at > state["time"]:
+                    continue
+                result = sum(float(f["closedPnl"]) - float(f.get("fee", 0)) for f in own)
+                cost = abs(size) * float(held["entryPx"]) if size else 0.0
+            except Exception as e:  # noqa: BLE001 — the order is done; it stays unresolved
+                log.warning("Hyperliquid result lookup failed: {e}", e=type(e).__name__)
+                continue
+            ticket.finished(result, qty=abs(size), cost=cost, at=at)
+            return
+        ticket.unknown("its fills did not show up", ref=ref)
+
+    def _settle_earlier(self) -> None:
+        """Look again for the result of orders whose fills had not shown up."""
+        if self.testnet:
+            return
+        for ticket, order in unfinished_orders("hyperliquid"):
+            if order["ref"]:
+                self._settle(ticket, order["ref"], (0.0,))
 
     # ------------------------------------------------------------------
     # Risk management
