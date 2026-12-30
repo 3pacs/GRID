@@ -305,6 +305,45 @@ class Cases:
         assert table(engine) == before
         assert [m["status"] for m in table(engine, "institutional_holdings_checks", "report_date")] == ["unverified"] * 2
 
+    def test_a_run_stopped_by_a_held_key_goes_on_with_the_same_plan_and_is_undone(self, engine, monkeypatch):
+        """What happened on 2026-12-29: a quarter was replaced, the next one stopped the run, the rest waited."""
+        first, held, last = date(2022, 3, 31), READ, date(2021, 9, 30)             # the order a run takes them in
+        for report in (first, held, last):
+            store(engine, report, FILED, STORED_READ)
+            rebuild(engine, report, FILED, "read", REBUILT_READ, stored_rows=5)
+        change(engine,
+               "INSERT INTO institutional_holdings (cik, holder_name, ticker, shares_held, report_date, filed_date, "
+               "source, created_at) VALUES ('0000000002', :h, 'MISS', 9, :r, :f, 'sec_13f_live', :at)",
+               h=HOLDER, r=held, f=FILED, at=THEN)
+        before = table(engine)
+
+        def marks() -> list[tuple[str, str, str]]:
+            return [(m["report_date"], m["status"], m["run_id"])
+                    for m in table(engine, "institutional_holdings_checks", "report_date")]
+
+        with monkeypatch.context() as as_it_was:                                    # the run before the check existed
+            as_it_was.setattr(HoldingsReplacement, "_held_elsewhere", staticmethod(lambda *_: False))
+            plan, _ = job(engine).plan()
+            assert [q["status"] for q in plan["quarters"]] == ["replaced"] * 3
+            with pytest.raises(Exception, match="(?i)unique"):
+                job(engine).apply(plan)
+        run = plan_id(plan)
+        assert marks() == [(str(first), "replaced", run)]
+        stopped = table(engine)
+        assert [r for r in stopped if r["report_date"] != str(first)] == [r for r in before if r["report_date"] != str(first)]
+
+        one_quarter = {"rows updated": 3, "rows deleted": 1, "rows inserted": 1, "rows updated that lose their dollar value": 1}
+        assert job(engine).apply(plan) == {f"quarters left: {HELD_ELSEWHERE}": 1, "quarters replaced": 1, **one_quarter}
+        assert marks() == [(str(last), "replaced", run), (str(first), "replaced", run)]
+        after = table(engine)
+        assert [r for r in after if r["report_date"] == str(held)] == [r for r in before if r["report_date"] == str(held)]
+        assert {r["ticker"] for r in after if r["report_date"] == str(last) and r["cik"] == CIK} == {t for t, _, _ in REBUILT_READ}
+        assert job(engine).apply(plan) == {f"quarters left: {HELD_ELSEWHERE}": 1}     # nothing is done twice
+
+        assert job(engine).undo(run) == {"rows put back": 10, "quarters no longer replaced": 2}
+        assert table(engine) == before
+        assert marks() == []
+
     def test_undo_of_an_unknown_run_is_refused(self, engine):
         with pytest.raises(ValueError, match="no quarter"):
             job(engine).undo("nope")
