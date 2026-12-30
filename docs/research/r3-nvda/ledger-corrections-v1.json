@@ -1,0 +1,2208 @@
+{
+ "built_at": "2026-12-30T01:50:33Z",
+ "flags": [
+  {
+   "changes": [],
+   "checks": "value,classification",
+   "finding": "Record id targets the legal charge ($9.89B in Q3 2026; up to ~$18.59B total settlement), but amount.value records $51.61B total costs and expenses; conditions misattributes $9.89B to 10-Q instead of this EX-99.1.",
+   "id": "health-meta-er-legal-charge",
+   "recheck": "DISAGREE on severity: value 51.61 matches its own quote; the record id/label points at the $9.89B charge (id is misleading, number is not wrong)",
+   "status": "recheck_disagrees",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "Q1 2026",
+     "before": "Q3 2026 (ended 2026-09-30)",
+     "field": "fiscal_period"
+    }
+   ],
+   "checks": "period",
+   "finding": "fiscal_period wrongly lists Q3 2026 (with timing null); Note 1 states the $100.0B OpenAI expansion was announced in Q1 2026 over 8.0 years. Q3 2026 is only the 10-Q filing period.",
+   "id": "health-amzn-10q-openai-aws-commitment",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "timing"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "balance_sheet",
+     "field": "basis"
+    },
+    {
+     "after": [
+      "undrawn at the balance date; discretionary, variable cap of up to $80.0B, secured on assets"
+     ],
+     "before": [],
+     "field": "conditions"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis is wrongly balance_sheet: facility is undrawn ($0 on Q3 2026 balance sheet; draws run Q1 2027-Q3 2028). conditions is empty despite discretionary, variable up-to-$80.0B cap and asset security interest.",
+   "id": "health-amzn-10q-supplier-loan-facility",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "fiscal_period/timing are null despite Q2 2026 entry and reduction to $15.0B; circularity='none' misses compute-milestone-gated vendor financing; $20.0B was an inception maximum ($0 available at inception). Also Note 2, not Note 1.",
+   "id": "health-anthropic-amzn-20b-facility",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "conditions is empty, omitting quote's explicit contractual obligations related to AWS-chip performance (and Note 1 customer-usage recognition caveat) and incremental nature over $38.0B; timing.start 2026-01-01 is inferred from Q1 2026.",
+   "id": "health-openai-aws-100b-expansion",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": [
+      "contingent maximum repurchase guarantee"
+     ],
+     "before": [],
+     "field": "conditions"
+    }
+   ],
+   "checks": "classification",
+   "finding": "conditions is empty, treating a contingent maximum repurchase guarantee ($6.6B) as unconditional; quote is truncated mid-word ('ntracts') and before 'not material' fair value, omitting lack of counterparty economic incentive to exercise.",
+   "id": "googl-q3-2026-tpu-repurchase-guarantees",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "source.quote"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis is wrongly cash_flow: $45.0B is gross principal face value of USD notes only (excludes $35.8B FX notes; 9M cash-flow debt proceeds were $85,222M); conditions also cites post-filing Nov 5 €6B notes absent from this 10-Q.",
+   "id": "health-googl-10q-2026-notes",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "conditions"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": "Q2 2026",
+     "before": "Q3 2026 (ended 2026-09-30)",
+     "field": "fiscal_period"
+    }
+   ],
+   "checks": "period",
+   "finding": "fiscal_period wrongly says Q3 2026; Note 11 states the $20.5B public offering (and concurrent $10.0B Berkshire private placement) completed June 4, 2026 (Q2 2026), not Q3 2026 (only $12.4B ATM issued in Q3).",
+   "id": "health-googl-10q-equity-raise",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "-",
+   "finding": "Source file is a 2-line access-block stub ('Enable JavaScript and cookies to continue') with empty quote and no OpenAI financial content, period, or date; record itself flags UNVERIFIABLE.",
+   "id": "health-openai-own-site-unverifiable",
+   "recheck": "AGREE (record itself says secondary/blocked source, no bytes kept)",
+   "status": "unverifiable",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "balance_sheet",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "classification error: amount.basis is 'balance_sheet', but the $10.0B revolver had $0 outstanding at May 31, 2026 (undrawn off-balance-sheet capacity; basis should be 'unknown'). conditions also cites the separate commercial paper program.",
+   "id": "health-oracle-10k-fy26-revolver-cp",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "conditions"
+   ]
+  },
+  {
+   "changes": [],
+   "checks": "value",
+   "finding": "value error for cash_flow basis: £4.242B is gross public offering price, whereas estimated net cash proceeds to Amazon were approximately £4.235B (after underwriting discounts, before offering expenses); right cash_flow value is 4.235 GBP billions.",
+   "id": "health-amzn-8k-20260914-gbp-notes",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "event",
+     "before": "financial_fact",
+     "field": "record_kind"
+    },
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    },
+    {
+     "after": [
+      "Following a period of peak capex in FY27-FY28, capital expenditures are expected to step-down in FY29",
+      "company target of $30B or more, non-GAAP and forward-looking; not realized cash flow"
+     ],
+     "before": [
+      "Following a period of peak capex in FY27-FY28, capital expenditures are expected to step-down in FY29"
+     ],
+     "field": "conditions"
+    },
+    {
+     "after": "FY2029 (ended 2029-05-31)",
+     "before": "2026-10-28",
+     "field": "fiscal_period"
+    }
+   ],
+   "checks": "period,classification",
+   "finding": "period error: fiscal_period is '2026-10-28' (release date), should be 'FY2029 (ended 2029-05-31)'. classification error: treats a forward-looking non-GAAP target floor ($30B+, Safe Harbor) as realized cash_flow/financial_fact.",
+   "id": "health-oracle-investorday-fcf-timeline",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "event",
+     "before": "financial_fact",
+     "field": "record_kind"
+    },
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    },
+    {
+     "after": [
+      "In addition to the $20 billion at-the-market equity raise completed in Q1 FY2027",
+      "forward-looking cap on capital raising, excluding refinancing; not realized cash flow"
+     ],
+     "before": [
+      "In addition to the $20 billion at-the-market equity raise completed in Q1 FY2027"
+     ],
+     "field": "conditions"
+    },
+    {
+     "after": "FY2027-FY2030",
+     "before": "2026-10-28",
+     "field": "fiscal_period"
+    }
+   ],
+   "checks": "period,classification",
+   "finding": "period error: fiscal_period is '2026-10-28' (release date), should be 'FY2027-FY2030'. classification error: amount.basis 'cash_flow' treats a forward-looking maximum capital-raise cap (Safe Harbor, excluding refinancing) as realized cash flow; should be 'unknown'.",
+   "id": "health-oracle-investorday-funding-cap",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "event",
+     "before": "financial_fact",
+     "field": "record_kind"
+    },
+    {
+     "after": "FY2029",
+     "before": "2026-10-28",
+     "field": "fiscal_period"
+    },
+    {
+     "after": [
+      "Confirmed that growth will be self-funded beginning in FY29",
+      "forward-looking target: net debt below 3.5 times adjusted EBITDA; not a measured ratio"
+     ],
+     "before": [
+      "Confirmed that growth will be self-funded beginning in FY29"
+     ],
+     "field": "conditions"
+    },
+    {
+     "after": null,
+     "before": 3.5,
+     "field": "value"
+    }
+   ],
+   "checks": "value,period,classification",
+   "finding": "value error: 3.5 lacks units ('times'/ratio) and is unsupported by the footnote quote (3.5 is in highlights bullet). period error: '2026-10-28' should be 'FY2029'. classification error: treats forward-looking upper-bound target ('below 3.5 times') as financial_fact.",
+   "id": "health-oracle-investorday-net-debt-target",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "amount.value",
+    "amount.units",
+    "source.quote"
+   ]
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "period error: fiscal_period is '2026-10-28' (release date), should be null or 'FY2027-2H FY2028'. classification error: circularity 'vendor_financing' overreaches when no vendor or NVIDIA is named and quote is a Safe Harbor expectation.",
+   "id": "health-oracle-investorday-vendor-financing",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "classification error: amount.basis is 'cash_flow', but Note 16 only states Nebius entered a $3.5B facility agreement with amount drawn unstated (basis should be 'unknown'). period null (Oct 22 subsequent event); published_at null (not in EX-99.2).",
+   "id": "health-nebius-citi-364-day-facility",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "fiscal_period",
+    "source.published_at"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": "Q1 2026",
+     "before": "Q3 2026 (ended 2026-09-30)",
+     "field": "fiscal_period"
+    }
+   ],
+   "checks": "period",
+   "finding": "period error: fiscal_period is 'Q3 2026 (ended 2026-09-30)', but the $2,000M warrant issuance occurred March 11, 2026 (Q1 2026) and appears only in 9M 2026 (not Q3 2026) statements. published_at null: not in EX-99.2.",
+   "id": "health-nebius-nvidia-prefunded-warrants",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "source.published_at"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": null,
+     "before": "USD",
+     "field": "currency"
+    }
+   ],
+   "checks": "value",
+   "finding": "amount.currency is 'USD' for a dimensionless percentage (units='percent', should be null), and 75% is Customer D alone (Customer E adds 10%). published_at is null because the exhibit states no filing or release date.",
+   "id": "health-nebius-q3-customer-concentration",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "conditions",
+    "source.published_at"
+   ]
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "conditions misstates convertible maturities as Feb 2030–Feb 2034 (earliest is June 2029); amount.basis='balance_sheet' pairs with maturity principal ($16,478.0M) rather than carrying value ($14,162.8M; F-2 debt is $187.5M current plus $14,003.3M non-current). published_at unstated.",
+   "id": "health-nebius-q3-total-debt",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "value,period,classification",
+   "finding": "value=160 units='units' omits 'million' and 'each' (up to 160M shares each, 320M combined); issued Oct 2025/Feb 2026, not Q2 2026; conditions=[] omits GPU-purchase/stock-price vesting milestones and zero vested at June 27, 2026.",
+   "id": "amd-q2-2026-openai-meta-warrants",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "fiscal_period='H1 2026' is wrong: these non-cancellable purchase orders stem from the Aug 25, 2026 Anthropic agreements (post-H1) and concern forecast 2027 obligations as of the Nov 12, 2026 prospectus (should be FY 2027 or null).",
+   "id": "health-nscale-2027-financing-required",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": null,
+     "before": "H1 2026 (six months ended 2026-06-30)",
+     "field": "fiscal_period"
+    }
+   ],
+   "checks": "period",
+   "finding": "fiscal_period='H1 2026 (six months ended 2026-06-30)' is wrong: the Anthropic Services Agreements were signed Aug 25, 2026 and the quote speaks 'As of the date of this prospectus' (Nov 12, 2026); fiscal_period should be null.",
+   "id": "health-nscale-anthropic-financing-not-committed",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis='cash_flow' overreaches: the 'more than $13.4 billion' includes a $900.0M Revolving Credit Facility, largely undrawn project-level DDTL commitments, and $1.0B unclosed NVIDIA Sale subscriptions (basis should be 'unknown', not 'cash_flow').",
+   "id": "health-nscale-capital-raised-to-date",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "Q3 2026",
+     "before": "H1 2026 (six months ended 2026-06-30)",
+     "field": "fiscal_period"
+    },
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "period,classification",
+   "finding": "fiscal_period='H1 2026' is wrong (agreement entered Sep 2026 = Q3 2026); basis='cash_flow' overreaches because the $1.0B NVIDIA Sale closes ~Nov 16, 2026; conditions truncates NVIDIA's total $2.0B participation ($1.0B notes plus $1.0B NVIDIA Sale) to $1.0B.",
+   "id": "health-nscale-convertible-loan-notes",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "conditions"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": null,
+     "before": "USD",
+     "field": "currency"
+    }
+   ],
+   "checks": "value",
+   "finding": "amount.currency is 'USD' for a dimensionless percentage (units='percent'); currency should be null. Quote, 52% H1 2026 share, filing date, and classification otherwise match Risk Factors verbatim.",
+   "id": "health-nscale-customer-concentration",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $1.5B cash ($1,478.4M exact), and June 30, 2026 date match, but conditions misattributes the $470.0M NVIDIA escrow to interim Note 10 (Accounts Payable); $470.0M is disclosed only in audited FY2025 Note 10 (F-25), not H1 2026 notes.",
+   "id": "health-nscale-h1-cash",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis='cash_flow' is wrong: $95.1M is accrual GAAP 'Interest expense, net' on the Statement of Operations (F-44), not cash flow; Note 8 (F-52) reports cash paid for interest in H1 2026 was only $6.4 million.",
+   "id": "health-nscale-h1-net-loss-interest",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "fiscal_period='H1 2026 (six months ended 2026-06-30)' is wrong: Risk Factors (p. 67) states these material weaknesses were identified in the audit of FY2025 and FY2024 financial statements (with remediation ongoing during 2026–2027), not H1 2026.",
+   "id": "health-nscale-material-weaknesses",
+   "recheck": "Neon evidence string found in source; finding not re-derived by me",
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": null,
+     "before": "H1 2026 (six months ended 2026-06-30)",
+     "field": "fiscal_period"
+    }
+   ],
+   "checks": "period",
+   "finding": "fiscal_period='H1 2026 (six months ended 2026-06-30)' is unsupported: the filing only says termination occurred 'Subsequently' after Sep 2025–Apr 2026 SOWs (could be H2 2026 through Nov 12, 2026); fiscal_period should be null.",
+   "id": "health-nscale-microsoft-sow-terminated",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "circularity='capacity_backstop' overreaches: the quote describes a direct $1.2B reserved GPU cluster cloud services MSA (supplier-as-customer cloud lease), with no mention of backstopping unsold third-party capacity.",
+   "id": "health-nscale-nvidia-msa",
+   "recheck": "Neon evidence string found in source; finding not re-derived by me",
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": null,
+     "before": "H1 2026 (six months ended 2026-06-30)",
+     "field": "fiscal_period"
+    }
+   ],
+   "checks": "period,classification",
+   "finding": "fiscal_period='H1 2026' is wrong for prospective Nov 2026 IPO Use of Proceeds (should be null). Conditions also misstates $3.36B as Convertible Loan Notes; Item 15 splits $2.36B Convertible Loan Notes plus $1.0B NVIDIA Sale.",
+   "id": "health-nscale-use-of-proceeds",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "conditions"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    },
+    {
+     "after": "2026-11-04",
+     "before": "2026-11-02",
+     "field": "fiscal_period"
+    }
+   ],
+   "checks": "period,classification",
+   "finding": "fiscal_period='2026-11-02' is the underwriting agreement date, not the closing date (2026-11-04, Q2 FY2027). amount.basis='cash_flow' is also wrong: $10B is the gross offering headline, while net cash proceeds are not stated in the 8-K.",
+   "id": "health-oracle-8k-20261104-equity",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "Quote, $10B principal total (five tranches), and Nov 4, 2026 closing/signature dates verified. However, amount.basis='cash_flow' is wrong: $10B is aggregate face principal amount, not net cash proceeds (unstated in this 8-K).",
+   "id": "health-oracle-8k-20261104-notes",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "financial_fact",
+     "before": "commitment",
+     "field": "record_kind"
+    },
+    {
+     "after": -42404,
+     "before": 42404,
+     "field": "value"
+    }
+   ],
+   "checks": "value,classification",
+   "finding": "Quote verbatim on H1 FY2027 Cash Flow Statement (p. 8), but value=42404 has wrong sign for cash_flow (statement shows (42,404) outflow, i.e., -42404) and record_kind='commitment' is wrong for already-spent historical cash (should be financial_fact).",
+   "id": "nvda-10q-q2fy27-h1-equity-purchases",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "nvidia_investment_in_customer",
+     "field": "circularity"
+    }
+   ],
+   "checks": "classification",
+   "finding": "Quote verbatim and $824M fair value confirmed in Note 8 (p. 16; notional $4,800M), but circularity='nvidia_investment_in_customer' overreaches: issuers are unnamed, not identified as customers, and NVIDIA received warrants with deferred benefit; set circularity='unknown'.",
+   "id": "nvda-10q-q2fy27-public-warrants-received",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "balance_sheet",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "Quote and $19.7B figure as of Aug 31, 2026 verified (p. S-6; Nov 3 filing date not in doc). However, amount.basis='balance_sheet' is wrong: $19.7B is off-balance-sheet undrawn borrowing capacity ('up to' ceiling), not a balance-sheet item.",
+   "id": "health-oracle-424b2-undrawn-capacity",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "source.published_at"
+   ]
+  },
+  {
+   "changes": [],
+   "checks": "quote",
+   "finding": "source.quote is not verbatim; it paraphrases and restructures slide waterfall labels. Numbers ($6.6B Sep 30, 2026 balance after -$2.9B Q2 FY26 loss from $9.5B; $5.6B PORTS-Pike, $1.0B over time) and Nov 12, 2026 date match.",
+   "id": "health-softbank-sb7-portspike-recoup",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "financial_fact",
+     "before": "commitment",
+     "field": "record_kind"
+    },
+    {
+     "after": 4699.617158,
+     "before": 4699617158,
+     "field": "value"
+    },
+    {
+     "after": "millions",
+     "before": null,
+     "field": "units"
+    },
+    {
+     "after": "unknown",
+     "before": "nvidia_investment_in_customer",
+     "field": "circularity"
+    }
+   ],
+   "checks": "quote,value,classification",
+   "finding": "quote elides '<shrsOrPrnAmt>' with '...'; amount.units is null (should be 'dollars'); record_kind='commitment' and circularity='nvidia_investment_in_customer' are wrong/unsupported for an existing 13F market-value holding (use financial_fact); period 2026-06-30, date 2026-08-14, and filer are absent from XML.",
+   "id": "nvda-13f-20260630-coreweave",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "source.quote",
+    "source.published_at",
+    "fiscal_period",
+    "issuer"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": "financial_fact",
+     "before": "commitment",
+     "field": "record_kind"
+    },
+    {
+     "after": 29989.261126,
+     "before": 29989261126,
+     "field": "value"
+    },
+    {
+     "after": "millions",
+     "before": null,
+     "field": "units"
+    },
+    {
+     "after": "unknown",
+     "before": "nvidia_investment",
+     "field": "basis"
+    }
+   ],
+   "checks": "quote,value,classification",
+   "finding": "quote elides '<shrsOrPrnAmt>' with '...'; amount.units is null (should be 'dollars'); record_kind='commitment' and basis='nvidia_investment' misclassify an existing 13F mark-to-market equity holding as a commitment (use financial_fact); period 2026-06-30, date 2026-08-14, and filer are absent from XML.",
+   "id": "nvda-13f-20260630-intel",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "source.quote",
+    "source.published_at",
+    "fiscal_period",
+    "issuer"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": "financial_fact",
+     "before": "commitment",
+     "field": "record_kind"
+    },
+    {
+     "after": 20975.594582,
+     "before": 20975594582,
+     "field": "value"
+    },
+    {
+     "after": "millions",
+     "before": null,
+     "field": "units"
+    },
+    {
+     "after": "unknown",
+     "before": "nvidia_investment",
+     "field": "basis"
+    }
+   ],
+   "checks": "quote,value,classification",
+   "finding": "quote elides '<shrsOrPrnAmt>' with '...'; amount.units is null (should be 'dollars'); record_kind='commitment' and basis='nvidia_investment' misclassify an existing 13F mark-to-market equity holding as a commitment (use financial_fact); period 2026-06-30, date 2026-08-14, and filer are absent from XML.",
+   "id": "nvda-13f-20260630-spacex",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "source.quote",
+    "source.published_at",
+    "fiscal_period",
+    "issuer"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": "event",
+     "before": "financial_fact",
+     "field": "record_kind"
+    },
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    },
+    {
+     "after": [
+      "non-binding guidance; low end of $37-39B"
+     ],
+     "before": [],
+     "field": "conditions"
+    }
+   ],
+   "checks": "classification",
+   "finding": "Quote, $37B low end of $37-39B FY 2026 guidance, and Nov 10, 2026 date confirmed. However, amount.basis='cash_flow' is wrong: this is forward-looking capex guidance unreconciled to cash PP&E purchases, and conditions omits its non-binding guidance status.",
+   "id": "health-coreweave-fy26-capex-guide",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis is \"cash_flow\", which is wrong: Adjusted operating income ($379M) is a non-GAAP accrual income-statement measure reconciled from GAAP operating income ($207M), not a cash flow; set basis to \"unknown\" (or income_statement).",
+   "id": "health-coreweave-q3-adjusted-operating-income",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis is \"cash_flow\", which is false: $846M is accrual \"Interest expense, net\" on the Consolidated Statements of Operations (including non-cash interest and discount amortization), not cash interest paid; set basis to \"unknown\" (or income_statement).",
+   "id": "health-coreweave-q3-interest-expense",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis is \"cash_flow\", which is incorrect: GAAP Revenue ($3,661M) is an accrual income-statement metric, not a cash flow; set basis to \"unknown\" (or income_statement). FY2026 revenue guidance in conditions ($13.0-$13.3B) matches.",
+   "id": "health-coreweave-q3-revenue",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "event",
+     "before": "financial_fact",
+     "field": "record_kind"
+    },
+    {
+     "after": "Q4 2026 (ending 2026-12-31)",
+     "before": "Q3 2026 (ended 2026-09-30)",
+     "field": "fiscal_period"
+    },
+    {
+     "after": [
+      "guidance; low end of $1.05-1.15B"
+     ],
+     "before": [],
+     "field": "conditions"
+    }
+   ],
+   "checks": "period",
+   "finding": "fiscal_period is \"Q3 2026 (ended 2026-09-30)\", which is wrong: the quoted guidance is for Q4 2026 (should be \"Q4 2026 (ending 2026-12-31)\"). Note $1.05B is the low end of $1.05-$1.15B guidance.",
+   "id": "health-coreweave-q4-interest-guide",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "event",
+     "before": "financial_fact",
+     "field": "record_kind"
+    },
+    {
+     "after": "unknown",
+     "before": "balance_sheet",
+     "field": "basis"
+    },
+    {
+     "after": [
+      "policy ceiling: below 25% in normal times, 35% in extraordinary ones; actual figure 15.9%"
+     ],
+     "before": [],
+     "field": "conditions"
+    },
+    {
+     "after": null,
+     "before": "USD",
+     "field": "currency"
+    }
+   ],
+   "checks": "value,classification",
+   "finding": "currency is \"USD\" for a dimensionless percentage (should be null; LTV is computed in JPY); basis \"balance_sheet\" with empty conditions treats a policy ceiling (<25% normal, 35% extraordinary) as an actual balance-sheet figure (actual LTV: 15.9%).",
+   "id": "health-softbank-financial-policy",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "cash_flow",
+     "before": "balance_sheet",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis is \"balance_sheet\", but the $10.0B quote is Q2 financing cash flow (B/S balance on Finance 28/47 is ¥1,543.7B / $9.8B); conditions omit the OpenAI-referenced margin-call trigger, and Finance 20 states 2-year term and 5 MLAs (18 lenders).",
+   "id": "health-softbank-loan-using-openai-shares",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "conditions"
+   ]
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "amount.basis \"counterparty_capex\" overreaches: the $454.52B non-cancelable contractual commitments include third-party cloud capacity (opex), energy service agreements, and Reality Labs consumer hardware (inventory), not solely capex; set basis to \"unknown\" (or purchase_commitment) and note mixed composition in conditions.",
+   "id": "meta-q3-2026-noncancelable-454.52b",
+   "recheck": "Neon evidence string found in source; finding not re-derived by me",
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": null,
+     "before": "USD",
+     "field": "currency"
+    }
+   ],
+   "checks": "value",
+   "finding": "amount.currency is \"USD\" for a physical power/compute capacity measure in gigawatts (1.7 GW); currency must be null. published_at is null because doc omits explicit release date (webcast Oct 20, 2026).",
+   "id": "health-spacex-nameplate-1.7gw",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "source.published_at"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis is \"cash_flow\", which overreaches: the 8-K reports €6B \"aggregate principal amount\" (face value of debt issued), not net cash proceeds (which are undisclosed and net of underwriting discounts/issue discounts); set basis to \"unknown\" (or principal).",
+   "id": "health-googl-8k-20261105-eur-notes",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "financial_fact",
+     "before": "commitment",
+     "field": "record_kind"
+    },
+    {
+     "after": "unknown",
+     "before": "nvidia_investment_in_customer",
+     "field": "circularity"
+    }
+   ],
+   "checks": "quote,classification",
+   "finding": "Quote splices lines 22 and 53 with ellipses. Filing is a passive 13G (21.07M pre-funded warrant shares acquired Mar 11, locked until Sep 11, plus 1.19M prior shares), not a commitment; doc never states Nebius is an NVIDIA customer.",
+   "id": "nvda-13g-20260713-nebius-9.3pct",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "source.quote"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": "H1 FY2026 (six-month period ended 2026-09-30)",
+     "before": "Q2 FY2026 (ended 2026-09-30)",
+     "field": "fiscal_period"
+    }
+   ],
+   "checks": "period,classification",
+   "finding": "period should be H1 FY2026 (six-month period ended 2026-09-30), not Q2 FY2026. conditions adds an uncited presentation quote claiming the $3.7B loss is unrelated to PORTS-Pike, which does not appear in this report.",
+   "id": "health-softbank-sb7-loss",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "conditions"
+   ]
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "fiscal_period is wrong: assigned to filing period Q3 2026 (ended 2026-09-26), but Note 4 states the $5.0B NVIDIA placement was signed Sep 15, 2025 (Q3 2025) and completed Dec 26, 2025 (Q4 2025).",
+   "id": "health-intel-10q-q3-nvidia-placement",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "Q2 2026",
+     "before": "Q3 2026 (ended 2026-09-30)",
+     "field": "fiscal_period"
+    },
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "period,classification",
+   "finding": "period should be Q2 2026 (notes issued April/June 2026 in 9M table), not Q3 2026. basis=\"cash_flow\" mislabels $2,750M principal (one of three quoted tranches); conditions omits DDTL 4.0's Treasury+2.00% rate and that DDTL amounts are capacity, not drawn.",
+   "id": "health-coreweave-2026-high-yield-pricing",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "conditions"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "Quote, $4.2B principal, Sep 2026 (Q3 2026), 2.875% rate, and Nov 12, 2026 date match Note 10, but amount.basis=\"cash_flow\" is wrong: $4.2B is principal face value, before $69M discount/issuance costs and $566M capped call outlays.",
+   "id": "health-coreweave-2033-convertible-notes",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "Q1 2026 (ended 2026-03-31)",
+     "before": "Q3 2026 (ended 2026-09-30)",
+     "field": "fiscal_period"
+    }
+   ],
+   "checks": "period",
+   "finding": "fiscal_period is wrong: assigned to filing period Q3 2026 (ended 2026-09-30), whereas the $2.0B gross ($1,985M net) NVIDIA private placement occurred in January 2026 (Q1 2026, ended 2026-03-31). Circularity confirmed via Risk Factors GPU reliance.",
+   "id": "health-coreweave-nvidia-private-placement-2026",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": null,
+     "before": "USD",
+     "field": "currency"
+    }
+   ],
+   "checks": "value",
+   "finding": "amount.currency is wrongly \"USD\" for a dimensionless percentage (\"units\": \"percent\"); set currency to null. Also value 30 reflects only the largest customer of the quoted 30% and 24% top two.",
+   "id": "health-coreweave-q3-customer-concentration",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "conditions"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "balance_sheet",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis is wrongly \"balance_sheet\"; $5,653M (57%) of $9,837M total liquidity is off-balance-sheet undrawn revolver and DDTL availability, not balance-sheet assets (balance-sheet cash and marketable securities total $4,184M). Set basis to unknown.",
+   "id": "health-coreweave-q3-total-liquidity",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": null,
+     "before": 6.5,
+     "field": "value"
+    }
+   ],
+   "checks": "value,classification",
+   "finding": "Quoted p.79 credit-risk factor contains no $6.5B figure (only Jane Street $6.0B). $6.5B comes from p.64 for one Sept 2025 OpenAI order form (\"up to approximately $6.5 billion through May 31, 2031\"), an unconditioned ceiling. Set value null.",
+   "id": "health-openai-crwv-credit-risk",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis is wrongly \"cash_flow\"; Adjusted EBITDA ($465.8M) is a non-GAAP earnings metric excluding D&A ($354.7M), SBC ($58.7M), interest ($112.5M), and taxes, whereas Q3 operating cash flow was -$273.0M. Set basis to unknown/non_gaap.",
+   "id": "health-nebius-q3-adjusted-ebitda",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis is wrongly \"cash_flow\"; Q3 operating income ($50.4M) and interest expense ($112.5M) are GAAP accrual income-statement figures (as unknowns admits). Also unknowns cites Note 12 ($91.9M capitalized interest), which is absent from this EX-99.1 release.",
+   "id": "health-nebius-q3-operating-income-vs-interest",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "unknowns"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis is wrongly \"cash_flow\"; Q3 2026 Revenues ($980.8M) is a GAAP accrual income-statement figure, not cash flow (actual Q3 operating cash flow was -$273.0M). Set amount.basis to unknown/income_statement.",
+   "id": "health-nebius-q3-revenue",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": [
+      "contingent on IPO completion and closing conditions, including stockholder approval"
+     ],
+     "before": [],
+     "field": "conditions"
+    }
+   ],
+   "checks": "classification",
+   "finding": "conditions is wrongly empty: concurrent private placement is contingent on IPO completion and closing conditions including stockholder approval (cover page, p.347). Also p.19 pins NVIDIA's share at ~$10.0B (135,135,135 Class N shares at $74 midpoint).",
+   "id": "anthropic-s1a-nvda-private-placement",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "amount.value"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": [
+      "'up to' ceiling; each agreement is cancellable by either party on 90 days' notice after Jan/Mar 2027"
+     ],
+     "before": [],
+     "field": "conditions"
+    }
+   ],
+   "checks": "classification",
+   "finding": "Overreach in classification: treats an \"up to $120.5 billion\" ceiling as an unconditional purchase_commitment (conditions is empty), omitting that each agreement is cancellable by either party on 90 days' advance written notice after Jan/Mar 2027.",
+   "id": "anthropic-s1a-spacexai-120.5b",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "balance_sheet",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "amount.basis is wrongly \"balance_sheet\": $6.2B is face principal (fn.4), vs $130,502M balance-sheet fair value. Also unknowns falsely says \"most convert at the IPO\"; only $579.3M principal converts at IPO (12% cap).",
+   "id": "health-anthropic-amazon-notes-6.2b",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "unknowns"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": [
+      "about $186.2B is subject to exercisable termination rights or contingent pre-commencement terms"
+     ],
+     "before": [],
+     "field": "conditions"
+    }
+   ],
+   "checks": "classification",
+   "finding": "Quote and $900.9B figure match, but conditions is empty despite MD&A p. 178 disclosing ~$186.2B of the total is subject to exercisable termination rights or contingent pre-commencement conditions.",
+   "id": "health-anthropic-commitments-900.9b",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "quote",
+   "finding": "Quote is altered/truncated from Risk Factors (p. 60, not Business): document actually says 'While no single customer represented more than 10% ... 2026, our top five customers represented approximately 25% of our revenue...'.",
+   "id": "health-anthropic-no-customer-over-10pct",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": [
+      "compute powered by NVIDIA GPUs",
+      "fees accrue only as capacity is delivered and accepted",
+      "about $34.9B of the Lambda total is currently terminable by either party"
+     ],
+     "before": [
+      "compute powered by NVIDIA GPUs",
+      "fees accrue only as capacity is delivered and accepted"
+     ],
+     "field": "conditions"
+    }
+   ],
+   "checks": "classification",
+   "finding": "Quote and $41.3B Lambda figure match (ID also mentions Nscale, omitted), but conditions omits that the Aug 2026 agreement (~$34.9B of the $41.3B) is currently terminable by either party after Lambda missed a lease deadline.",
+   "id": "health-anthropic-nscale-lambda-nvidia",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "Quote and $10B (¥1.6T) total match slide 23, but timing.text swaps the two chart bars (Oct 2026-Sep 2027 is ¥0.6T, Oct 2027-Sep 2028 is ¥1.0T) and amount.basis balance_sheet misclassifies future 2-year redemptions.",
+   "id": "health-softbank-bond-redemptions-2y",
+   "recheck": "Neon evidence string found in source; finding not re-derived by me",
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": null,
+     "before": "USD",
+     "field": "currency"
+    }
+   ],
+   "checks": "value",
+   "finding": "Quote, 15.9% Sep 30, 2026 LTV, and policy conditions match slides 19 and 65, but amount.currency is USD for a dimensionless ratio (SBG reports in JPY); currency should be null.",
+   "id": "health-softbank-ltv-sep2026",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "Q3 FY2026 (as of 2026-10-01)",
+     "before": "Q2 FY2026 (ended 2026-09-30)",
+     "field": "fiscal_period"
+    },
+    {
+     "after": "unknown",
+     "before": "balance_sheet",
+     "field": "basis"
+    }
+   ],
+   "checks": "period,classification",
+   "finding": "Wrong fiscal_period and basis: $64.6B is As of Oct 1, 2026 (Q3 FY2026, including $10B Oct 1 tranche; Sep 30 was $54.6B per slide 55) and is cumulative cost, not balance-sheet fair value ($99.6B).",
+   "id": "health-softbank-openai-cumulative",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote and $3.7B Q2 FY2026 loss match slide 17, but conditions (LTV policy) and timing.text (Mar/Jun/Sep 2026) are copy-pasted from health-softbank-ltv-sep2026; slide 18 remaining balance is $6.6B, not $5.6B.",
+   "id": "health-softbank-sb7-loss-unrelated-to-portspike",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "conditions is empty despite quote stating some arrangements are subject to contractual conditions being met; timing.start (2026-07-01) precedes the uncommenced 2026-09-30 date and timing.end (2034-06-30) is latest commencement, not lease end (1-20 year terms).",
+   "id": "health-msft-10q-leases-not-commenced",
+   "recheck": "Neon evidence string found in source; finding not re-derived by me",
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": null,
+     "before": "USD",
+     "field": "currency"
+    }
+   ],
+   "checks": "value",
+   "finding": "amount.currency is USD for a percentage ownership interest (units: percent, value: 24); currency should be null. Quote states an approximate 24% interest on an as-converted basis.",
+   "id": "health-openai-msft-24pct-funding",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "nvidia_investment_in_customer",
+     "field": "circularity"
+    },
+    {
+     "after": [
+      "$1.5B private placement is contingent on the IPO closing; $1.5B already prepaid settles at the IPO"
+     ],
+     "before": [],
+     "field": "conditions"
+    }
+   ],
+   "checks": "classification",
+   "finding": "circularity nvidia_investment_in_customer is unsupported: tenants bring own chips. conditions is empty despite $1.5B private placement contingent on IPO closing and $1.5B already prepaid Aug 17 settling at IPO. Also issuer is SB Energy, Inc. and doc_type is S-1/A.",
+   "id": "sbenergy-s1a-nvda-3.0b",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "issuer",
+    "source.doc_type"
+   ]
+  },
+  {
+   "changes": [
+    {
+     "after": null,
+     "before": "USD",
+     "field": "currency"
+    }
+   ],
+   "checks": "value",
+   "finding": "amount.currency is USD for a percentage revenue share (units: percent, value: 34.5); currency should be null. Quote, Q3 2026 period (34.5% of consolidated revenue), and filing date verified.",
+   "id": "health-spacex-customer-b-concentration",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "value",
+   "finding": "Cited quote states coupon rates (5.350%-6.650%, 5.855% WA), not $25,000M; $25,000M principal is in preceding paragraph (Note 9 net balance-sheet carrying value is $24,855M). Also timing.start 2026-06-01 contradicts end of June 2026 issuance.",
+   "id": "health-spacex-notes-25b-coupon",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "value",
+   "finding": "amount.value +518 has wrong sign for a cash_flow outflow (should be -518 if recording the prepayment penalty) and captures only the $518M penalty, omitting $3,000M principal repaid in full on March 5, 2026.",
+   "id": "health-xai-12.5pct-notes-repaid",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "Quote, $1,428M interest expense, Q1 FY2027 period, Sept 11, 2026 date, and $6,728M operating income note match, but amount.basis 'cash_flow' misclassifies a GAAP accrual income-statement expense; should be 'unknown' (or income_statement).",
+   "id": "health-oracle-10q-q1fy27-interest-expense",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "unknown",
+     "before": "cash_flow",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "Statement of Operations rows, $6,728M GAAP operating income, Q1 FY2027 period, and Sept 11, 2026 date match, but amount.basis 'cash_flow' misclassifies an accrual income-statement profit metric; should be 'unknown' (or income_statement).",
+   "id": "health-oracle-10q-q1fy27-operating-income",
+   "recheck": "AGREE (checked from the record and quote text)",
+   "status": "applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [
+    {
+     "after": "financial_fact",
+     "before": "commitment",
+     "field": "record_kind"
+    },
+    {
+     "after": "cash_flow",
+     "before": "unknown",
+     "field": "basis"
+    }
+   ],
+   "checks": "classification",
+   "finding": "Figure ($11.4B) and Q1 FY2027 period match Note 1, but record_kind 'commitment' is wrong for already-received customer prepayments (should be 'financial_fact') and amount.basis should be 'cash_flow', not 'unknown'. Duplicates health-oracle-10q-q1fy27-customer-prepayments; minor '$ 11.4'/truncation artifacts.",
+   "id": "oracle-q1fy27-customer-prepayments-11.4b",
+   "recheck": "AGREE (key fact located in the source text)",
+   "status": "partially_applied",
+   "unresolved_fields": [
+    "dedup_group",
+    "source.quote"
+   ]
+  },
+  {
+   "changes": [],
+   "checks": "quote,classification",
+   "finding": "Quote corrupts 'and' to 'a nd' (also drops '$' and truncates 'were'). Basis 'counterparty_capex' and stage 'purchase_commitment' misclassify off-balance-sheet, uncommenced 15-19 year data-center lease commitments; duplicates health-oracle-10q-q1fy27-leases-not-commenced.",
+   "id": "oracle-q1fy27-leases-not-commenced-288b",
+   "recheck": "AGREE (checked against the source text)",
+   "status": "rechecked_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "-",
+   "finding": "No local document retrieved (doc_file null); quote is an unretrieved search-engine summary of secondary news. Cannot verify $600B compute-spending target, publication date, or classification.",
+   "id": "health-openai-compute-target-600b-secondary",
+   "recheck": "AGREE (record itself says secondary/blocked source, no bytes kept)",
+   "status": "unverifiable",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "-",
+   "finding": "No local document retrieved (doc_file null); quote is only an unretrieved search-result headline. Cannot verify the alleged NVIDIA guarantee cut or the EDGAR negative-finding note from local source.",
+   "id": "health-openai-nvda-ohio-guarantee-cut-secondary",
+   "recheck": "AGREE (record itself says secondary/blocked source, no bytes kept)",
+   "status": "unverifiable",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "-",
+   "finding": "No local document retrieved (doc_file null); quote is an unretrieved search-engine summary. Cannot verify $2B/month revenue claim or 2026-03-31 date (from URL); timing omits monthly-rate periodicity.",
+   "id": "health-openai-revenue-2b-month-secondary",
+   "recheck": "AGREE (record itself says secondary/blocked source, no bytes kept)",
+   "status": "unverifiable",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $36B Note 10 table figure, and period match, but firmness='firm' overreaches: Item 1A states NVIDIA buys capacity only if AI clouds fail to sell to third parties, and commitments decrease with third-party usage; should be 'contingent'.",
+   "id": "nvda-10q-q2fy27-ai-cloud-agreements",
+   "recheck": null,
+   "status": "counted_line_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $3.5B value, period, and date match Note 10; however, conditions is empty despite the quote's default trigger and 'maximum gross exposure' cap, and Note 8 disclosing 5-7 year amortization and $712M partner escrow.",
+   "id": "nvda-10q-q2fy27-lps-guarantees-ai-clouds",
+   "recheck": null,
+   "status": "counted_line_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "fiscal_period asserts 'signed 2026-08-17', which does not appear anywhere in this 10-Q; Note 10 and MD&A state only 'In August 2026' (Q3 FY2027). Quote, $105B cap (in preceding sentence), filing date, and contingent lease_guarantee classification otherwise match.",
+   "id": "nvda-10q-q2fy27-sb-energy-guarantee",
+   "recheck": null,
+   "status": "counted_line_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "fiscal_period cites 'reported 2026-11-17', which is absent from this 8-K (agreement signed September 2, 2026; report signed September 3, 2026, in Q3 FY2027); count_reason also misstates signing date as 2026-09-03.",
+   "id": "nvda-8k-20260903-hugging-face",
+   "recheck": null,
+   "status": "counted_line_not_applied",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $2B cash price, and Jan 26, 2026 date match; record_kind 'commitment' is wrong—Item 3.02 says CoreWeave 'completed the issuance and sale' (closed 'financial_fact', not commitment). This 8-K gives Jan 23, 2026, not NVIDIA's fiscal quarter.",
+   "id": "crwv-nvda-2b-equity-20260123",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, >5 GW figure, null fiscal_period, and Jan 26, 2026 date match; however, record_kind 'commitment' overreaches a non-binding collaboration framework whose agreements 'may not be completed', and conditions quotes Exhibit 99.1 text absent from this 8-K body.",
+   "id": "crwv-nvda-5gw-framework-20260126",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $6.3B initial value, Q3 2025 period, and Sep 15, 2025 date match 8-K; however, conditions misstates termination—30 days' notice is for breach, while insolvency requires proceedings 'not dismissed within 90 days' (also lacks firmness 'contingent').",
+   "id": "crwv-nvda-capacity-order-6.3b-20250909",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $326.3M FY2025 value, period, and date match DEF 14A, but circularity 'capacity_backstop' is unsupported (document describes April 2023 MSA services, not a backstop) and basis should be cash_flow, not nvidia_obligation, for historical cash already paid.",
+   "id": "crwv-nvda-msa-payments-2025",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "quote,classification",
+   "finding": "Quote '47213353.00 ... 11.5' is not verbatim: document shows '47,213,353.00' (row 9) and '11.5 %' (row 11) with intervening text. amount.basis='balance_sheet' is wrong for a 13G/A Class A common stock stake; customer status is unstated.",
+   "id": "crwv-nvda-ownership-13g-20260123",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, 17% FY2025 supplier share, and date match DEF 14A, but circularity 'none' contradicts the same NVIDIA Related Party Transactions section stating NVIDIA beneficially owns >5% (10.66%) of CoreWeave stock; should be nvidia_investment_in_customer.",
+   "id": "crwv-nvda-share-of-purchases-2025",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $130.5B value, Q3 2026 date, and 2026-10-28 date match, but timing.end (2031-12-31) misreads the 2026-2031 commencement window as lease end (1-26 year terms extend up to 2057); basis counterparty_capex also mislabels leases and omits counterparty-performance condition.",
+   "id": "goog-leases-not-commenced-20260930",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "Quote, 18,000 units, and May 13, 2025 match. Period 'Q1 FY2026' is wrong: May 13, 2025 is Q2 FY2026 (Q1 ended April 27, 2025). Basis 'counterparty_commitment_to_nvidia' overreaches for a forward-looking partnership deployment plan without disclosed contract/PO.",
+   "id": "humain-nvda-18k-gb300-500mw",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "fiscal_period is wrong: $5.0B sale was agreed 2025-09-15 (Q3 2025) and completed 2025-12-26 (Q4 2025), not Q3 2026; record_kind='commitment' is wrong for a closed sale (financial_fact), and conditions cite an external release absent here.",
+   "id": "intc-nvda-5b-equity-closed",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $5B USD, and 2025-09-18 match. classification=false: conditions is empty despite quote stating customary closing conditions and required regulatory approvals; circularity 'none' ignores concurrent custom-CPU/RTX-chiplet collaboration (direction 'supply' also mismatches equity investment).",
+   "id": "intc-nvda-collab-20250918",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "-",
+   "finding": "Harvey Jones's expectation quote, null value, Q4 FY2027 timing, and 2026-11-12 date match EX-99.1, but this NVIDIA press release cannot verify the negative-finding claim across the eight named counterparties (seven unmentioned).",
+   "id": "leadership-change-counterparty-reaction-none-found",
+   "recheck": null,
+   "status": "unverifiable",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $355.73B, Q3 2026, and 2026-10-21 match. classification=false: amount.basis counterparty_capex mislabels combined operating and finance leases (operating leases are not capex); timing.end 2036-12-31 is latest commencement year, not lease end (1-30 year terms).",
+   "id": "meta-leases-not-commenced-20260930",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "Quote, null value, and 2026-02-17 date match, but fiscal_period 'Q4 FY2026 (NVIDIA)' is wrong (Feb 17 is Q1 FY2027; FY2026 ended Jan 25), and commitment/counterparty_commitment_to_nvidia overreach: release announces a strategic partnership that 'will enable' deployment, not a commitment.",
+   "id": "meta-nvda-partnership-20260217",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Classification overreach: ~$170B CY26 CapEx is approximate total-company guidance (nine months elapsed plus Q2 FY27 outlook across CPUs, GPUs, memory, storage, leases), not a 'commitment'; record_kind should be 'financial_fact' (stage 'announced_intention').",
+   "id": "msft-capex-guidance-cy2026",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $364.6B value as of Sept 30, 2026 (Microsoft Q1 FY2027), and Oct 28, 2026 date match 10-Q, but conditions is empty despite the quote stating 'some arrangements subject to certain contractual conditions being met'.",
+   "id": "msft-leases-not-commenced-20260930",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "fiscal_period is wrong: the 17% single-customer revenue share belongs to Micron FY2025 (ended 2025-08-28), not FY2026 (ended 2026-09-03), when no customer accounted for 10% or more.",
+   "id": "mu-largest-customer-fy2025",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "Quote and $2,000M match EX-99.2 (no release date). Period 'Q3 2026' is wrong: March 11, 2026 is Q1 2026 (9M statements). Funded issuance is financial_fact not commitment; EX-99.2 never states Nebius is an NVIDIA customer.",
+   "id": "nbis-nvda-2b-prefunded-warrants",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $43.8B cap, and Nov 12, 2026 date match S-1/A; null period fits multi-year SOWs. Classification fails: conditions omit 'up to' cap, delivery/availability requirements, and subsequent $3.22B termination, treating a conditional maximum as firm.",
+   "id": "nscale-microsoft-43.8b-sows",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote and $1.2B value match, but circularity='capacity_backstop' overreaches: the July 2025 NVIDIA MSA passage states only reserved GPU cluster capacity (12-48 months) with no backstop or resale terms; should be 'unknown'.",
+   "id": "nscale-nvda-msa-1.2b",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "value,classification",
+   "finding": "Quote is verbatim but supports only $477,399,382.46 (Series C-4), not value=777.399382M (table total including $300M 2025 SAFE). conditions says 'plus NVIDIA SAFE of $300,000,000', double-counting the SAFE already inside $777.4M; should say 'includes'.",
+   "id": "nscale-nvda-seriesc-777m",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "Period wrong: cover-page share count of 24.3 billion is as of February 20, 2026 (Q1 FY2027, after 8M post-year-end buybacks), not FY2026 end (2026-01-25, when balance sheet shows 24,304M shares). Correct fiscal_period to 'as of 2026-02-20'.",
+   "id": "nvda-10k-fy26-cover-shares",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Classification wrong: $4.5B Q1 FY26 H20 charge is a cost-of-revenue provision caused by USG export controls covering both excess inventory and purchase obligations, not stage 'cancellation' or pure 'nvidia_obligation' basis (should be stage 'financial_fact', basis 'unknown').",
+   "id": "nvda-10k-fy26-h20-charge",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Classification wrong: quote reports FY26 unrealized gains on an already-completed, held common-stock investment in Intel, not an open 'commitment'; record_kind should be 'financial_fact'. Null amount matches 10-K text.",
+   "id": "nvda-10k-fy26-intel-investment",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $4.0B value, FY2026 period, and 2026-02-25 date match Note 9. Stage 'cancellation' and basis 'nvidia_obligation' are wrong: $4.0B is an inventory write-down expense in cost of revenue (separate from $3.2B excess purchase obligations).",
+   "id": "nvda-10k-fy26-inventory-provisions",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $22,251M balance, FY2026 date, and 2026-02-25 date match Note 8. Circularity 'nvidia_investment_in_customer' overreaches: Note 8 mentions no customers and MD&A says private investments only include customer model makers alongside infrastructure funds; should be 'unknown'.",
+   "id": "nvda-10k-fy26-nonmarketable-balance",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote is verbatim in Items 1A and 7, null value and 2026-02-25 date match. Classification overreaches: 10-K never states OpenAI is an NVIDIA customer (circularity should be 'unknown'), and explicitly disclaims any commitment exists yet.",
+   "id": "nvda-10k-fy26-openai-finalizing",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "Quote, 24.2B share count, and May 20, 2026 date match. period=false: fiscal_period says Q1 FY2027 (ended 2026-04-26), but the figure is explicitly as of May 15, 2026 (in Q2 FY2027); Apr 26 balance was 24,221M shares.",
+   "id": "nvda-10q-q1fy27-cover-shares",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $1.0B USD value, Q1 FY2027, and May 20, 2026 date match. classification=false: circularity 'vendor_financing' overreaches; filing describes unnamed equity-method infrastructure funds without stating they finance NVIDIA purchases (should be 'unknown').",
+   "id": "nvda-10q-q1fy27-equity-method",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $42,336M (Note 6 equity securities; balance-sheet total $43,364M), Q1 FY2027, and date match. classification=false: circularity 'nvidia_investment_in_customer' overreaches because investees are unnamed and MD&A says only 'Some' may indirectly use NVIDIA products (should be 'unknown').",
+   "id": "nvda-10q-q1fy27-nonmarketable-balance",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $63,059M balance, Q2 FY2027 date, and Aug 26, 2026 signature date match. circularity='vendor_financing' overreaches on total net AR: Note 7 states payment is generally due shortly after delivery, with extended terms only in certain unquantified cases.",
+   "id": "nvda-10q-q2fy27-accounts-receivable",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $56B total, Q2 FY2027 date, and Aug 26, 2026 date match. circularity='capacity_backstop' overreaches: $56B combines $36B AI cloud agreements with $20B third-party data center leases expected to be reassigned (credit support, not capacity backstop).",
+   "id": "nvda-10q-q2fy27-additional-commitments-total",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "Quote and 24.1B shares match, but fiscal_period='Q2 FY2027 (ended 2026-07-26)' is wrong: cover-page count is as of August 21, 2026 (in Q3 FY2027; July 26, 2026 shares were 24,147M). Should be 'as of 2026-08-21'.",
+   "id": "nvda-10q-q2fy27-cover-shares",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $2.8B balance, and period match, but stage='cash_receipt' conflates an ending balance-sheet deferred-revenue liability with period cash receipts (Note 7 reports $15.6B customer advances added and $13.0B recognized in H1 FY2027). Should be stage='financial_fact'.",
+   "id": "nvda-10q-q2fy27-customer-advances",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $7,771M Q2 FY27 gain, and 2026-08-26 date match EX-99.1, but circularity 'nvidia_investment_in_customer' overreaches because holdings are undisclosed (use 'unknown'); calling all gains 'non-cash' ignores $7,215M Q2 equity-sale proceeds; id mislabels EX-99.1 as 10q.",
+   "id": "nvda-10q-q2fy27-equity-gains",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $99B value, Q2 FY2027 period, and date match; however, circularity 'nvidia_investment_in_customer' overreaches—MD&A calls the $99B total 'ecosystem' equity investments (including $3.3B infrastructure financiers and unnamed public/private holdings), so circularity should be 'unknown'.",
+   "id": "nvda-10q-q2fy27-equity-investments-99b",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $3.3B carrying value, period, and date match; however, circularity 'vendor_financing' overreaches Note 6, which never states these unnamed infrastructure financiers fund NVIDIA product purchases (should be 'unknown'), and conditions omits the $4.7B VIE max loss exposure.",
+   "id": "nvda-10q-q2fy27-equity-method-vie",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "Period wrong: 'In August 2026' is Q3 FY2027, not Q2 FY2027. Classification overreaches: non-binding MOUs for independently underwritten third-party capital (optional NVIDIA residual-value support) aren't a 'commitment' or 'vendor_financing'; the 6 named counterparties don't appear in this 10-Q.",
+   "id": "nvda-10q-q2fy27-financing-platform-mous",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $986M Jul 26, 2026 value, period, and date match Note 7 (fn. 3 links it to Groq license); however, record_kind 'commitment' is wrong for a recognized balance-sheet accrued current liability (should be 'financial_fact', as count_reason itself notes).",
+   "id": "nvda-10q-q2fy27-groq-payable",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "Period wrong: '2026-08-17' isn't in this 10-Q (only 'August 2026'), and $108.5B combines Q2-end $3.5B AI-cloud guarantees with Aug 2026 $105B SB Energy cap. Conditions falsely label all $108.5B 'not yet effective', omitting default triggers and $712M escrow.",
+   "id": "nvda-10q-q2fy27-guarantee-total",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $0.4B H1 FY2027 value, and date match; stage 'cancellation' misattributes the loss (10-Q cites PRC restrictions and diminished demand, not cancellations; use 'financial_fact'), and basis 'nvidia_obligation' mislabels a P&L charge covering excess inventory and purchase obligations.",
+   "id": "nvda-10q-q2fy27-h200-charge",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $985M Q2 FY2027 value, and date match; stage 'cancellation' and basis 'nvidia_obligation' misclassify Cost of revenue provisions—Note 7 shows $784M (80%) is inventory write-downs and $201M excess purchase obligations, not cancellations (use stage 'financial_fact').",
+   "id": "nvda-10q-q2fy27-inventory-provisions",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $47,898M Note 6 carrying value, period, and date match; however, circularity 'nvidia_investment_in_customer' overreaches Note 6, which describes these solely as securities 'primarily in privately-held companies' without identifying investees or stating they are customers (circularity should be 'unknown').",
+   "id": "nvda-10q-q2fy27-nonmarketable-balance",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $42,783M balance-sheet value, period, and date match; however, conditions cites Note 5's $4,957M long-term lock-up while omitting Note 5 fn. 1's $36.9B short-term lock-up restriction, and circularity 'none' is unsupported given unnamed ecosystem investees (should be 'unknown').",
+   "id": "nvda-10q-q2fy27-publicly-held-equity",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote is verbatim ($279B as of Jul 26, 2026 is in the preceding sentence); however, conditions is empty and firmness omitted, dropping the next sentence's disclosure that agreements may be cancelable, rescheduled, or adjustable prior to firm orders.",
+   "id": "nvda-10q-q2fy27-supply-commitments-text",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $366B subtotal, period, and date match Note 10; however, conditions is empty (omitting supply cancellability, equity contingencies, and lease-construction conditions) and circularity 'none' ignores $25B equity commitments in AI model makers and infrastructure financiers (should be 'unknown').",
+   "id": "nvda-10q-q2fy27-total-commitments",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "Quote, null value, May 8, 2026 filing date, and classification match Form 8-K, but fiscal_period 'Q1 FY2027 (ended 2026-04-26)' is wrong: appointment (May 7, 2026) and effective date (July 13, 2026) fall in Q2 FY2027.",
+   "id": "nvda-8k-20260508-director-appointed",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Note 9 verbatim confirms $25.0B notes issued in June 2026 (Q2 FY2027) and filing date; however, conditions claims 'Completed June 18, 2026 under Form S-3 (File No. 333-287619)', absent from this 10-Q (remnant of prior 8-K).",
+   "id": "nvda-8k-20260618-notes-offering",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "Quote, 8 IT-GW figure, 2026-08-17 date, and lease_guarantee circularity match, but fiscal_period adds 'reported 2026-11-17' (absent from doc) and assigns 2028+ phased 20-year lease capacity to Q3 FY2027; EX-99.1 specifies 3.75 IT-GW option (not ~3.8 GW).",
+   "id": "nvda-8k-20260817-ex99-openai-8gw",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "Quote, $1.5B value, and 2026-08-17 date match, but fiscal_period adds unsupported 'reported 2026-11-17' (use Q3 FY2027), circularity is not 'unknown' (release ties investment to NVIDIA's exclusive-compute campus guarantee for OpenAI), and record duplicates nvda-sbenergy-1.5b-investment.",
+   "id": "nvda-8k-20260817-ex99-sb-energy-investment",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "fiscal_period cites 'reported 2026-11-17', which is absent from this 8-K (Date of Report and signature are August 17, 2026, in Q3 FY2027 after July 26, 2026).",
+   "id": "nvda-8k-20260817-openai-dsx-tenant",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "classification overreaches: basis 'counterparty_commitment_to_nvidia' treats SB Energy leased IT-load capacity and expected DSX deployment (no purchase commitment disclosed) as a commitment to NVIDIA; cited EX-99.1 conditions are absent from this 8-K.",
+   "id": "nvda-8k-20260817-ports-openai-4.25gw",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "fiscal_period cites unsupported 'reported 2026-11-17' (8-K dated 2026-08-17, Q3 FY2027); classification overreaches by labeling a discretionary option ('can provide... in its sole discretion') as record_kind='commitment' and stage='announced_intention'.",
+   "id": "nvda-8k-20260817-sb-energy-option-3p8gw",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "conditions import unsourced details absent from this 8-K ('nine data centers', 'phase by phase', 'from FY2029', 'exposure declines as OpenAI pays'; 8-K says 'expected beginning in 2028'); fiscal_period also cites unsourced Q2 10-Q date 2026-08-26.",
+   "id": "nvda-8k-20260817-sb-energy-rvg",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $108.0B midpoint, and Q3 FY2027 quarter match EX-99.2 (release date omitted; 'reported 2026-11-17' unsupported). Classification fails: forward-looking guidance is labeled financial_fact with empty conditions, omitting 'plus or minus 2%' range and zero China compute assumption.",
+   "id": "nvda-cfo-q2fy27-outlook",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "Quote and $150B lower bound match EX-99.2 (no release date). Period 'Q2 FY2027' is wrong: signed August 2026 (Q3 FY2027), first readiness FY2029. Record_kind 'commitment' and basis 'nvidia_revenue' overreach for a non-contractual 'could represent' estimate.",
+   "id": "nvda-cfo-q2fy27-ports-pike",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "Quote, $80.0B authorization, May 20, 2026 release date, and basis 'unknown' match EX-99.1, but fiscal_period 'Q1 FY2027 (ended 2026-04-26)' is wrong: Board approved the addition on May 18, 2026 (Q2 FY2027 subsequent event; Q1-end remaining authorization was $38.5B).",
+   "id": "nvda-pr-q1fy27-buyback",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, 74.9% GAAP gross margin, Q1 FY2027 period, and May 20, 2026 date match EX-99.1, but amount.basis 'nvidia_revenue' is wrong: gross margin is a profitability ratio, not revenue (should be 'unknown', noting GAAP vs 75.0% non-GAAP).",
+   "id": "nvda-pr-q1fy27-gross-margin",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote and $26.0B narrative figure match, but labeling it 'buyback' with basis 'cash_flow' and empty conditions conflates buybacks with dividends; the same doc's cash-flow statement shows $19,732M repurchases and $6,047M dividends ($25,779M cash total).",
+   "id": "nvda-pr-q2fy27-buyback",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "Quote, $500B amount, and 2026-08-26 date match, but fiscal_period wrongly assigns an undated Highlights 'over time' target to Q2 FY2027 (use null); circularity 'vendor_financing' overreaches because the quote states independent platforms mobilizing third-party capital.",
+   "id": "nvda-pr-q2fy27-financing-platforms",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, 75.0% Q2 FY2027 GAAP and non-GAAP gross margin, and 2026-08-26 release date match EX-99.1, but amount.basis 'nvidia_revenue' is wrong for a profitability ratio (gross profit divided by revenue); use 'unknown' or a margin basis.",
+   "id": "nvda-pr-q2fy27-gross-margin",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $91.0B Q2 FY2027 revenue outlook, and May 20, 2026 date match EX-99.1, but conditions lists gross-margin guidance instead of the actual revenue qualifiers: 'plus or minus 2%' and 'not assuming any Data Center compute revenue from China'.",
+   "id": "nvda-pr-q2fy27-outlook-given-in-q1",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "Classification wrong: amount.basis is 'nvidia_revenue' for 74.0% gross margin (should be 'unknown' or margin). Period overreaches: 'reported 2026-11-17' is absent from the Aug 26 release; should be 'Q3 FY2027'.",
+   "id": "nvda-pr-q3fy27-outlook-gm",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "Quote, $108.0B value, conditions, and Aug 26 date match, but fiscal_period asserts 'reported 2026-11-17', which is nowhere in the Aug 26 release; correct fiscal_period to 'Q3 FY2027'.",
+   "id": "nvda-pr-q3fy27-outlook-no-china",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "Quote, $9.2B GAAP OpEx value (non-GAAP $9.0B), and Aug 26 date match, but fiscal_period asserts 'reported 2026-11-17', which is absent from the Aug 26 release; correct fiscal_period to 'Q3 FY2027'.",
+   "id": "nvda-pr-q3fy27-outlook-opex",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "amount.basis='nvidia_revenue' is wrong: 75.0% is Q4 FY2026 GAAP gross margin (a profitability percentage, not revenue); basis should be 'unknown' (or a margin basis) and note GAAP vs 75.2% non-GAAP.",
+   "id": "nvda-pr-q4fy26-gross-margin",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "classification overreaches: quote announces a 'strategic partnership' spanning on-prem and cloud without disclosing a purchase obligation, so amount.basis='counterparty_commitment_to_nvidia' should be 'unknown'.",
+   "id": "nvda-pr-q4fy26-meta-partnership",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $1.5B value, and 2026-08-17 date match (Q3 FY2027 unstated), but circularity is not 'unknown' (release links investment to NVIDIA's exclusive-compute campus guarantee for OpenAI); direction should be 'financing', not 'infrastructure'; duplicates nvda-8k-20260817-ex99-sb-energy-investment.",
+   "id": "nvda-sbenergy-1.5b-investment",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, null value, period, and date match; however, record_kind 'commitment' is wrong for a negative disclosure finding (use 'financial_fact'), conditions asserts claims about uncited FY26 10-K/Q1 10-Q, and stage/circularity assert customer investments undisclosed in this 10-Q.",
+   "id": "nvda-sec-openai-equity-not-disclosed",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Balance-sheet quote, null value, Q2 FY2027 period, and date match (no separate prepaid-supply line exists here); however, conditions overreaches this single Q2 10-Q by asserting negative findings and quoting risk-factor text from uncited FY26 10-K and Q1 10-Q.",
+   "id": "nvda-sec-prepaid-supply-not-disclosed",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "-",
+   "finding": "No local doc_file (openai.com 403, retrieved_sha256 null); quote is an unverified search-snippet paraphrase, so 2 GW training figure, date, circularity, and commitment classification cannot be verified against a primary source.",
+   "id": "oai-2026-2gw-training",
+   "recheck": null,
+   "status": "unverifiable",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "-",
+   "finding": "No local doc_file (openai.com 403, retrieved_sha256 null); quote is an unverified search-snippet paraphrase, so 3 GW inference figure, date, circularity, and commitment classification cannot be verified against a primary source.",
+   "id": "oai-2026-3gw-inference",
+   "recheck": null,
+   "status": "unverifiable",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "-",
+   "finding": "No local doc_file (openai.com 403, retrieved_sha256 null); quote is an unverified search-snippet paraphrase and conditions rely on secondary reports, so $30B NVIDIA equity investment, period, and published_at cannot be verified.",
+   "id": "oai-nvda-30b-equity-2026",
+   "recheck": null,
+   "status": "unverifiable",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, up-to-$100B amount, 2025-09-22 date, and circularity match, but stage 'nvidia_investment' overstates a non-finalized letter of intent ('intends to invest', finalizing details 'in the coming weeks'); stage should be 'announced_intention' like twin record oai-nvda-loi-10gw-20250922.",
+   "id": "oai-nvda-loi-100b-investment-20250922",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $30B annual figure (FY28+ start), Q1 FY2026 signing period, and June 30, 2025 date match 8-K. Classification fails: empty conditions omit 'expected to contribute more than' and explicit Safe Harbor caveat that amounts recognized 'may vary'.",
+   "id": "orcl-30b-annual-revenue-contract-2025",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "fiscal_period labels this Q1 FY2027 (ended 2026-08-31), but the quote says 'Since the end of Q4' in a release current as of 2026-09-10 (contrast 'in Q1' two sentences earlier), extending into Q2 FY2027.",
+   "id": "orcl-gpus-delivered-q1fy27",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Classification overreach: expected FY29 capex step-down is outlook, not a 'commitment' (use financial_fact). Conditions also omit that the $20B capital-raise cap excludes debt refinancing, follows Q1's $20B equity raise, and has a 'currently expected' 10/10 split.",
+   "id": "orcl-investor-day-capex-peak-20261028",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote matches MD&A and this 10-Q has zero mentions of NVIDIA or OpenAI, but record_kind 'commitment' and stage 'purchase_commitment' contradict a negative finding (should be financial_fact); this 10-Q also cannot verify absence across other Oracle filings.",
+   "id": "orcl-no-nvidia-named-negative",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period,classification",
+   "finding": "Quote, null value, and 2026-10-27 date match, but fiscal_period 'Q3 FY2027' is wrong (Oct 27, 2026 is NVIDIA Q4 FY2027 and Oracle Q2 FY2027), and commitment/counterparty_commitment_to_nvidia overreach: release announces 'plans' and disclaims 'It is not a commitment'.",
+   "id": "orcl-nvda-vera-rubin-multi-gw-20261027",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "classification",
+   "finding": "Quote, $664B RPO as of Aug 31, 2026 (Oracle Q1 FY2027), and Sept 11, 2026 date match 10-Q, but conditions cites an external $30B earnings-release quote absent from this 10-Q and not a condition on RPO.",
+   "id": "orcl-rpo-20260831",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "-",
+   "finding": "No local doc_file (retrieved_sha256 null); cited URL is a secondary blog (sammyfans.com) rather than SK hynix primary release, so quote, date, and LTA commitment details cannot be verified independently.",
+   "id": "skhynix-lta-q3-2026",
+   "recheck": null,
+   "status": "unverifiable",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "-",
+   "finding": "No local doc_file (Bloomberg 403, retrieved_sha256 null); headline quote, date, cancellation of expansion plans, and secondary DataCenterDynamics claims in conditions cannot be verified against a primary source.",
+   "id": "stargate-abilene-expansion-cancelled-202603",
+   "recheck": null,
+   "status": "unverifiable",
+   "unresolved_fields": []
+  },
+  {
+   "changes": [],
+   "checks": "period",
+   "finding": "Quote, £11B whole_project value, and 2025-09-16 date match, but fiscal_period wrongly assigns a rollout running through end of 2026 to Q3 FY2026 with null timing; set fiscal_period null and timing.end 2026-12-31.",
+   "id": "uk-nvda-120k-gpus-11bn-20250916",
+   "recheck": null,
+   "status": "not_rechecked",
+   "unresolved_fields": []
+  }
+ ],
+ "inputs": {
+  "docs/research/r3-nvda/critic-pass2-20261125.md": "676dcd305f674109e0741a91a4f3ce2b9b0351e7b379aedb0735c6026662653b",
+  "docs/research/r3-nvda/ledger-v2.jsonl": "c593b3975239a1c0ab6eff6acc4fd812f8b1f6d6c16536a6d8b11df3ff6c5dc6"
+ },
+ "records": 455,
+ "records_without_a_flag": 284,
+ "review": {
+  "person_reviewed": false,
+  "statement": "No person has reviewed the ledger, the flags or these replacements. Both critics are AI models."
+ },
+ "schema": "r3-nvda-ledger-corrections/1",
+ "status_counts": {
+  "applied": 35,
+  "counted_line_not_applied": 4,
+  "not_rechecked": 81,
+  "partially_applied": 25,
+  "recheck_disagrees": 1,
+  "rechecked_not_applied": 15,
+  "unverifiable": 10
+ },
+ "status_meaning": {
+  "applied": "Re-checked, the re-check agreed, and every point of the finding is covered by the listed changes.",
+  "counted_line_not_applied": "A line in the counted total. Checked one by one, but the outcome was not recorded per line. Shown as a note; no value is disputed.",
+  "not_rechecked": "Raised by the second critic and not re-checked by anyone. Shown as a note.",
+  "partially_applied": "Re-checked and agreed, and the listed changes are made, but the finding disputes more. unresolved_fields names what is still wrong or missing.",
+  "recheck_disagrees": "The re-check disagreed with the critic. Shown as a note.",
+  "rechecked_not_applied": "Re-checked and agreed, but the finding names no single replacement value. Shown as a note.",
+  "unverifiable": "The record cannot be checked against a kept primary source."
+ }
+}
