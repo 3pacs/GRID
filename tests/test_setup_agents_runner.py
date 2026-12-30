@@ -225,7 +225,7 @@ def test_unconfirmed_agents_are_refused(tmp_path: Path, agent: str) -> None:
 
 @pytest.mark.unit
 def test_only_the_locked_down_agents_are_enabled_by_default() -> None:
-    assert sorted(n for n, s in R.DEFAULT_SPECS.items() if s.enabled) == ["gemini", "haiku"]
+    assert sorted(n for n, s in R.DEFAULT_SPECS.items() if s.enabled) == ["gemini", "haiku", "opus"]
 
 
 @pytest.mark.unit
@@ -512,10 +512,11 @@ def _token_home(tmp_path: Path, body: str = TOKEN + "\n", mode: int = 0o600) -> 
 
 
 @pytest.mark.unit
-def test_token_file_reaches_haiku_only(tmp_path: Path) -> None:
+def test_token_file_reaches_the_claude_cli_only(tmp_path: Path) -> None:
     home, _ = _token_home(tmp_path)
     env = {"HOME": str(home)}
     assert R.secret_env(R.DEFAULT_SPECS["haiku"], env) == {"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}
+    assert R.secret_env(R.DEFAULT_SPECS["opus"], env) == {"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}
     assert R.secret_env(R.DEFAULT_SPECS["gemini"], env) == {}
     assert R.secret_env(R.DEFAULT_SPECS["luna"], env) == {}
 
@@ -663,7 +664,7 @@ def test_ask_sends_stdin_and_prints_the_whole_answer(tmp_path: Path) -> None:
     import json
     import subprocess
     env = _fake_claude(tmp_path, """n=$(wc -c)
-printf '{"type":"result","subtype":"success","is_error":false,"result":"%s %0300d"}' "$n" 7
+printf '{"type":"result","subtype":"success","is_error":false,"result":"%s %0300d","modelUsage":{"claude-haiku-5-5":{}}}' "$n" 7
 """)
     out = subprocess.run(_ask_argv(tmp_path), input=b"a prompt", capture_output=True, env=env, cwd=ROOT, timeout=60)
     doc = json.loads(out.stdout)
@@ -1021,3 +1022,66 @@ def test_ask_always_answers_with_one_json_object(tmp_path: Path) -> None:
     for proc, (_, stdin, want) in zip(procs, cases, strict=True):
         out, _ = proc.communicate(stdin, timeout=60)
         assert proc.returncode == 1 and json.loads(out)["status"] == want
+
+
+# --- who may reason ---------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_only_the_frontier_model_is_a_reasoner() -> None:
+    assert [n for n, s in R.DEFAULT_SPECS.items() if s.role == R.REASONER] == ["opus"]
+    assert {s.role for s in R.DEFAULT_SPECS.values()} == set(R.ROLES)
+    assert R.AgentSpec(name="new", argv=("x",)).role == R.RUNNER
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("agent", ["haiku", "gemini", "luna"])
+def test_a_runner_is_never_asked_to_reason(tmp_path: Path, agent: str) -> None:
+    call = _caller()
+    res = R.run(agent, "judge this", task="t", data_dir=tmp_path, role=R.REASONER, caller=call)
+    assert res.status == "skipped" and res.reason == f"{agent} is a runner; this job needs a reasoner"
+    assert call.calls == [] and R.read_ledger(tmp_path) == []
+
+
+@pytest.mark.unit
+def test_the_reasoner_is_not_spent_on_errands_and_no_role_asks_nothing(tmp_path: Path) -> None:
+    call = _caller(answer=_claude_json(modelUsage={"claude-opus-5-6": {}}))
+    assert R.run("opus", "fetch", task="t", data_dir=tmp_path, role=R.RUNNER, caller=call).status == "skipped"
+    assert R.run("opus", "judge", task="t", data_dir=tmp_path, role=R.REASONER, caller=call).status == "ok"
+    call = _caller(answer=_claude_json(modelUsage={"claude-haiku-5-5": {}}))
+    assert R.run("haiku", "either", task="t", data_dir=tmp_path, caller=call).status == "ok"
+
+
+@pytest.mark.unit
+def test_opus_is_as_locked_down_as_haiku() -> None:
+    haiku, opus = R.DEFAULT_SPECS["haiku"], R.DEFAULT_SPECS["opus"]
+    assert opus.model == "claude-opus-5-6"
+    rest = [a for a in opus.argv if a not in ("claude-opus-5-6", "--effort", "high")]
+    assert rest == [a for a in haiku.argv if a != "claude-haiku-5-5"]
+    assert (opus.output, opus.env_passthrough, opus.secret_file) == (haiku.output, haiku.env_passthrough, haiku.secret_file)
+
+
+@pytest.mark.unit
+def test_another_models_answer_is_not_the_reasoners(tmp_path: Path) -> None:
+    def said(**kw):
+        return R.classify(0, _claude_json(**kw), "", "p", "claude_json", "claude-opus-5-6")[:2]
+    assert said(modelUsage={"claude-opus-5-6": {}}) == ("ok", "")
+    assert said(modelUsage={"claude-haiku-5-5": {}, "claude-opus-5-6-20261201": {}}) == ("ok", "")
+    assert said(modelUsage={"claude-opus-5-6[1m]": {}}) == ("ok", "")
+    assert said(modelUsage={"claude-sonnet-5-6": {}}) == ("failed", "another model answered")
+    assert said(modelUsage={"claude-opus-5-60": {}}) == ("failed", "another model answered")
+    for nothing in ({}, None, "claude-opus-5-6"):
+        assert said(modelUsage=nothing)[0] == "failed"
+    assert said() == ("failed", "the CLI did not name its model")
+    res = R.run("opus", "judge", task="t", data_dir=tmp_path, caller=_caller(answer=_claude_json(modelUsage={"claude-sonnet-5-6": {}})))
+    assert (res.status, res.text) == ("failed", "") and R.read_ledger(tmp_path)[-1]["reason"] == "another model answered"
+
+
+@pytest.mark.unit
+def test_ask_refuses_a_runner_for_a_judgement(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    env = _fake_claude(tmp_path, f'touch "{tmp_path / "called"}"\n')
+    out = subprocess.run(_ask_argv(tmp_path, "--role", "reasoner"), input=b"p", capture_output=True, env=env, cwd=ROOT, timeout=60)
+    assert out.returncode == 1 and json.loads(out.stdout)["reason"] == "haiku is a runner; this job needs a reasoner"
+    assert not (tmp_path / "called").exists()
