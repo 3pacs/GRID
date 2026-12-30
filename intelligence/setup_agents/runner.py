@@ -1,7 +1,14 @@
 """Run one prompt through a subscription CLI, paced, with a kill switch and a ledger.
 
+Two roles (the owner's rule, 2026-12-29): a ``runner``
+(Haiku, Gemini, Luna) fetches, reads, formats and drafts; a ``reasoner`` (a frontier
+model: Opus) judges and decides. A caller whose job is a judgement asks for
+``role="reasoner"`` and a runner is refused. A caller that names no role is not
+checked. Reasoning that proves itself is then written as code, which needs
+neither.
+
 The setup-hunting agents use the owner's subscriptions, not per-token API keys:
-Claude Haiku through the Claude Code CLI, Gemini through the Antigravity CLI
+Claude Haiku and Opus through the Claude Code CLI, Gemini through the Antigravity CLI
 (``agy``) and Luna (gpt-5.6-luna) through the Codex CLI. A subscription is billed by its
 usage caps (a rolling window and a weekly cap), so the budget here is pacing:
 
@@ -21,7 +28,7 @@ Kill switch: a file named ``STOP`` in the data directory stops every agent;
 
 Safety follows ``intelligence/hermes/codex_provider.py``: list argv, never a
 shell; the prompt goes on stdin; a throwaway working directory; no tools for
-Haiku (``--safe-mode --tools ""``); Gemini as its own unprivileged user whose
+Haiku and Opus (``--safe-mode --tools ""``); Gemini as its own unprivileged user whose
 host settings and PreToolUse hook deny every tool. In addition:
 
 * the child gets a minimal environment from ``ENV_ALLOWLIST``: no API keys,
@@ -70,6 +77,10 @@ from typing import Any
 from loguru import logger as log
 
 LEDGER_SCHEMA = "setup-agent-run/1"
+
+#: What an agent may be asked to do. See the module's first paragraph.
+RUNNER, REASONER = "runner", "reasoner"
+ROLES = (RUNNER, REASONER)
 OUT_PLACEHOLDER = "{out}"
 
 #: The only environment variables a CLI child inherits. Subscription auth
@@ -141,6 +152,8 @@ class AgentSpec:
 
     name: str
     argv: tuple[str, ...]
+    #: RUNNER unless the spec says otherwise: judging is the exception.
+    role: str = RUNNER
     #: "stdout"; "file" (argv carries OUT_PLACEHOLDER); "claude_json", the
     #: Claude Code CLI's structured result, whose error fields (not the
     #: model's text) decide whether a call hit a limit; or "agy_stream", the
@@ -173,27 +186,37 @@ class AgentSpec:
         return self.argv[self.argv.index("--model") + 1] if "--model" in self.argv[:-1] else None
 
 
-#: Starting points. Replace with the ceilings the phase-0 soak measures.
-DEFAULT_SPECS: dict[str, AgentSpec] = {
-    "haiku": AgentSpec(
-        name="haiku",
+def _claude_spec(name: str, model: str, *extra: str, **kw: Any) -> AgentSpec:
+    """A model behind the Claude Code CLI: no tools, no user config, structured output."""
+    return AgentSpec(
+        name=name,
         argv=(
             "claude", "-p",
             "--safe-mode",
-            "--model", "claude-haiku-5-5",
+            "--model", model,
+            *extra,
             "--output-format", "json",
             "--tools", "",
             "--no-session-persistence",
             "--strict-mcp-config",
         ),
         output="claude_json",
-        timeout_s=180,
-        min_interval_s=30.0,
-        max_calls=300,
         # Unattended hosts sign in with `claude setup-token`; only this CLI
         # sees that token.
         env_passthrough=("CLAUDE_CODE_OAUTH_TOKEN",),
         secret_file=("CLAUDE_CODE_OAUTH_TOKEN", "claude-oauth-token"),
+        **kw,
+    )
+
+
+#: Starting points. Replace with the ceilings the phase-0 soak measures.
+DEFAULT_SPECS: dict[str, AgentSpec] = {
+    "haiku": _claude_spec("haiku", "claude-haiku-5-5", timeout_s=180, min_interval_s=30.0, max_calls=300),
+    # The judge. Few calls, each with room to think: it shares its plan with
+    # the owner's own sessions.
+    "opus": _claude_spec(
+        "opus", "claude-opus-5-6", "--effort", "high",
+        role=REASONER, timeout_s=600, min_interval_s=30.0, max_calls=30,
     ),
     "gemini": AgentSpec(
         # The Antigravity CLI (agy), run as its own unprivileged user through
@@ -644,8 +667,26 @@ def _notice(text: str) -> str:
     return "limit" if LIMIT_PATTERN.search(text) else ""
 
 
+def _wrong_author(served: object, model: str, sole: bool) -> str:
+    """Why the CLI's per-model usage does not show ``model`` as the author, or ""."""
+    if not isinstance(served, dict) or not served:
+        return "the CLI did not name its model"
+    asked = {k for k in served if k == model or k.startswith((f"{model}-", f"{model}["))}
+    if not asked:
+        return "another model answered"
+    if not sole:
+        return ""
+    wrote = {k: v.get("outputTokens") if isinstance(v, dict) else None for k, v in served.items()}
+    if any(type(n) is not int or n < 0 for n in wrote.values()):
+        return "the CLI did not say which model wrote the answer"
+    if not any(wrote[k] for k in asked) or any(n for k, n in wrote.items() if k not in asked):
+        return "another model wrote some or all of the answer"
+    return ""
+
+
 def classify(
     code: int | None, answer: str, stderr: str, prompt: str = "", output: str = "stdout",
+    model: str | None = None, sole_author: bool = False,
 ) -> tuple[str, str, str]:
     """(status, reason, answer) for one call. The reason never quotes output.
 
@@ -656,6 +697,11 @@ def classify(
     CLI's, not the model's) decides; otherwise only a failed call's
     stderr is matched, with the prompt's own text removed first (Codex
     echoes the prompt on stderr).
+
+    With ``model``, a ``claude_json`` answer counts only if the CLI's own usage
+    report names that model: a plan can serve another one. A name there proves
+    only that the model took part, so a judgement also sets ``sole_author``: that
+    model wrote output tokens and no other model did.
     """
     if output == "agy_stream":
         return _classify_agy(code, answer, stderr, prompt)
@@ -688,7 +734,8 @@ def classify(
                     return "limited", "limit:cli notice", ""
             return "failed", f"cli error {doc.get('subtype') or 'unknown'} {status_code or ''}".strip()[:80], ""
         if code == 0 and result.strip():
-            return "ok", "", result.strip()
+            doubt = _wrong_author(doc.get("modelUsage"), model, sole_author) if model else ""
+            return ("failed", doubt, "") if doubt else ("ok", "", result.strip())
         return "failed", f"exit {code}, empty result", ""
 
     if code == 0 and answer:
@@ -711,6 +758,7 @@ def run(
     task: str,
     data_dir: Path,
     deadline_s: int | None = None,
+    role: str | None = None,
     specs: dict[str, AgentSpec] | None = None,
     now: Callable[[], float] = _now,
     caller: Callable[[AgentSpec, str], tuple[int | None, str, str]] = _call,
@@ -720,6 +768,9 @@ def run(
     Skips are not written to the ledger (they spend nothing). Every call that
     reached the CLI gets a ``started`` row before it and an outcome row after,
     also when a stop signal ends it.
+
+    ``role`` is what the job needs. An agent with another role is not called,
+    so a judgement never falls to a model that is there to fetch and format.
 
     ``deadline_s`` is a caller's own shorter time limit. A call it cuts off is
     ``deadline``, not ``timeout``: one caller's hurry must not back the agent
@@ -732,6 +783,8 @@ def run(
         return RunResult(agent, "skipped", f"unknown agent {agent!r}")
     if spec.name != agent:
         return RunResult(agent, "skipped", f"spec name {spec.name!r} does not match {agent!r}")
+    if role is not None and spec.role != role:
+        return RunResult(agent, "skipped", f"{agent} is a {spec.role}; this job needs a {role}")
     if not spec.enabled:
         return RunResult(agent, "skipped", f"disabled: {spec.disabled_reason or 'not enabled'}")
     shortened = deadline_s is not None and deadline_s < spec.timeout_s
@@ -779,7 +832,8 @@ def run(
                 })
             code, answer, stderr = caller(spec, prompt)
             with stops_held():  # an answer that is here gets its own row
-                status, reason, answer = classify(code, answer, stderr, prompt, spec.output)
+                status, reason, answer = classify(
+                    code, answer, stderr, prompt, spec.output, spec.model, sole_author=spec.role == REASONER)
                 if status == "timeout" and stderr.startswith(STILL_RUNNING):
                     reason = "timeout; the CLI may still be running"
                 elif status == "timeout" and shortened:
