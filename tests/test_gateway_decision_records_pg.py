@@ -31,6 +31,7 @@ skipping. Proves, against a real database:
 from __future__ import annotations
 
 import importlib
+import json
 import os
 from typing import Any, Iterator
 from uuid import uuid4
@@ -409,3 +410,22 @@ def test_recorded_at_is_the_insert_statements_clock_not_the_transactions(scratch
         )).scalar_one()
     assert started < first < second
     assert default == "clock_timestamp()"
+
+
+def test_the_past_patterns_forward_test_reads_its_own_weekly_rows(scratch: Engine) -> None:
+    from analysis import pattern_forward as pf
+
+    reg = pf.load_registration()
+    ours = json.dumps({"pattern": {"report": {"trial": reg["trial"]}}})
+    rows = [
+        ("a", {"caller": reg["caller"], "record": ours}),
+        ("b", {"caller": "api_conviction_ticker", "record": ours}),
+        ("c", {"caller": reg["caller"], "record": json.dumps({"pattern": {"report": {"trial": "other"}}})}),
+        ("d", {"caller": reg["caller"], "record": json.dumps({"pattern": None})}),
+    ]
+    with scratch.begin() as conn:
+        for char, values in rows:
+            conn.execute(text(_INSERT_ROW), _row(record_sha256=char * 64, **values))
+    (found,) = pf.read_rows(scratch, reg)
+    assert (found["ticker"], found["report"]) == ("NVDA", {"trial": reg["trial"]})
+    assert found["recorded_at"].tzinfo is not None

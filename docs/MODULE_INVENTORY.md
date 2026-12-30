@@ -826,7 +826,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 
 #### `intelligence/pattern_library.py` — 848 LOC
 **Docstring:** GRID Pattern Library — Independent Conviction Layer via Historical Analog Matching.
-**Functions:** `MarketStateVector`, `HistoricalAnalog`, `BaseRateDistribution`, `PatternMatchReport`, `cosine_similarity`, `normalize_zscore`, `normalize_minmax`, `normalize_clamp_div`, `normalize_ordinal`, `compute_base_rate`, `find_nearest_analogs`, `confidence_signal_from_base_rates`, `build_state_vector`, `query_historical_states`, `read_forward_returns`, `build_pattern_match_report`
+**Functions:** `MarketStateVector`, `HistoricalAnalog`, `BaseRateDistribution`, `PatternMatchReport`, `cosine_similarity`, `normalize_zscore`, `normalize_clamp_div`, `compute_base_rate`, `find_nearest_analogs`, `confidence_signal_from_base_rates`, `build_state_vector`, `query_historical_states`, `read_forward_returns`, `build_pattern_match_report`
 **Reads:** `__future__`, `dataclasses`, `datetime`, `loguru`, `math`, `pandas`, `sqlalchemy`, `typing`
 **Imported by:** `intelligence/decision_gateway.py`
 
