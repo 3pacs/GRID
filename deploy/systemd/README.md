@@ -260,7 +260,8 @@ calls. Every run tags each payload with a `provenance` block (release SHA,
 as-of date, vintage policy, gate result, stale inputs it excluded).
 
 Schedule: 10:45 UTC daily (`OnCalendar`, `Persistent=true`) — after
-`grid-resolved-series-backfill.timer` (06:30 UTC) and clear of the nightly
+`grid-resolved-series-backfill.timer` (06:30 UTC; writes nothing since
+2026-12-30, see `retired-20261230/`) and clear of the nightly
 encrypted Postgres backup window (`grid-pg-backup.timer` fires 03:30 UTC
 and recent runs have taken until roughly 10:05-10:30 UTC). Moved from the
 original 07:15 UTC slot, which overlapped that window (systemd template
@@ -673,6 +674,25 @@ writer, like GEM and the oracle forward pass: no Yahoo name, no tail cursor, no
 catalog publication, no hand-off, and `GRID_OPTIONS_DEDICATED_TIMER` does not
 affect it.
 
+**One longer expiry (2026-12-29).** The response already reaches 41 days out, and
+the capture keeps its nearest 12 expiries, which for SPY end 23 to 35 days out.
+The nearest expiry at least 35 days out is now kept from the same response
+(`ingestion/options_long_expiry.py`), so 30-day volatility and 21-session windows
+can be measured. It makes no further Schwab request. It is a batch of its own,
+writer `options_closing_long_expiry`, written after the closing batch commits,
+with a lower ordinal and the closing batch's own clocks. So the
+`options_snapshots` view, the daily signals and every "latest batch" reader (the
+GEX-levels paper log included) get what they got before. A response with no
+expiry that far out stores nothing, and a failure leaves the closing batch and
+the exit status as they are. One closing batch gets at most one: a
+repeat writes nothing. It takes no time from the capture: its ordinal is one
+statement held to 1 second, left out with under 10 seconds to the last send, and
+its write ends within 20 seconds and 4 minutes into the run, a minute before
+`TimeoutStartSec`. The writer-policy batch count leaves it out. The JSON line reports it under `long_expiry`. It
+adds about 320 to 660 rows a session (0.12 to 0.24 MB with indexes). Read it by
+its batch id, or by `clock_metadata ->> 'companion_of'`. To stop it, revert the
+change; the batches it wrote stay and are never the latest.
+
 **Schedule.** Mon–Fri at 15:54 and 12:54 `America/New_York`: six minutes before
 the 16:00 close and before the 13:00 half-day close. The runner reads the NYSE
 calendar and runs only from 8 to 2 minutes before that day's own close, so on a
@@ -820,21 +840,22 @@ day, spot included. It writes nothing to `resolved_series`.
   pre-open. The engine in this repository no longer does: since 2026-09-24
   `physics/dealer_gamma.py` takes SPY's spot from the verified prior close. Both
   read the day's newest chain.
-- **Readers that price a close.** Eight functions use the row's spot as a close,
+- **Readers that price a close.** Eight functions used the row's spot as a close,
   a settlement or an outcome price: `trading/options_tracker.py`
   `_get_price_at_date` and `_settlement_spot`; `intelligence/trust_scorer.py`
   `_get_price_near_date`; `intelligence/thesis_tracker.py` `_get_spy_price_near`;
   `intelligence/earnings_intel.py` `_get_price_near`;
   `intelligence/pattern_engine.py` `_get_price_after`;
   `intelligence/event_sequence.py` `_get_price_series`;
-  `intelligence/forensics.py` `_get_price_moves`. All eight read through
+  `intelligence/forensics.py` `_get_price_moves`. Since GRID#1601 only
+  `_get_price_at_date` (a labelled fallback), the held `_get_spy_price_near` and
+  `_get_price_moves` (labelled, and only when no close is on record) read it; the
+  other five use completed closes alone. The three read through
   `VISIBLE_DAILY_SIGNALS` with no Schwab flag, and a day with a Schwab batch is
-  hidden there. On griddb, SPY's row was hidden from them on every one of the 11
-  sessions from 2026-11-23 to 12-08. So they cannot see what this capture
-  writes, and it changes nothing for them.
+  hidden there, so they cannot see what this capture writes.
   `tests/test_options_closing_capture.py` holds the three links: the closing
-  batch is a Schwab batch, a Schwab batch hides the day, and each of the eight
-  reads only the filtered relation.
+  batch is a Schwab batch, a Schwab batch hides the day, and none of the eight
+  reads the table unfiltered.
 - **Readers that can see a Schwab day** (the admin flag, or the Oracle under
   `GRID_ORACLE_SCHWAB=private-use`): the Oracle's `_read_options_signal`, which
   uses the spot only with the same row's max pain, requires the session's own

@@ -112,12 +112,12 @@ def test_sleuth_window_keeps_usaspending_awards_and_drops_every_quiverquant_row(
 TODAY = date(2026, 11, 8)
 
 
-class _Today(date):
-    """``trust_scorer``'s clock pinned to ``TODAY`` (rows carry datetimes)."""
+class _Now(datetime):
+    """``trust_scorer``'s clock pinned to ``TODAY``."""
 
     @classmethod
-    def today(cls):
-        return cls(TODAY.year, TODAY.month, TODAY.day)
+    def now(cls, tz=None):
+        return cls(TODAY.year, TODAY.month, TODAY.day, 23, tzinfo=tz)
 
 
 def _gov_row(sig_id: int, ticker: str, signal_date: date, payload: dict) -> tuple:
@@ -126,7 +126,7 @@ def _gov_row(sig_id: int, ticker: str, signal_date: date, payload: dict) -> tupl
 
 
 def test_score_pending_skips_leftovers_and_still_scores_fiscal_rows(prices, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(trust_scorer, "date", _Today)
+    monkeypatch.setattr(trust_scorer, "datetime", _Now)
     window = trust_scorer.EVALUATION_WINDOWS.get(QQ, 7)
     day = date(2026, 9, 30)
     for ticker in ("AZTA", "DGX"):

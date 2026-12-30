@@ -595,3 +595,30 @@ def test_snapshot_thesis_risk_factors_for_bullish_and_bearish_ranked_top_3(monke
         assert ts.snapshot_thesis(engine, thesis) == 7
         risk_factors = json.loads(captured["params"]["rf"])
         assert [r["key"] for r in risk_factors] == ["m1", "m2", "m3"]
+
+
+def test_snapshot_thesis_keeps_a_models_receipt(monkeypatch):
+    """The stored snapshot names the forecast run behind its TimesFM vote (#1084)."""
+    captured = {}
+
+    def execute(stmt, params=None):
+        res = MagicMock()
+        if "INSERT INTO thesis_snapshots" in str(stmt):
+            captured["params"] = dict(params)
+            res.fetchone.return_value = (43,)
+        return res
+
+    engine, _ = _mock_engine(execute)
+    monkeypatch.setattr("intelligence.thesis_tracker._ensure_tables", lambda eng: "public")
+    monkeypatch.setattr("intelligence.thesis_schema.require_thesis_connection", lambda conn, expected_schema=None: "public")
+    base = {"name": "M", "direction": "neutral", "score": 0.0, "confidence": 10.0, "data_point": "", "reasoning": "",
+            "status": "active"}
+    ts.snapshot_thesis(engine, {
+        "direction": "NEUTRAL", "conviction": 4, "score": 0.0, "bull_pct": 0.0, "bear_pct": 0.0, "active_models": 2,
+        "total_models": 2, "evaluation_window": "5d",
+        "models": [{**base, "key": "timesfm_consensus", "receipt": {"id": 7, "partial": True}}, {**base, "key": "geo"}],
+    })
+
+    states = json.loads(captured["params"]["ms"])
+    assert states["timesfm_consensus"]["receipt"] == {"id": 7, "partial": True}
+    assert "receipt" not in states["geo"]

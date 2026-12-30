@@ -27,6 +27,14 @@ import numpy as np
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from evaluation.prices import (
+    in_basis_of,
+    recorded_splits,
+    session_close,
+    session_has_closed,
+    session_on_or_before,
+)
+from store.options_age import options_window
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -220,12 +228,8 @@ def analyze_earnings_surprise(engine: Engine, ticker: str) -> dict:
         classification = latest[7]
 
         # Price reaction: close day before vs close day after
-        price_before = _get_price_near(conn, ticker, earn_date - timedelta(days=1))
-        price_after = _get_price_near(conn, ticker, earn_date + timedelta(days=1))
-
-        price_reaction_pct = None
-        if price_before and price_after:
-            price_reaction_pct = round((price_after - price_before) / price_before * 100, 2)
+        move = _earnings_move_pct(conn, ticker, earn_date)
+        price_reaction_pct = round(move, 2) if move is not None else None
 
         # Historical surprise pattern for this ticker
         history = conn.execute(text("""
@@ -644,8 +648,9 @@ def _get_iv_data(conn, ticker: str) -> dict | None:
             SELECT iv_atm, iv_skew, term_structure_slope, spot_price
             FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
             WHERE ticker = :t AND iv_atm IS NOT NULL AND iv_atm >= 0.03
+              AND signal_date BETWEEN :floor AND :as_of
             ORDER BY signal_date DESC LIMIT 1
-        """), {"t": ticker}).fetchone()
+        """), {"t": ticker, **options_window()}).fetchone()
         if not row:
             return None
 
@@ -757,21 +762,38 @@ def _get_congressional_signal(conn, ticker: str) -> str:
 
 
 def _get_price_near(conn, ticker: str, target_date: date) -> float | None:
-    """Get price at or near a specific date."""
-    row = conn.execute(visible_sql("""
-        SELECT spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-        WHERE ticker = :t AND signal_date <= :d AND spot_price > 0
-        ORDER BY signal_date DESC LIMIT 1
-    """), {"t": ticker, "d": target_date}).fetchone()
-    if row:
-        return float(row[0])
+    """Completed close, as traded, of the session ``target_date`` names, or ``None``.
 
-    row = conn.execute(text("""
-        SELECT value FROM raw_series
-        WHERE series_id = :sid AND obs_date <= :d AND pull_status = 'SUCCESS'
-        ORDER BY obs_date DESC LIMIT 1
-    """), {"sid": f"YF:{ticker}:close", "d": target_date}).fetchone()
-    return float(row[0]) if row else None
+    The session is the latest NYSE session on or before ``target_date``; it
+    must have closed, and no earlier session stands in for it. A close that is
+    missing, disputed or on an unknown share basis is ``None``: no intraday
+    capture or raw row replaces it (``evaluation.prices``, "One session's
+    close"). A reaction with either side unavailable is left unscored by the
+    callers.
+    """
+    session = session_on_or_before(target_date)
+    if session is None or not session_has_closed(session):
+        return None
+    return session_close(conn, ticker, session).value
+
+
+def _earnings_move_pct(conn, ticker: str, earn_date: date) -> float | None:
+    """Percent move from the close before ``earn_date`` to the close after it, or ``None``.
+
+    Both closes on the earlier one's shares, so a split in between is no move.
+    """
+    before, after = earn_date - timedelta(days=1), earn_date + timedelta(days=1)
+    price_before = _get_price_near(conn, ticker, before)
+    price_after = _get_price_near(conn, ticker, after)
+    if price_before is None or price_after is None:
+        return None
+    basis_day = session_on_or_before(before) or before
+    last_day = session_on_or_before(after) or after
+    splits = recorded_splits(conn, ticker, start=basis_day, end=last_day)
+    if splits is None:
+        return None
+    price_after = in_basis_of(price_after, last_day, basis_day, splits)
+    return (price_after - price_before) / price_before * 100
 
 
 def _store_prediction(engine: Engine, pred: EarningsPrediction) -> None:
@@ -868,11 +890,9 @@ def _score_pending_predictions(engine: Engine) -> int:
     for p in pending:
         pred_id, ticker, earn_date, pred_dir, pred_move = p
         with engine.connect() as conn:
-            price_before = _get_price_near(conn, ticker, earn_date - timedelta(days=1))
-            price_after = _get_price_near(conn, ticker, earn_date + timedelta(days=1))
+            actual_move = _earnings_move_pct(conn, ticker, earn_date)
 
-        if price_before and price_after:
-            actual_move = (price_after - price_before) / price_before * 100
+        if actual_move is not None:
             _score_prediction(engine, pred_id, pred_dir, pred_move, actual_move)
             scored += 1
 

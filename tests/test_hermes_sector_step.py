@@ -79,6 +79,7 @@ class TestSectorStepIsNotStarvedByIntelligenceTasks:
             return {"skipped": "never reached — orphaned by the timeout"}
 
         monkeypatch.setattr(ho, "run_intelligence_tasks", _blocking_intelligence_tasks)
+        monkeypatch.setattr(ho, "_run_financial_list_refresh_step", lambda *args: None)
         monkeypatch.setattr(ho, "INTELLIGENCE_TASKS_TIMEOUT_SECONDS", 1)
 
         state = _fresh_state()
@@ -243,7 +244,9 @@ class TestSectorHealthDoesNotConsultTheCooldownBlacklist:
 
 @pytest.fixture(autouse=True)
 def stable_financial_generation(monkeypatch):
-    monkeypatch.setattr("intelligence.sector_health.get_financial_generation", lambda conn: "a" * 32)
+    monkeypatch.setattr("intelligence.sector_health.get_financial_generation", lambda conn, actor_ids: "a" * 32)
+    # The scope and build records have their own tests; these fakes only model the upsert.
+    monkeypatch.setattr("intelligence.sector_health.start_list_build", lambda *args, **kwargs: (1, "b" * 32))
 
 
 class _RowcountConn:
@@ -327,9 +330,10 @@ class TestSnapshotAllSectorsAsOfGuard:
         assert "as_of = EXCLUDED.as_of" in captured_sql[0]
         assert out["upsert_failed"] == 0
 
-    def test_rowcount_zero_counts_as_stale_skipped_not_written_not_failed(self, monkeypatch) -> None:
+    def test_a_newer_build_counts_as_stale_skipped_not_written_not_failed(self, monkeypatch) -> None:
         import intelligence.sector_health as sh
         from analysis.sector_map import SECTOR_MAP
+        from store.financial_generation import ListBuildSuperseded
 
         monkeypatch.setattr(
             sh, "compute_sector_health",
@@ -337,8 +341,12 @@ class TestSnapshotAllSectorsAsOfGuard:
         )
 
         n = len(SECTOR_MAP)
-        engine = _RowcountEngine(rowcounts=[0] * n)
+        engine = _RowcountEngine(rowcounts=[])
 
+        def superseded(*args, **kwargs):
+            raise ListBuildSuperseded(same_sources=True)
+
+        monkeypatch.setattr(sh, "start_list_build", superseded)
         out = sh.snapshot_all_sectors(engine, snapshot_date=date(2026, 9, 19))
 
         assert out["snapshots_written"] == 0

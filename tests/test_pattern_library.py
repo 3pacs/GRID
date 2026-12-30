@@ -31,7 +31,6 @@ from intelligence.pattern_library import (
     FORWARD_HORIZONS_DAYS,
     ForwardWindow,
     HistoricalAnalog,
-    LIQUIDITY_STATE_ORDERING,
     LOOKBACK_DAYS_DEFAULT,
     MIN_ANALOGS_FOR_BASE_RATE,
     MarketStateVector,
@@ -39,6 +38,7 @@ from intelligence.pattern_library import (
     PriceHistoryUnavailable,
     STATE_VECTOR_DIM,
     STATE_VECTOR_FEATURES,
+    TRIAL_ID,
     build_pattern_match_report,
     build_state_vector,
     comparable_states,
@@ -49,11 +49,10 @@ from intelligence.pattern_library import (
     independent_returns,
     load_state_inputs,
     normalize_clamp_div,
-    normalize_minmax,
-    normalize_ordinal,
     normalize_zscore,
     query_historical_states,
     read_forward_returns,
+    rule_sha256,
 )
 
 NY = ZoneInfo("America/New_York")
@@ -149,32 +148,6 @@ class TestNormalizeZscore:
     def test_one_sigma(self):
         # 1 sigma above mean with clamp 3 -> 1/3
         assert normalize_zscore(1.0, mean=0.0, std=1.0, clamp=3.0) == pytest.approx(1.0 / 3.0)
-
-
-class TestNormalizeMinmax:
-    def test_none_returns_half(self):
-        assert normalize_minmax(None, lo=0.0, hi=1.0) == 0.5
-
-    def test_below_lo(self):
-        assert normalize_minmax(-5.0, lo=0.0, hi=1.0) == 0.0
-
-    def test_above_hi(self):
-        assert normalize_minmax(99.0, lo=0.0, hi=1.0) == 1.0
-
-    def test_midpoint(self):
-        assert normalize_minmax(0.5, lo=0.0, hi=1.0) == pytest.approx(0.5)
-
-
-class TestNormalizeOrdinal:
-    def test_known_key(self):
-        assert normalize_ordinal("EXPANSION", LIQUIDITY_STATE_ORDERING, scale=2) == pytest.approx(0.5)
-        assert normalize_ordinal("CRISIS", LIQUIDITY_STATE_ORDERING, scale=2) == pytest.approx(-1.0)
-
-    def test_unknown_key(self):
-        assert normalize_ordinal("MYSTERY", LIQUIDITY_STATE_ORDERING, scale=2) == 0.0
-
-    def test_none(self):
-        assert normalize_ordinal(None, LIQUIDITY_STATE_ORDERING, scale=2) == 0.0
 
 
 class TestNormalizeClampDiv:
@@ -460,12 +433,13 @@ class TestStateInputs:
             assert all(i.missing for i in inputs)
 
     def test_only_inputs_with_data_have_a_value(self):
+        assert set(AT) == set(FRED)
         db = FakeDB()
-        for sid in FRED:
+        for sid in FRED[:3]:
             _daily(db, sid)
         vec = build_state_vector(load_state_inputs(db, NOW), TODAY)
-        assert {i for i, v in enumerate(vec.vector) if v is not None} == {AT[s] for s in FRED}
-        assert vec.coverage == pytest.approx(4 / 12)
+        assert {i for i, v in enumerate(vec.vector) if v is not None} == {AT[s] for s in FRED[:3]}
+        assert vec.coverage == pytest.approx(3 / 4)
 
     def test_the_z_score_is_the_trailing_window(self):
         db = FakeDB()
@@ -609,8 +583,10 @@ class TestBuildPatternMatchReport:
         assert seven_d.n_analogs == 30
         assert seven_d.win_pct == pytest.approx(21 / 30)
         assert seven_d.sufficient_sample is True
-        # Confidence should be > 0 since we have >= MIN_ANALOGS
-        assert 0.7 < report.confidence_signal <= 1.0
+        # On trial: the estimate is kept, and the gateway is handed none.
+        assert report.confidence_signal == 0.0
+        assert report.no_estimate_reason.startswith("on trial (past-patterns-forward/1)")
+        assert 0.7 < report.held_signal <= 1.0
         assert (report.direction, report.horizon_days) == ("bullish", 7)
         assert report.independent_windows == 30
         assert report.to_dict()["independent_windows"] == 30
@@ -620,14 +596,14 @@ class TestBuildPatternMatchReport:
                 engine=MagicMock(), ticker="SPY", as_of=query_date, **call)
 
         # The same days, asked about a fall, and asked without a direction.
-        assert rerun(direction="bearish").confidence_signal < report.confidence_signal
-        assert rerun().confidence_signal == 0.0
+        assert rerun(direction="bearish").held_signal < report.held_signal
+        assert rerun().held_signal == 0.0
         # A horizon outside the standard set is read, and is the one used.
         for d, by_h in forward_lookup.items():
             by_h[14] = ForwardWindow(-by_h[7].return_pct, d + timedelta(days=14))
         at_14 = rerun(direction="bullish", horizon_days=14)
         assert set(at_14.base_rates) == {*FORWARD_HORIZONS_DAYS, 14}
-        assert at_14.confidence_signal == pytest.approx(rerun(direction="bearish").confidence_signal)
+        assert at_14.held_signal == pytest.approx(rerun(direction="bearish").held_signal)
 
     def test_insufficient_analogs_zero_confidence(self, monkeypatch):
         from intelligence import pattern_library as pl
@@ -664,7 +640,7 @@ class TestBuildPatternMatchReport:
             direction="bullish",
         )
         assert report.analog_count == 5
-        assert report.confidence_signal == 0.0
+        assert report.held_signal == 0.0
         assert "separate past windows" in report.no_estimate_reason
 
     @pytest.mark.parametrize(
@@ -697,9 +673,9 @@ class TestBuildPatternMatchReport:
         # Every analog is still described; only separate windows are evidence.
         assert report.base_rates[7].n_analogs == 20
         assert report.independent_windows == independent
-        assert (0.0 < report.confidence_signal < 0.3) is disagrees
+        assert (0.0 < report.held_signal < 0.3) is disagrees
         if independent < MIN_ANALOGS_FOR_BASE_RATE:
-            assert report.confidence_signal == 0.0      # no estimate: the call is left alone
+            assert report.held_signal == 0.0      # no estimate: the call is left alone
         # An outcome that was not read is unknown, not flat.
         assert report.base_rates[30].n_analogs == 0
         assert report.top_k_analogs[0].forward_outcomes[30] == "unknown"
@@ -720,38 +696,56 @@ def _stored_market(inputs: tuple[str, ...]) -> FakeDB:
 class TestOnStoredData:
     """The whole check on stored rows, with nothing replaced."""
 
-    NUMERIC = tuple(s["series_id"] for s in STATE_VECTOR_FEATURES if s["kind"] != "ordinal")
-
     def _report(self, db, **call):
         return build_pattern_match_report(
             db, "AAA", **{"direction": "bullish", "horizon_days": 1, "as_of_ts": NOW, **call})
 
-    def test_with_its_inputs_history_can_count_against_a_call(self):
-        report = self._report(_stored_market(self.NUMERIC), horizon_days=2)
-        assert report.query_state.coverage == pytest.approx(11 / 12)
+    def test_the_estimate_is_kept_and_no_call_is_marked_down(self):
+        report = self._report(_stored_market(FRED), horizon_days=2)
+        assert report.query_state.coverage == 1.0 and report.missing_inputs == ()
         assert report.analog_count == DEFAULT_K_NEAREST
         assert report.to_dict()["state_history_basis"].startswith("latest_revision_held_at_decision")
         assert report.base_rates[7].win_pct == 0.0 and report.base_rates[7].loss_pct == 1.0
         assert report.base_rates[7].median_return_pct == pytest.approx(-3.0, abs=0.7)
         assert report.independent_windows >= MIN_ANALOGS_FOR_BASE_RATE
-        assert 0.0 < report.confidence_signal < 0.3
-        assert report.no_estimate_reason is None
-        assert [m.split(":")[0] for m in report.missing_inputs] == ["liquidity_state_ordinal"]
+        assert 0.0 < report.held_signal < 0.3      # what it would have said
+        assert report.confidence_signal == 0.0     # what the gateway is handed
+        assert report.no_estimate_reason.startswith("on trial")
 
-    def test_with_the_four_inputs_grid_has_there_is_no_estimate(self):
+    def test_released_from_the_trial_the_estimate_is_the_signal(self, monkeypatch):
+        from intelligence import pattern_library as pl
+
+        monkeypatch.setattr(pl, "ESTIMATE_ON_HOLD", False)
         report = self._report(_stored_market(FRED), horizon_days=2)
-        # The past outcomes are real and reported; the call is left alone.
+        assert 0.0 < report.confidence_signal == report.held_signal < 0.3
+        assert report.no_estimate_reason is None
+
+    def test_ordinary_rates_cover_every_past_session_with_a_window(self):
+        db = _stored_market(FRED)
+        report = self._report(db)
+        first = NOW.date() - timedelta(days=LOOKBACK_DAYS_DEFAULT)
+        # A window counts once its close, a week on, is before today.
+        ended = [d for d in trading_days_between(first, TODAY - timedelta(days=8))]
+        assert report.ordinary_rates[7].n_analogs == len(ended)
+        assert report.base_rates[7].n_analogs <= DEFAULT_K_NEAREST
+        saved = report.to_dict()
+        assert saved["ordinary_rates"]["7"]["n_analogs"] == len(ended)
+        assert (saved["trial"], saved["rule_sha256"]) == (TRIAL_ID, rule_sha256())
+        assert self._report(db, k=10).rule_sha256 == ""   # another check, not the one on trial
+
+    def test_with_an_input_missing_there_is_no_estimate(self):
+        report = self._report(_stored_market(FRED[:3]), horizon_days=2)
         assert report.base_rates[7].loss_pct == 1.0
-        assert report.confidence_signal == 0.0
-        assert report.no_estimate_reason == "only 4 of 12 market inputs have data"
-        assert len(report.missing_inputs) == 8
+        assert report.confidence_signal == report.held_signal == 0.0
+        assert report.no_estimate_reason == "only 3 of 4 market inputs have data"
+        assert [m.split(":")[0] for m in report.missing_inputs] == ["dxy_z"]
 
     def test_without_prices_nothing_is_made_up(self):
-        db = _stored_market(self.NUMERIC)
+        db = _stored_market(FRED)
         db.rows = [r for r in db.rows if not r[0].startswith("YF:")]
         report = self._report(db)
         assert report.no_estimate_reason.startswith("no usable AAA close")
-        assert report.confidence_signal == 0.0
+        assert report.held_signal == 0.0
         for h in FORWARD_HORIZONS_DAYS:
             assert report.base_rates[h].n_analogs == 0
             assert report.base_rates[h].sufficient_sample is False
@@ -759,16 +753,16 @@ class TestOnStoredData:
 
     def test_no_database_says_so(self):
         report = self._report(None)
-        assert report.analog_count == 0 and report.confidence_signal == 0.0
+        assert report.analog_count == 0 and report.held_signal == 0.0
         assert len(report.missing_inputs) == STATE_VECTOR_DIM
-        assert report.to_dict()["no_estimate_reason"] == "only 0 of 12 market inputs have data"
+        assert report.to_dict()["no_estimate_reason"] == "only 0 of 4 market inputs have data"
 
     def test_a_replay_does_not_change_when_later_rows_arrive(self):
-        db = _stored_market(self.NUMERIC)
+        db = _stored_market(FRED)
         before = self._report(db, horizon_days=2)
         for d in trading_days_between(date(2025, 6, 2), date(2026, 2, 13)):
             db.close("AAA", d, 5000.0, pulled=NOW + timedelta(days=30))
-            for sid in self.NUMERIC:
+            for sid in FRED:
                 db.add(sid, d, 9.0, NOW + timedelta(days=30), "FRED")
         after = self._report(db, horizon_days=2)
         assert {**after.to_dict(), "generated_at": ""} == {**before.to_dict(), "generated_at": ""}

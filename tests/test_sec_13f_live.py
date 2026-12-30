@@ -110,7 +110,7 @@ def test_option_lines_are_counted_and_not_stored(holdings_engine, edgar):
 def test_a_position_with_an_unknown_part_has_no_value(holdings_engine):
     ingestor = m.SEC13FLiveIngestor(engine=holdings_engine, cusip_map=m.CusipTickerMap(data_dirs=[]))
     parts = [({"cusip": "1", "shares": 5, "value": v}, "AAA") for v in (None, 100, None)]
-    ingestor._upsert_positions(m.Filer("one", "42", "One LLC"), _FILING, [*parts, ({"cusip": "2", "shares": 5, "value": 100}, "BBB")])
+    ingestor._write_quarter(m.Filer("one", "42", "One LLC"), _FILING, [*parts, ({"cusip": "2", "shares": 5, "value": 100}, "BBB")])
     assert sorted(_rows(holdings_engine), key=str) == [(15, None), (5, 100)]
 
 
@@ -150,6 +150,7 @@ def holdings_engine():
                     report_date DATE,
                     filed_date DATE,
                     source TEXT,
+                    created_at TEXT,
                     UNIQUE (holder_name, ticker, report_date)
                 )
                 """
@@ -168,7 +169,7 @@ def test_upsert_aggregates_share_classes(holdings_engine):
         ({"cusip": "037833100", "shares": 100, "value": 1000}, "AAPL"),
         ({"cusip": "037833100", "shares": 50, "value": 500}, "AAPL"),
     ]
-    rows_written = ingestor._upsert_positions(filer, _FILING, matched)
+    rows_written = ingestor._write_quarter(filer, _FILING, matched).rows
     assert rows_written == 1
     with holdings_engine.connect() as conn:
         row = conn.execute(
@@ -508,7 +509,7 @@ def test_upsert_refuses_to_write_under_a_new_name_when_old_name_exists_same_quar
     ingestor = m.SEC13FLiveIngestor(
         engine=holdings_engine, cusip_map=m.CusipTickerMap(data_dirs=[])
     )
-    rows_written = ingestor._upsert_positions(renamed_filer, filing, matched)
+    rows_written = ingestor._write_quarter(renamed_filer, filing, matched).rows
 
     assert rows_written == 0
     with holdings_engine.connect() as conn:
@@ -544,7 +545,7 @@ def test_upsert_writes_normally_for_a_new_report_date_despite_old_rows_elsewhere
     ingestor = m.SEC13FLiveIngestor(
         engine=holdings_engine, cusip_map=m.CusipTickerMap(data_dirs=[])
     )
-    rows_written = ingestor._upsert_positions(renamed_filer, filing, matched)
+    rows_written = ingestor._write_quarter(renamed_filer, filing, matched).rows
 
     assert rows_written == 1
     with holdings_engine.connect() as conn:
@@ -569,5 +570,5 @@ def test_upsert_no_collision_when_no_existing_rows_for_this_cik(holdings_engine)
     ingestor = m.SEC13FLiveIngestor(
         engine=holdings_engine, cusip_map=m.CusipTickerMap(data_dirs=[])
     )
-    rows_written = ingestor._upsert_positions(filer, filing, matched)
+    rows_written = ingestor._write_quarter(filer, filing, matched).rows
     assert rows_written == 1

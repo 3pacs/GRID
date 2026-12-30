@@ -475,7 +475,7 @@ def run_intelligence_loop() -> None:
             from db import get_engine as _ge
             from intelligence.long_plays import long_plays_universe
             from intelligence.market_edge_scanner import TARGET_UNIVERSE
-            from intelligence.universe_ranker import persist_ranking, rank_universe
+            from intelligence.universe_ranker import TRIGGER_WEEKLY_SWEEP, persist_ranking, rank_universe
 
             engine = _ge()
             playbook_pool = {str(t).strip().upper() for t in TARGET_UNIVERSE if t}
@@ -493,7 +493,7 @@ def run_intelligence_loop() -> None:
                 parallel=True,
                 top_k=25,
             )
-            row_id = persist_ranking(engine, report)
+            row_id = persist_ranking(engine, report, trigger=TRIGGER_WEEKLY_SWEEP)
             log.info(
                 "long-horizon sweep: {s}/{a} tickers ({p} playbook + {b} long-plays), "
                 "regime={r}, verdicts={v}, top={t}, row={row}",

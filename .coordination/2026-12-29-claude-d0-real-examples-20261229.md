@@ -1,0 +1,6 @@
+- 2026-12-29 claude, branch `claude/d0-real-examples-20261229`, base origin/main cadd4113. Source, tests and one research manifest; nothing scheduled, no production write (Refs #1129).
+  - Why: the D2 traceable-example builder refused every traded session it may use from before 2026-11-12, because each had an exit wing with no quote, stored as null. The registration (fe8318a) sells such a wing for 0.00 and the grader does so.
+  - Change: `analysis/d0_examples.py` accepts a null exit wing, keeps the null in the receipt and names the 0.00 rule. An unquoted short at exit, any unquoted entry leg, or an absent leg is still refused. Fully quoted receipts keep their hashes.
+  - Change: VIX9D and VIX3M missingness measured (0 missing sessions), with the query, script and result in `docs/research/d0-receipts/vix9d_vix3m_missingness.*`. The first query filtered to SUCCESS rows and could not support the failed-pull claim (found in review); the replacement reads every source and status and compares dates as sets. Three blank fields on inputs that cannot be admitted now say "not measured" and why.
+  - Not changed: contract body, frozen spec, admission statuses, gates. The fly look stays unread.
+  - Left: review and merge; then the #1129 boxes. The reviewer signature moved to #1965 (D3).

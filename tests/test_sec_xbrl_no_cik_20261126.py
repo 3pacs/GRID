@@ -1,4 +1,7 @@
-"""A symbol without a CIK is a checked leaf, not an item failure; a lost CIK is a failure.
+"""A symbol without a CIK is a checked leaf, not an item failure.
+
+A covered issuer that left the SEC ticker file used to be a "CIK lost" failure
+in every sweep. Since GRID #1959 it is pulled by the CIK of its stored snapshot.
 
 2026-11-26 on grid-svr: ``smart:sec_xbrl_financials`` was PARTIAL on every
 run for "unrecognized puller status NO_CIK". The 12:27Z run: 49 of 200 items
@@ -49,8 +52,8 @@ def _puller(monkeypatch, universe, cik_map, *, covered=frozenset(), state=None, 
 
     monkeypatch.setattr(sec, "_save_checkpoint", save)
     monkeypatch.setattr(sec.time, "sleep", lambda _: None)
-    monkeypatch.setattr(sec, "_stored_snapshot_actors",
-                        lambda _e: covered if covered is None else frozenset(covered))
+    monkeypatch.setattr(sec, "_stored_snapshot_ciks", lambda _e: covered if covered is None else {
+        actor: f"{900 + i:010d}" for i, actor in enumerate(sorted(covered))})
     monkeypatch.setattr(sec, "_fetch_company_facts_response",
                         MagicMock(side_effect=lambda cik: _response(int(cik))))
     write = MagicMock(return_value=dict(status="applied", rows_written=write_rows,
@@ -71,7 +74,7 @@ def test_a_run_whose_only_misses_are_symbols_without_a_cik_is_success(monkeypatc
     assert statuses == {"AAA": "SUCCESS", "BBB": "SUCCESS", "IBB": "NO_DATA", "WBA": "NO_DATA"}
     assert all(r["reason"] == "NO_CIK" for r in out if r.get("status") == "NO_DATA")
     summary = out[-1]
-    assert summary["no_cik"] == 2 and summary["no_cik_tickers"] == ["IBB", "WBA"] and summary["cik_lost"] == 0
+    assert summary["no_cik"] == 2 and summary["no_cik_tickers"] == ["IBB", "WBA"] and summary["found_without_sec_file"] == {}
     outcome, rows, note = _classify_outcome(out)
     assert (outcome, rows, note) == (OUTCOME_SUCCESS, 2, None)
 
@@ -102,17 +105,16 @@ def test_the_old_no_cik_status_would_still_be_an_item_failure():
     assert outcome == OUTCOME_FAILED and "unrecognized puller status NO_CIK" in note
 
 
-# ── a covered issuer that loses its CIK is a failure ─────────────────────────
+# ── a covered issuer that left the SEC file is still pulled ──────────────────
 
-def test_a_covered_issuer_missing_from_the_sec_file_is_a_failed_item(monkeypatch):
-    puller = _puller(monkeypatch, ["AAA", "AVB"], {"AAA": "0000000001"}, covered={"avb", "aaa"})
+def test_a_covered_issuer_missing_from_the_sec_file_is_pulled_by_its_stored_cik(monkeypatch):
+    puller = _puller(monkeypatch, ["AAA", "LOST"], {"AAA": "0000000001"}, covered={"lost", "aaa"})
     out = puller.pull_all()
-    avb = next(r for r in out if r.get("ticker") == "AVB")
-    assert avb["status"] == "FAILED" and avb["error"].startswith("CIK lost")
-    assert out[-1]["cik_lost"] == 1 and out[-1]["no_cik"] == 0
-    outcome, _, note = _classify_outcome(out)
-    assert outcome == OUTCOME_PARTIAL and "CIK lost" in note
-    assert puller.state["attempted"] == ["AAA", "AVB"]            # a known loss is a settled result
+    lost = next(r for r in out if r.get("ticker") == "LOST")
+    assert (lost["status"], lost["cik"], lost["cik_basis"]) == ("SUCCESS", "0000000901", "stored_snapshot")
+    assert out[-1]["found_without_sec_file"] == {"stored_snapshot": ["LOST"]} and out[-1]["no_cik"] == 0
+    assert _classify_outcome(out)[0] == OUTCOME_SUCCESS
+    assert puller.state["attempted"] == ["AAA", "LOST"]
 
 
 def test_a_successful_empty_heads_read_means_the_symbol_never_filed(monkeypatch):
@@ -127,39 +129,39 @@ def test_an_unreadable_heads_table_is_unknown_not_a_checked_leaf(monkeypatch):
     """Codex 6079823206: the same inputs must not be PARTIAL with a working
     lookup and SUCCESS when it raises, and the symbol must be retried."""
     state: dict = {}
-    puller = _puller(monkeypatch, ["AAA", "AVB", "BBB"],
+    puller = _puller(monkeypatch, ["AAA", "LOST", "BBB"],
                      {"AAA": "0000000001", "BBB": "0000000002"}, covered=None, state=state)
     out = puller.pull_all()
-    avb = next(r for r in out if r.get("ticker") == "AVB")
+    avb = next(r for r in out if r.get("ticker") == "LOST")
     assert avb["status"] == "FAILED" and "coverage check unavailable" in avb["error"]
     assert out[-1]["coverage_check_unavailable"] == 1 and out[-1]["no_cik"] == 0
     outcome, rows, note = _classify_outcome(out)
     assert outcome == OUTCOME_PARTIAL and rows == 2 and "coverage check unavailable" in note
     # valid-CIK neighbours were written and completed; the unresolved symbol was not attempted
     assert state["completed"] == ["AAA", "BBB"] and state["attempted"] == ["AAA", "BBB"]
-    assert state["deferred"] == ["AVB"]                                  # held back, not attempted
+    assert state["deferred"] == ["LOST"]                                  # held back, not attempted
     assert puller.write.call_count == 2
 
-    # the DB recovers: the next run sees it again, and AVB (covered) is now a known loss
-    puller2 = _puller(monkeypatch, ["AAA", "AVB", "BBB"],
-                      {"AAA": "0000000001", "BBB": "0000000002"}, covered={"avb"}, state=state)
+    # the DB recovers: the next run sees it again, and LOST (covered) is found by its stored CIK
+    puller2 = _puller(monkeypatch, ["AAA", "LOST", "BBB"],
+                      {"AAA": "0000000001", "BBB": "0000000002"}, covered={"lost"}, state=state)
     out2 = puller2.pull_all()
-    assert [r["ticker"] for r in out2 if r.get("ticker")] == ["AVB"]       # only the unattempted one
-    assert out2[0]["status"] == "FAILED" and out2[0]["error"].startswith("CIK lost")
+    assert [r["ticker"] for r in out2 if r.get("ticker")] == ["LOST"]       # only the unattempted one
+    assert out2[0]["status"] == "SUCCESS" and out2[0]["cik_basis"] == "stored_snapshot"
 
 
 def test_the_heads_reader_returns_unknown_on_a_read_failure():
     engine = MagicMock()
     engine.connect.side_effect = RuntimeError("db down")
-    assert sec._stored_snapshot_actors(engine) is None
+    assert sec._stored_snapshot_ciks(engine) is None
 
 
-def test_the_heads_reader_returns_the_actor_ids():
+def test_the_heads_reader_returns_each_actor_with_its_cik():
     conn = MagicMock()
-    conn.execute.return_value.fetchall.return_value = [("avb",), ("nvda",), (None,)]
+    conn.execute.return_value.fetchall.return_value = [("lost", "0000000901"), ("nvda", "0001045810"), (None, None)]
     engine = MagicMock()
     engine.connect.return_value.__enter__.return_value = conn
-    assert sec._stored_snapshot_actors(engine) == frozenset({"avb", "nvda"})
+    assert sec._stored_snapshot_ciks(engine) == {"lost": "0000000901", "nvda": "0001045810"}
 
 
 # ── the universe is the sector map, whatever a price provider thinks of a symbol ──
@@ -227,14 +229,14 @@ def test_unresolved_symbols_do_not_starve_a_valid_issuer_behind_them_but_the_run
     assert outcome == OUTCOME_PARTIAL and rows == 1 and "coverage incomplete" in note       # never SUCCESS
     assert state["completed"] == ["V1"] and state["attempted"] == ["V1"]
 
-    # the heads read recovers (U2 is a covered issuer that lost its CIK): the deferred symbols are retried
+    # the heads read recovers (U2 is a covered issuer that left the SEC file): the deferred symbols are retried
     run3 = _puller(monkeypatch, universe, cik, covered={"u2"}, state=state).pull_all(limit=3)
     by = {r["ticker"]: r for r in run3 if r.get("ticker")}
     assert by["U1"]["status"] == "NO_DATA" and by["U3"]["status"] == "NO_DATA"
-    assert by["U2"]["status"] == "FAILED" and by["U2"]["error"].startswith("CIK lost")
+    assert by["U2"]["status"] == "SUCCESS" and by["U2"]["cik_basis"] == "stored_snapshot"
     assert run3[-1]["coverage_deferred_outstanding"] == 0 and state["deferred"] == []
     assert sorted(state["attempted"]) == ["U1", "U2", "U3", "V1"]
-    assert _classify_outcome(run3)[0] == OUTCOME_PARTIAL                                     # the known lost CIK
+    assert _classify_outcome(run3)[0] == OUTCOME_SUCCESS
 
     # the sweep is complete: the next run starts a new one
     run4 = _puller(monkeypatch, universe, cik, covered=frozenset(), state=state).pull_all(limit=1)

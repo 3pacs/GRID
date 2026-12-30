@@ -20,7 +20,7 @@ def row(**overrides):
                        "fiscal_period_source": "SEC_EDGAR_Fundamentals",
                        "fiscal_period_accession": "0001-26-01",
                        "symbol": "AAPL", "quarter": "2026Q3"},
-                  created=OBSERVED)
+                  created=OBSERVED, version=None)
     values.update(overrides)
     return tuple(values.values())
 
@@ -165,3 +165,12 @@ def test_query_is_parameterized_and_source_scoped(analyzer):
     assert "event_type = 'EARNINGS_CALL'" in str(query)
     assert "created_at <= :as_of" in str(query)
     assert params == {"as_of": AS_OF}
+
+
+def test_a_stored_version_says_which_one_it_is(analyzer):
+    use_rows(analyzer, [row(version=2), row(event_id=2, ticker="MSFT", raw={**row()[6], "symbol": "MSFT"})])
+    versioned, plain = analyzer.run_av_analysis(as_of=AS_OF)["analyses"]
+    assert versioned["transcript_version"] == 2
+    assert versioned["analysis_basis"] == "recomputed_from_version_received_by_as_of"
+    assert plain["transcript_version"] is None
+    assert plain["analysis_basis"] == "recomputed_from_current_stored_evidence"
