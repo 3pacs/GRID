@@ -1,3 +1,5 @@
+from datetime import date
+
 from api.routers.dad import (
     _compact_finviz,
     _compact_grid,
@@ -173,7 +175,7 @@ def test_grid_decision_stack_uses_workbook_grid_and_fundamentals():
         gold,
         grid,
         finviz,
-        {"date": "2026-06-17", "put_call_ratio": 0.8},
+        {"date": date.today().isoformat(), "put_call_ratio": 0.8},
         {"signal_sources": [{"trust_score": 0.7}], "tradingview_signals": [], "regime": None},
     )
 

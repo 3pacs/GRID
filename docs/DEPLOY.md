@@ -98,6 +98,8 @@ Passing `--snapshot` captures the pre-image of every target file into:
 
 If a deploy later turns out to be broken, `ssh grid@... "ls /data/grid_v4/_backups/"` shows every timestamped snapshot so you can roll back with a single `cp`.
 
+That is for this script's own file copies. To step the live release back, see "Going back to an older release" in `docs/SERVER-SERVICES.md`.
+
 The full dual-tree tarball backup (for whole-repo rollbacks) lives at `/data/grid_v4/_backups/dual_tree_YYYYMMDD_HHMMSS/`.
 
 ## Agent prompts
