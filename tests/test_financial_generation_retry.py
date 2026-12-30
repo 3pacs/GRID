@@ -17,7 +17,7 @@ B = "b" * 32
 def candidate(generation=A, ticker="NVDA"):
     return {"ticker": ticker, "as_of": date(2026, 11, 8), "sector": "Technology",
             "fundamental_score": 70, "price_score": 50, "divergence": 20,
-            "classification": "aligned", "narrative": "Fixture", "sec_generation": generation}
+            "classification": "aligned", "narrative": "Fixture", "sec_generation": generation, "sec_scope_id": "c" * 32}
 
 
 @pytest.fixture
@@ -66,6 +66,20 @@ def test_divergence_postcommit_change_or_error_remains_retryable(divergence_job,
     writer.assert_called_once()
     # The insert committed, but is not reported as successful current output.
     assert engine.begin.return_value.__exit__.call_args.args[0] is None
+
+
+def test_divergence_one_moved_sector_keeps_the_others(divergence_job, monkeypatch):
+    engine, writer, _generation = divergence_job
+    energy = {**candidate(ticker="XOM"), "sector": "Energy"}
+
+    def compute(*args, run, **kwargs):
+        run.update(changed=["Utilities"], generations={"Technology": A, "Energy": A})
+        return [candidate(), energy]
+
+    monkeypatch.setattr(fd, "compute_divergence", compute)
+    with pytest.raises(fd.FinancialGenerationRetry, match=r"1 sector\(s\), 2 rows kept: Utilities"):
+        fd.snapshot_all(engine)
+    assert writer.call_count == 2
 
 
 def test_divergence_mixed_candidates_never_write(divergence_job, monkeypatch):
@@ -154,11 +168,14 @@ def test_sector_postcommit_change_or_error_remains_retryable(sector_job, last):
     assert engine.begin.return_value.__exit__.call_args.args[0] is None
 
 
-def test_sector_attempt_end_change_does_not_report_success(sector_job):
-    engine, _conn, generation, _compute = sector_job
-    generation.side_effect = [A, A, A, A, B]
-    with pytest.raises(sh.FinancialGenerationRetry):
+def test_one_moved_sector_does_not_cost_the_others(sector_job, monkeypatch):
+    import analysis.sector_map as sector_map
+    engine, _conn, _generation, compute = sector_job
+    monkeypatch.setattr(sector_map, "SECTOR_MAP", {"Technology": {}, "Energy": {}, "Utilities": {}})
+    compute.side_effect = [sh.FinancialGenerationRetry("moved"), sector_result(), sector_result()]
+    with pytest.raises(sh.FinancialGenerationRetry, match=r"1 sector\(s\), 2 kept: Technology: moved"):
         sh.snapshot_all_sectors(engine)
+    assert compute.call_count == 3
 
 
 def test_sector_mixed_generation_run_is_retryable(sector_job, monkeypatch):
@@ -177,7 +194,7 @@ def test_sector_legitimate_no_data_is_distinct_from_source_failure(sector_job):
     assert result["snapshots_skipped_unavailable"] == 1
     assert result["snapshots_stale_skipped"] == 0
     assert result["upsert_failed"] == 0
-    conn.execute.assert_not_called()
+    assert not any("sector_health_snapshots (" in str(c.args[0]) for c in conn.execute.call_args_list)
 
 
 def test_no_data_computation_still_checks_source_stability(monkeypatch):

@@ -258,6 +258,10 @@ corrections require fresh exact-head CI; earlier-head results do not qualify the
 
 ## Draft continuation: source-bound outputs and caches (2026-11-08)
 
+> Superseded for the two stored lists by "Lists bound to their sector" below:
+> `fundamental_divergence` and `sector_health_snapshots` no longer match one
+> global generation. The percentile and capital-flow caches still do.
+
 `sec_financial_outputs_20261108` adds a global SEC/TTM generation, nullable
 `sec_generation` on both report tables, and `fundamental_divergence_current` /
 `sector_health_snapshots_current`. Unbound historical rows and rows from a prior
@@ -346,3 +350,35 @@ and `merge_av_wing_20261120`. Fetched main also contains the subsequent
 `research_findings_20261121` revision, so `merge_sec_main_20261121` joins that
 lineage with the requested SEC/wing merge. Both retain existing revision IDs and
 operations, and all revision IDs fit Alembic's 32-character version column.
+
+## Lists bound to their sector (2026-12-30, GRID #1990)
+
+`sec_sector_binding_20261230` replaces the global match for the two stored
+lists. Under the old rule, one company's new filing hid every row of both lists
+until the next nightly run.
+
+- **Scope.** Scores rank a company against its sector peers, so a row depends on
+  its sector's companies and no others. Each row now stores `sec_scope_id` (a hash
+  of that sector's company list, registered in `sec_financial_scopes`) and
+  `sec_generation` (a hash of those companies' current SEC snapshots). Both
+  `_current` views join on the pair. A new filing hides its own sector only. A
+  changed company list is a new scope, so old rows never pass for the new peers.
+- **What is in the hash.** The current SEC head of each company. TTM identity is
+  out: both lists read annual rows only.
+- **Only verified companies are scored.** A company with no verified SEC snapshot
+  is not covered by the hash, so its financial figures are left out of both lists
+  instead of being served without a check.
+- **Rebuild.** Each Hermes cycle, `intelligence/financial_list_refresh.py` compares
+  each sector's latest build in `sec_financial_list_builds` with its present data
+  and rebuilds only the sectors that differ. A sector that fails is retried after
+  30 minutes. The nightly and daily full runs are unchanged.
+- **Empty or waiting.** `list_status()` says whether a list is `current`,
+  `partial` or `withheld`, and which sectors are waiting. The divergence API
+  returns it as `coverage`. A build that finds nothing records that too, so
+  "nothing qualified" is no longer confused with "waiting for a rebuild".
+- **History.** A rebuild on the same day replaces that day's row. The trigger
+  `sec_keep_list_version` keeps the replaced row in
+  `sec_financial_list_versions` with the time it was replaced.
+
+Rows written before the migration carry no scope and stay hidden, so both lists
+are empty until the first Hermes cycle after the deploy.

@@ -524,11 +524,15 @@ def test_representative_scale_timings(scale_engine: Engine, monkeypatch: pytest.
 
         with monkeypatch.context() as m:
             m.setattr(fd, "_emit_divergence_signal", _noop_emit_divergence_signal)
+            # The synthetic companies have no SEC snapshot; score them anyway, so
+            # the write phase is measured at full size.
+            m.setattr(fd, "verified_financial_actors", lambda conn, t: set(t))
             t0 = time.perf_counter()
             snapshot_result = snapshot_all(engine, as_of=as_of)
             timings["divergence_snapshot_all_core"] = time.perf_counter() - t0
 
         assert core_emit_calls["n"] == 0
+        assert snapshot_result["written"] == snapshot_result["rows"] > 0
 
         # (e3) direct calls must also remain no-ops. Never initialize a
         # contracts schema or resolve its separately configured/default engine.

@@ -57,7 +57,11 @@ def test_divergence_api_uses_current_views(monkeypatch):
     conn = engine.connect.return_value.__enter__.return_value
     monkeypatch.setattr(router, "_table_exists", lambda *a: True)
     conn.execute.return_value.fetchall.return_value = []
-    assert router._read_divergence_list("aligned", 20, engine)["rows"] == []
+    waiting = {"status": "withheld", "sectors_waiting": ["Technology"]}
+    monkeypatch.setattr(router, "list_status", lambda *args: waiting)
+    payload = router._read_divergence_list("aligned", 20, engine)
+    assert payload["rows"] == []
+    assert payload["coverage"] == waiting  # empty, and it says why
     sql = str(conn.execute.call_args.args[0])
     assert sql.count("FROM fundamental_divergence_current") == 2
     assert "current_current" not in sql
@@ -70,7 +74,8 @@ def test_divergence_cache_does_not_return_old_source_rows(monkeypatch):
     monkeypatch.setattr(router, "get_db_engine", lambda: engine)
     source = ["a" * 32]
     monkeypatch.setattr(financial_cache, "get_financial_generation", lambda conn: source[0])
-    build = MagicMock(side_effect=[{"rows": ["old"], "provenance": {"source": "db"}}, {"rows": [], "provenance": {"source": "db"}}])
+    current = {"provenance": {"source": "db"}, "coverage": {"status": "current"}}
+    build = MagicMock(side_effect=[{"rows": ["old"], **current}, {"rows": [], **current}])
     monkeypatch.setattr(router, "_read_divergence_list", build)
     router._CACHE.clear()
     assert router.list_divergence("aligned", 20)["rows"] == ["old"]

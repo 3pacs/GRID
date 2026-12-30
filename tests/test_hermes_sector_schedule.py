@@ -546,7 +546,10 @@ class TestSectorHealthCrossCycleRace:
 
 @pytest.fixture(autouse=True)
 def stable_financial_generation(monkeypatch):
-    monkeypatch.setattr("intelligence.sector_health.get_financial_generation", lambda conn: "a" * 32)
+    monkeypatch.setattr("intelligence.sector_health.get_financial_generation", lambda conn, actor_ids: "a" * 32)
+    # The scope and build records have their own tests; these fakes only model the upsert.
+    monkeypatch.setattr("intelligence.sector_health.register_scope", lambda conn, actor_ids: "b" * 32)
+    monkeypatch.setattr("intelligence.sector_health.record_list_build", lambda *args: None)
 
 
 class _FakeCompiledConn:

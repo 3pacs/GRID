@@ -55,7 +55,7 @@ def test_snapshot_never_calls_emission_helper(monkeypatch, write_outcome):
             ("MSFT", -60.0, "short_candidate"),
         ]
     ]
-    monkeypatch.setattr(fd, "get_financial_generation", lambda conn: "a" * 32)
+    monkeypatch.setattr(fd, "get_financial_generation", lambda conn, actor_ids: "a" * 32)
     engine = MagicMock()
     emitter = MagicMock()
     writer = MagicMock()

@@ -132,7 +132,7 @@ import threading
 import time
 import traceback
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
@@ -391,6 +391,11 @@ DAILY_INTEL_GDELT_GKG_BUDGET_S = 120
 # evaluated inside that 10-minute slice; production ran it successfully
 # twice in the last 400 snapshots (2026-07-13, 2026-09-13). See
 # docs/handoffs/2026-09-19/fable-hermes-sector-schedule.md.
+# Rebuild of the divergence and sector-health lists after new SEC data
+# (intelligence/financial_list_refresh.py). Checked every cycle. Measured on
+# 2026-12-30: about 1.3 s of SEC reads per sector, and about 3 s for all of divergence.
+FINANCIAL_LIST_REFRESH_TIMEOUT_SECONDS = 180
+FINANCIAL_LIST_REFRESH_BACKOFF_MINUTES = 30   # after a failed or timed-out rebuild
 SECTOR_HEALTH_BOUNDARY_HOUR = 3               # UTC hour the daily due-period opens
 SECTOR_HEALTH_RETRY_BACKOFF_MINUTES = 60      # min minutes between failed-attempt retries
 SECTOR_HEALTH_MAX_ATTEMPTS_PER_DAY = 5        # cap on attempts per due period so a
@@ -1893,6 +1898,51 @@ def _run_sector_health_step(engine: Any, state: OperatorState, dry_run: bool) ->
     return results
 
 
+# Process-local: a restart may try a failing rebuild again at once.
+_FINANCIAL_LIST_REFRESH: dict[str, Any] = {"token": 0, "not_before": None}
+
+
+def _run_financial_list_refresh_step(
+    engine: Any, state: OperatorState, dry_run: bool, cycle_result: dict[str, Any],
+) -> None:
+    """Rebuild the list sectors whose SEC data moved, under its own budget.
+
+    A timed-out worker is abandoned, not killed; bumping the token makes it stop
+    before its next sector. Anything it still writes carries its own SEC
+    generation, so a stale row is hidden, not served.
+    """
+    if dry_run:
+        return
+    now = datetime.now(timezone.utc)
+    not_before = _FINANCIAL_LIST_REFRESH["not_before"]
+    if not_before is not None and now < not_before:
+        return
+    _FINANCIAL_LIST_REFRESH["token"] += 1
+    token = _FINANCIAL_LIST_REFRESH["token"]
+
+    def _refresh() -> dict[str, Any]:
+        from intelligence.financial_list_refresh import refresh_stale_lists
+        return refresh_stale_lists(
+            engine,
+            as_of=date.today(),
+            snapshot_date=_period_boundary(now, SECTOR_HEALTH_BOUNDARY_HOUR).date(),
+            computed_at=now,
+            should_continue=lambda: _FINANCIAL_LIST_REFRESH["token"] == token,
+        )
+
+    state.current_step = "financial_list_refresh"
+    result, ok = _run_with_timeout(
+        "financial_list_refresh", _refresh, FINANCIAL_LIST_REFRESH_TIMEOUT_SECONDS, state)
+    if not ok:
+        _FINANCIAL_LIST_REFRESH["token"] += 1
+        result = {"failed": True}
+    _FINANCIAL_LIST_REFRESH["not_before"] = (
+        now + timedelta(minutes=FINANCIAL_LIST_REFRESH_BACKOFF_MINUTES)
+        if result.get("failed") else None)
+    if len(result) > 1 or result.get("failed"):
+        cycle_result["financial_list_refresh"] = result
+
+
 def _run_sector_and_intelligence_steps(
     engine: Any,
     state: OperatorState,
@@ -1980,6 +2030,12 @@ def _run_sector_and_intelligence_steps(
                 state.sector_health_attempt_token += 1
     except Exception as exc:
         log.warning("Sector health step failed: {e}", e=str(exc))
+
+    # ── Lists whose SEC data moved since their last build ──────────────
+    try:
+        _run_financial_list_refresh_step(engine, state, dry_run, cycle_result)
+    except Exception as exc:
+        log.warning("Financial list refresh failed: {e}", e=str(exc))
 
     # ── Intelligence tasks — unchanged from before the split; still 900s,
     #    still the step production shows timing out on effectively every

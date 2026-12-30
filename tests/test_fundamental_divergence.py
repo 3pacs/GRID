@@ -25,7 +25,10 @@ from intelligence import fundamental_divergence as fd
 
 @pytest.fixture(autouse=True)
 def stable_source_generation(monkeypatch):
-    monkeypatch.setattr(fd, "get_financial_generation", lambda conn: "a" * 32)
+    monkeypatch.setattr(fd, "get_financial_generation", lambda conn, actor_ids: "a" * 32)
+    monkeypatch.setattr(fd, "verified_financial_actors", lambda conn, tickers: set(tickers))
+    monkeypatch.setattr(fd, "register_scope", lambda conn, actor_ids: "b" * 32)
+    monkeypatch.setattr(fd, "record_list_build", lambda *args: None)
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -520,6 +523,7 @@ def _fake_divergence_rows(n: int, as_of):
             "classification": "aligned",
             "narrative": "n/a",
             "sec_generation": "a" * 32,
+            "sec_scope_id": "b" * 32,
         }
         for i in range(n)
     ]
@@ -550,6 +554,7 @@ def _run_snapshot_all_counting_statements(n: int):
     conn.execute.side_effect = execute
     engine.begin.return_value.__enter__ = MagicMock(return_value=conn)
     engine.begin.return_value.__exit__ = MagicMock(return_value=False)
+    engine.connect.return_value.__enter__ = MagicMock(return_value=conn)
 
     with patch.object(fd, "compute_divergence", return_value=rows), \
          patch.object(fd, "_emit_divergence_signal"):
@@ -621,6 +626,7 @@ def test_snapshot_all_chunk_failure_is_fail_soft_and_does_not_abort_run():
     conn.execute.side_effect = execute
     engine.begin.return_value.__enter__ = MagicMock(return_value=conn)
     engine.begin.return_value.__exit__ = MagicMock(return_value=False)
+    engine.connect.return_value.__enter__ = MagicMock(return_value=conn)
 
     with patch.object(fd, "compute_divergence", return_value=rows), \
          patch.object(fd, "_emit_divergence_signal"):
