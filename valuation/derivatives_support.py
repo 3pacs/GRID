@@ -30,6 +30,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from store.observations import read_latest
+from store.options_age import options_floor
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 # Oldest options-snapshot spot or close the spot fallback accepts (calendar days).
@@ -556,10 +557,10 @@ class DerivativesSupportEngine:
                     SELECT put_call_ratio, iv_skew, iv_atm, max_pain,
                            total_oi, spot_price
                     FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-                    WHERE ticker = :ticker AND signal_date <= :as_of
+                    WHERE ticker = :ticker AND signal_date <= :as_of AND signal_date >= :floor
                     ORDER BY signal_date DESC LIMIT 1
                 """),
-                {"ticker": ticker.upper(), "as_of": as_of},
+                {"ticker": ticker.upper(), "as_of": as_of, "floor": options_floor(as_of)},
             ).fetchone()
 
             if row:
