@@ -28,6 +28,8 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from evaluation.prices import session_close, session_has_closed, session_on_or_before
+from store.availability import measured_or_none
+from store.options_age import options_window
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -645,8 +647,9 @@ def _get_iv_data(conn, ticker: str) -> dict | None:
             SELECT iv_atm, iv_skew, term_structure_slope, spot_price
             FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
             WHERE ticker = :t AND iv_atm IS NOT NULL AND iv_atm >= 0.03
+              AND signal_date BETWEEN :floor AND :as_of
             ORDER BY signal_date DESC LIMIT 1
-        """), {"t": ticker}).fetchone()
+        """), {"t": ticker, **options_window()}).fetchone()
         if not row:
             return None
 
@@ -780,8 +783,9 @@ def _get_price_near(conn, ticker: str, target_date: date) -> float | None:
         WHERE ticker = :t AND signal_date = :d AND spot_price > 0
         LIMIT 1
     """), {"t": ticker, "d": session}).fetchone()
-    if row:
-        return float(row[0])
+    price = measured_or_none(row[0]) if row else None
+    if price is not None:
+        return price
 
     row = conn.execute(text("""
         SELECT value FROM raw_series

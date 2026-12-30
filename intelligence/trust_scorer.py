@@ -48,6 +48,7 @@ from evaluation.prices import (
 )
 from ingestion.altdata import quiverquant_transactions as tx
 from intelligence.actor_identity import is_placeholder_ticker
+from store.availability import measured_or_none
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -692,12 +693,14 @@ def _get_price_near_date(
             WHERE ticker = :t AND signal_date = :d AND spot_price > 0
             LIMIT 1
         """), {"t": ticker, "d": session}).fetchone()
-        if row:
+        # PostgreSQL ranks NaN above every number, so "> 0" alone lets one through.
+        price = measured_or_none(row[0]) if row else None
+        if price is not None:
             log.debug(
                 "{t} {d}: no completed close on record, priced at the day's own "
                 "options capture ({b})", t=ticker, d=session, b=DAILY_SIGNAL_SPOT,
             )
-            return float(row[0])
+            return price
 
         # Bounded on both sides: raw_series is a hypertable and an open
         # lower bound walks every chunk for tickers with no stored closes.

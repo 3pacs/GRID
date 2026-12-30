@@ -33,6 +33,7 @@ from intelligence.trust_scorer import (
     _get_price_near_date,
     score_pending_signals,
 )
+from store.options_age import OPTIONS_MAX_AGE_DAYS
 
 
 # ---------------------------------------------------------------------------
