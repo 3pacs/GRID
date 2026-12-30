@@ -502,9 +502,31 @@ def test_the_longer_expiry_never_stands_in_for_the_capture():
     assert only_row(inputs(captures=[main, other]))["long_expiry"] == "none_stored"
 
 
-def test_the_source_and_the_35_days_are_the_writers_own():
-    from ingestion.options_long_expiry import CAPTURE_SOURCE, MIN_DAYS
+def test_a_later_capture_by_another_job_does_not_replace_the_closing_run():
+    """On 2026-12-30 another job finished two minutes after the closing run, and the longer expiry was lost with it."""
+    main = capture(DAY, ordinal=5)
+    other = {**capture(DAY, ordinal=9, batch="other", lead=207), "source": "oracle_forward"}
+    row = only_row(inputs(captures=[longer(main), main, other]))
+    assert (row["lead_seconds"], row["long_expiry"]) == (360, "used")
+    # Without a closing run by the close, the last capture of any job is used, as before the closing run existed.
+    earlier = {**capture(DAY, ordinal=8, batch="earlier", lead=500), "source": "daily_scheduler"}
+    after = capture(DAY, ordinal=10, lead=-60)
+    for held in ([earlier, other], [earlier, other, after]):
+        assert only_row(inputs(captures=held))["lead_seconds"] == 207
 
+
+def test_an_unreadable_expiry_costs_only_the_longer_expiry():
+    main = capture(DAY)
+    held = longer(main)
+    for bad in ("soon", None):
+        row = only_row(inputs(captures=[{**held, "contracts": [{**c, "expiry": bad, "strike": i} for i, c in enumerate(held["contracts"])]}, main]))
+        assert (row["reason"], row["long_expiry_refused"]) == (None, {"expiry_unreadable": 1})
+
+
+def test_the_source_and_the_35_days_are_the_writers_own():
+    from ingestion.options_long_expiry import CAPTURE_SOURCE, MIN_DAYS, PARENT_SOURCE
+
+    assert svp.DEFINITIONS["snapshot"]["closing_source"] == PARENT_SOURCE
     assert (SOURCE, svp.DEFINITIONS["long_expiry"]["min_days"]) == (CAPTURE_SOURCE, MIN_DAYS)
 
 
@@ -552,7 +574,7 @@ def test_inputs_outside_the_contract_are_refused(over):
 
 def test_definitions_are_pinned_to_the_version():
     """Changing a definition changes what every row means: raise VERSION and this hash together."""
-    assert (svp.VERSION, svp.digest(svp.DEFINITIONS)) == ("spy-vol-panel/3", PINNED)
+    assert (svp.VERSION, svp.digest(svp.DEFINITIONS)) == ("spy-vol-panel/4", PINNED)
 
 
-PINNED = "289ce047718b3f2335145feb402aedf38e6ceb200229aa8efbfbefdcb188daf4"
+PINNED = "c705ddaa70e7af5ba6f9d036415a86b9a5cb590d99586c2361595a6a66399edb"

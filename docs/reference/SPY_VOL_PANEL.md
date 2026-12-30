@@ -1,4 +1,4 @@
-# SPY volatility panel (`spy-vol-panel/3`)
+# SPY volatility panel (`spy-vol-panel/4`)
 
 One row per NYSE session: what SPY options implied at that close, and what SPY then did. Issue #1132, milestone D2.
 It is a measurement for diagnostics. It holds no fills, no strategy returns, no forecast and no dealer positions.
@@ -40,8 +40,11 @@ The other sessions are listed by day and reason in the manifest. Eleven sessions
 
 ## Rules, and why
 
-- **One capture per session**: the last one completed at or before the cash close, at most 10 minutes before it. The
-  choice looks at clocks only.
+- **One capture per session**: the closing run's own (`options_closing`), completed at or before the cash close and at
+  most 10 minutes before it. In a session without one, the last capture of any job completed by then. The choice looks
+  at clocks and the kind of capture only. Up to version 3 it was always the last capture: on four of the twelve
+  sessions from 12-14 to 12-30 another job finished after the closing run, which moved the measuring time by up to four
+  minutes and, on 12-30, lost the longer expiry.
 - **Longer expiry** (version 3): since 2026-12-30 the closing run also stores one expiry at least 35 days out, from the
   same provider response, as its own batch (`ingestion/options_long_expiry.py`). The panel adds it to the capture it
   names in `companion_of`, when clocks, spot and provider match and it holds calls and puts of exactly one expiry, 35
