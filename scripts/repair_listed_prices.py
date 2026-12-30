@@ -145,11 +145,13 @@ class Refused(RuntimeError):
 
 @dataclass(frozen=True)
 class HiddenRow:
+    entry: str  # the list's entry: one reason and one source
     feature: str
+    source: str
     row_id: int
     obs_date: date
     vintage_date: date
-    replacement_id: int  # the row a read must serve for this day once this one is hidden
+    replacement_id: int | None  # the row a read must serve once this one is hidden; None: a restored day
 
 
 @dataclass(frozen=True)
@@ -166,7 +168,6 @@ class RestoredDay:
 class RowList:
     run_tag: str
     digest: str
-    source: str
     hide: tuple[HiddenRow, ...]
     reasons: dict[str, str]
     changes_served: dict[str, int]
@@ -180,25 +181,37 @@ def load_list(path: Path) -> RowList:
     hide: list[HiddenRow] = []
     reasons: dict[str, str] = {}
     served: dict[str, int] = {}
-    for feature, entry in doc["hide"].items():
-        rows = [HiddenRow(feature, int(i), date.fromisoformat(o), date.fromisoformat(v), int(k))
+    # An entry is named after its panel, or names the panel and the source itself.
+    for name, entry in doc["hide"].items():
+        rows = [HiddenRow(name, entry.get("feature", name), entry.get("source", doc["source"]), int(i),
+                          date.fromisoformat(o), date.fromisoformat(v), None if k is None else int(k))
                 for i, o, v, k in entry["rows"]]
         if not entry["reason"].strip() or len(rows) != entry["count"]:
-            raise Refused(f"{feature}: the list needs a reason and {entry['count']} rows, has {len(rows)}")
+            raise Refused(f"{name}: the list needs a reason and {entry['count']} rows, has {len(rows)}")
         hide += rows
-        reasons[feature] = entry["reason"]
-        served[feature] = int(entry["days_served_price_changes"])
+        reasons[name] = entry["reason"]
+        served[name] = int(entry["days_served_price_changes"])
     restore = tuple(RestoredDay(r["feature"], int(r["raw_id"]), r["series_id"], r["source"],
                                 date.fromisoformat(r["obs_date"]), r["reason"]) for r in doc["restore"])
-    named = [r.row_id for r in hide] + [r.replacement_id for r in hide]
-    if len(set(named)) != len(named) or len({r.raw_id for r in restore}) != len(restore):
+    hidden_ids = {r.row_id for r in hide}
+    if len(hidden_ids) != len(hide) or len({r.raw_id for r in restore}) != len(restore):
         raise Refused("the list names a row twice")
+    kept: dict[tuple[str, date], int | None] = {(d.feature, d.obs_date): None for d in restore}
+    if len(kept) != len(restore):
+        raise Refused("the list restores a day twice")
+    restored_days = set(kept)
+    for r in hide:
+        day = (r.feature, r.obs_date)
+        if r.replacement_id in hidden_ids or (r.replacement_id is None) != (day in restored_days):
+            raise Refused(f"{r.feature} {r.obs_date}: needs one row to serve, listed or restored")
+        if kept.setdefault(day, r.replacement_id) != r.replacement_id:
+            raise Refused(f"{r.feature} {r.obs_date}: the list names two rows to serve")
     if not doc["run_tag"].strip():
         raise Refused("the list has no run tag")
-    return RowList(doc["run_tag"], doc["digest"], doc["source"], tuple(hide), reasons, served, restore)
+    return RowList(doc["run_tag"], doc["digest"], tuple(hide), reasons, served, restore)
 
 
-def digest_lines(lines: list[str]) -> str:
+def digest_lines(lines: set[str]) -> str:
     return hashlib.sha256("\n".join(sorted(lines)).encode("utf-8")).hexdigest()
 
 
@@ -219,17 +232,19 @@ def _begin(conn: Connection, *, read_only: bool) -> None:
 def _check_rows(conn: Connection, rows: RowList) -> tuple[dict[str, int], str]:
     """Feature ids and the live digest; refuses when a listed row is not what was reviewed."""
     fids: dict[str, int] = {}
-    lines: list[str] = []
+    lines: set[str] = set()
     live = {r.id: r for r in conn.execute(
-        _ROWS_SQL, {"ids": [r.row_id for r in rows.hide] + [r.replacement_id for r in rows.hide]})}
+        _ROWS_SQL, {"ids": sorted({i for r in rows.hide for i in (r.row_id, r.replacement_id) if i is not None})})}
     for want in rows.hide:
         for kind, row_id in (("hide", want.row_id), ("keep", want.replacement_id)):
+            if row_id is None:
+                continue
             r = live.get(row_id)
             if r is None or (r.feature, r.obs_date) != (want.feature, want.obs_date):
                 raise Refused(f"row {row_id} is not the listed {want.feature} {want.obs_date}")
-            lines.append(f"{kind}|{r.feature}|{r.id}|{r.obs_date}|{r.vintage_date}|{r.source}|{float(r.value)!r}")
+            lines.add(f"{kind}|{r.feature}|{r.id}|{r.obs_date}|{r.vintage_date}|{r.source}|{float(r.value)!r}")
         wrong = live[want.row_id]
-        if (wrong.vintage_date, wrong.source) != (want.vintage_date, rows.source):
+        if (wrong.vintage_date, wrong.source) != (want.vintage_date, want.source):
             raise Refused(f"row {want.row_id} is {wrong.source} of {wrong.vintage_date}, not the listed one")
         fids[want.feature] = wrong.feature_id
     raw = {r.id: r for r in conn.execute(_RAW_SQL, {"ids": [d.raw_id for d in rows.restore]})}
@@ -243,7 +258,7 @@ def _check_rows(conn: Connection, rows: RowList) -> tuple[dict[str, int], str]:
         if fid is None:
             raise Refused(f"no feature {day.feature}")
         fids[day.feature] = fid
-        lines.append(f"restore|{day.feature}|{r.id}|{r.series_id}|{r.obs_date}|{r.source}|{float(r.value)!r}")
+        lines.add(f"restore|{day.feature}|{r.id}|{r.series_id}|{r.obs_date}|{r.source}|{float(r.value)!r}")
     return fids, digest_lines(lines)
 
 
@@ -279,7 +294,7 @@ def _already_applied(conn: Connection, rows: RowList, fids: dict[str, int]) -> b
 def _check_served(rows: RowList, fids: dict[str, int], served: dict[tuple[int, date], int],
                   restored: dict[tuple[int, date], int]) -> None:
     """Every affected day serves its listed replacement; every restored day the restored row, or nothing yet."""
-    want = [(r.feature, r.obs_date, r.replacement_id) for r in rows.hide]
+    want = [(r.feature, r.obs_date, r.replacement_id) for r in rows.hide if r.replacement_id is not None]
     want += [(d.feature, d.obs_date, restored.get((fids[d.feature], d.obs_date))) for d in rows.restore]
     for feature, day, row_id in want:
         got = served.get((fids[feature], day))
@@ -296,8 +311,9 @@ def _check_all(conn: Connection, rows: RowList, today: date) -> tuple[str, dict[
     if _already_applied(conn, rows, fids):
         _check_served(rows, fids, served, _restored_ids(conn, rows, fids))
         return "ALREADY_APPLIED", fids, {"live_digest": live_digest}
-    changes = {f: sum(r.feature == f and served.get((fids[f], r.obs_date)) == r.row_id for r in rows.hide)
-               for f in rows.changes_served}
+    changes = dict.fromkeys(rows.changes_served, 0)
+    for r in rows.hide:
+        changes[r.entry] += served.get((fids[r.feature], r.obs_date)) == r.row_id
     if changes != rows.changes_served:
         raise Refused(f"days whose served price changes: listed {rows.changes_served}, found {changes}")
     _check_served(rows, fids, _served(conn, rows, fids, today, [r.row_id for r in rows.hide]), {})
@@ -306,8 +322,8 @@ def _check_all(conn: Connection, rows: RowList, today: date) -> tuple[str, dict[
 
 def _write(conn: Connection, rows: RowList, fids: dict[str, int], today: date) -> dict[tuple[int, date], int]:
     hidden = 0
-    for feature, reason in rows.reasons.items():
-        ids = [r.row_id for r in rows.hide if r.feature == feature]
+    for entry, reason in rows.reasons.items():
+        ids = [r.row_id for r in rows.hide if r.entry == entry]
         hidden += conn.execute(_HIDE_SQL, {"ids": ids, "reason": reason, "run_tag": rows.run_tag}).rowcount
     restored: dict[tuple[int, date], int] = {}
     for day in rows.restore:
