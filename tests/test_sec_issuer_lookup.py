@@ -15,6 +15,7 @@ def statuses(monkeypatch):
         "OLD": {"status": "renamed", "successor": "MID"},
         "MID": {"status": "renamed", "successor": "NEW"},
         "GONE": {"status": "acquired", "acquirer": "BIG"},
+        "UMG": {"status": "foreign_listing"},
         "CTRA": {"status": "acquired", "acquirer": "DVN"},
     })
 
@@ -32,6 +33,13 @@ def statuses(monkeypatch):
     ("OLD", {}, {"old": "2"}, ("2", "stored_snapshot")),
     ("GONE", {"GONE": "9"}, {"gone": "2"}, ("2", "stored_snapshot")),
     ("GONE", {"BIG": "4"}, {}, None),  # never the acquirer
+    # A given-up symbol in SEC's file may be another company's, so the file alone is no proof.
+    ("GONE", {"GONE": "9"}, {}, None),
+    ("GONE", {"GONE": "9"}, None, None),
+    ("UMG", {"UMG": "9"}, {}, None),
+    ("OLD", {"OLD": "9"}, {}, None),
+    ("OLD", {"OLD": "9"}, None, None),
+    ("OLD", {"OLD": "9"}, {"old": "2"}, ("2", "stored_snapshot")),
     # CTRA was Contura Energy's until 2021; the reviewed entry says Coterra.
     ("CTRA", {"CTRA": "9"}, {"ctra": "0001704715"}, ("0000858470", "reviewed_filing")),
 ])
@@ -86,3 +94,14 @@ def test_unreadable_heads_do_not_block_a_company_that_is_known_anyway(monkeypatc
     out = _puller(monkeypatch, ["AVB", "ZZZ"], {"NEW": "0000000003"}, covered=None).pull_all()
     got = {r["ticker"]: r["status"] for r in out if r.get("ticker")}
     assert got == {"AVB": "SUCCESS", "ZZZ": "FAILED"}
+
+
+@pytest.mark.parametrize("covered, status, reason", [
+    (frozenset(), "NO_DATA", "UNPROVEN_ISSUER"), (None, "FAILED", None)])
+def test_a_given_up_symbol_that_sec_lists_is_never_fetched_on_that_alone(monkeypatch, covered, status, reason):
+    puller = _puller(monkeypatch, ["GONE", "OLD"], {"GONE": "0000000009", "OLD": "0000000009"}, covered=covered)
+    out = puller.pull_all()
+    assert {(r["ticker"], r["status"], r.get("reason")) for r in out if r.get("ticker")} == {
+        ("GONE", status, reason), ("OLD", status, reason)}
+    assert not puller.write.called
+    assert out[-1]["unproven_issuer_tickers"] == ([] if covered is None else ["GONE", "OLD"])

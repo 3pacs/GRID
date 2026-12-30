@@ -17,7 +17,7 @@ from sqlalchemy import text
 from ingestion.altdata.sec_financial_snapshots import FinancialSnapshot, validate_snapshot
 
 _LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:actor_id, 7363))")
-_CURRENT = text('''SELECT h.snapshot_id, h.request_started_at, s.normalized_rows
+_CURRENT = text('''SELECT h.snapshot_id, h.request_started_at, s.normalized_rows, s.cik
     FROM sec_financial_snapshot_heads h
     JOIN sec_financial_snapshots s ON s.snapshot_id = h.snapshot_id
     WHERE h.actor_id = :actor_id FOR UPDATE OF h''')
@@ -127,7 +127,8 @@ def write_snapshot(engine, snapshot: FinancialSnapshot) -> dict[str, Any]:
     """Archive source, then atomically replace only this producer's projection.
 
     Serializes per actor. Older captures cannot undo newer ones, identical
-    content is idempotent, equal-time conflicting captures fail closed. A
+    content is idempotent, equal-time conflicting captures fail closed, and so
+    does a capture for another CIK than the actor's current one. A
     successfully admitted full response with zero normalized rows clears the
     prior owned projection; absent values are unavailable, not zero. Fetch or
     admission failures never reach this function. All SQL failures propagate.
@@ -150,6 +151,11 @@ def write_snapshot(engine, snapshot: FinancialSnapshot) -> dict[str, Any]:
     with engine.begin() as conn:
         conn.execute(_LOCK, params)
         current = conn.execute(_CURRENT, params).mappings().first()
+        if current and current['cik'] != snapshot.cik:
+            # A ticker that now names another company, or a holding-company change. Which
+            # of the two it is needs a person; replacing one company's history does not.
+            raise ValueError(f"Snapshot is for CIK {snapshot.cik}, but the stored one is for CIK "
+                             f"{current['cik']}; projection retained")
         if current and snapshot.request_started_at == current['request_started_at'] and snapshot.snapshot_id != current['snapshot_id']:
             raise ValueError('Conflicting snapshot at the same request-start time')
         if snapshot.report_dates:

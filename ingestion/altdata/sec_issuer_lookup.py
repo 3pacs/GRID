@@ -67,9 +67,9 @@ def find_issuer(
     ``sec_file``: SEC's ticker to CIK. ``stored``: lower-case ticker to the CIK
     of its stored snapshot, or None when that could not be read.
 
-    A symbol that GRID records as given up can belong to another company in SEC's
-    file. So the reviewed file and a recorded successor come before it, and so
-    does the stored snapshot of a company recorded as acquired or delisted.
+    A symbol with a recorded status (renamed, acquired, delisted, or a foreign
+    listing) can belong to another company in SEC's file, so the file alone
+    proves nothing for it. It needs a reviewed entry, its recorded successor or its stored snapshot.
     """
     from analysis.sector_map import TICKER_STATUS, price_ticker
 
@@ -81,9 +81,7 @@ def find_issuer(
         cik = sec_file.get(price_ticker(ticker) or "")
         if cik:
             return Issuer(cik, SUCCESSOR)
-    stored_cik = (stored or {}).get(ticker.lower())
-    if stored_cik and status in ("acquired", "delisted"):
-        return Issuer(stored_cik, STORED)
-    if sec_file.get(ticker):
+    elif status is None and sec_file.get(ticker):
         return Issuer(sec_file[ticker], SEC_FILE)
+    stored_cik = (stored or {}).get(ticker.lower())
     return Issuer(stored_cik, STORED) if stored_cik else None

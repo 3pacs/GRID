@@ -249,7 +249,7 @@ def snapshot_db(pg_table):
             conn.execute(text("DROP ROLE grid"))
 
 
-def snapshot(value=100, *, second=0, amended=False, empty=False, actor="nvda"):
+def snapshot(value=100, *, second=0, amended=False, empty=False, actor="nvda", cik=1045810):
     from datetime import datetime, timedelta, timezone
     import json
 
@@ -262,10 +262,10 @@ def snapshot(value=100, *, second=0, amended=False, empty=False, actor="nvda"):
                 form="10-Q/A" if amended else "10-Q", fp="Q2")
     if empty:
         fact["start"] = "2026-01-26"  # Valid YTD-only response, no supported quarter.
-    body = json.dumps({"cik": 1045810, "entityName": "Synthetic Test Issuer",
+    body = json.dumps({"cik": cik, "entityName": "Synthetic Test Issuer",
                        "facts": {"us-gaap": {tag: {"units": {"USD": [fact]}}}}}).encode()
     started = datetime(2026, 11, 1, tzinfo=timezone.utc) + timedelta(seconds=second)
-    return prepare_snapshot(source_body=body, actor_id=actor, cik="1045810",
+    return prepare_snapshot(source_body=body, actor_id=actor, cik=str(cik),
                             request_started_at=started,
                             received_at=started + timedelta(seconds=1),
                             fx_rates={"USD": 1.0})
@@ -325,6 +325,34 @@ def test_pg_stored_ciks_come_from_each_actor_s_current_snapshot(snapshot_db):
     finally:
         with snapshot_db.begin() as conn:
             conn.execute(text("ALTER TABLE hidden_heads RENAME TO sec_financial_snapshot_heads"))
+
+
+def test_pg_snapshot_of_another_company_never_replaces_the_stored_one(snapshot_db):
+    from store.sec_financial_snapshots import write_snapshot
+
+    write_snapshot(snapshot_db, snapshot())
+    before = (archive_rows(snapshot_db), current_head(snapshot_db), stored(snapshot_db))
+    with pytest.raises(ValueError, match="CIK 0000000009, but the stored one is for CIK 0001045810"):
+        write_snapshot(snapshot_db, snapshot(500, second=10, cik=9))
+    assert (archive_rows(snapshot_db), current_head(snapshot_db), stored(snapshot_db)) == before
+    assert write_snapshot(snapshot_db, snapshot(200, second=20, amended=True))["status"] == "applied"
+
+
+def test_pg_two_companies_racing_for_one_ticker_leave_the_first(snapshot_db):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from store.sec_financial_snapshots import write_snapshot
+
+    def attempt(snap):
+        try:
+            return write_snapshot(snapshot_db, snap)["status"]
+        except ValueError as exc:
+            return str(exc)
+
+    with ThreadPoolExecutor(2) as pool:
+        got = sorted(pool.map(attempt, [snapshot(), snapshot(500, second=10, cik=9)]))
+    assert got[1] == "applied" and "projection retained" in got[0]
+    assert len(archive_rows(snapshot_db)) == 1
 
 
 def test_pg_snapshot_changed_and_empty_replace_only_owned_rows(snapshot_db):

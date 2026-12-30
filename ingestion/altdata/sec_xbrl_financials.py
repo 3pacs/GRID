@@ -1233,6 +1233,7 @@ class SECXBRLFinancialsPuller:
         tolerated_total = 0
         stray_points_total = 0
         no_cik_tickers: list[str] = []
+        unproven_issuers: list[str] = []
         refused_by_design: list[str] = []
         found_without_sec_file: dict[str, list[str]] = {}
         coverage_unavailable = 0
@@ -1274,6 +1275,17 @@ class SECXBRLFinancialsPuller:
                         "ticker": ticker, "status": "FAILED", "rows": 0,
                         "error": "coverage check unavailable: stored snapshot heads could not be read; retried later in the sweep",
                     })
+                    continue
+                if ticker in cik_map:
+                    # Renamed, acquired, delisted or foreign in GRID's records, but
+                    # listed by SEC: possibly for another company, so nothing is pulled.
+                    log.warning("SEC_XBRL: {t} is not a current US ticker of its company and SEC lists it for CIK {c}; "
+                                "no proof that it is the same one — skip", t=ticker, c=cik_map[ticker])
+                    unproven_issuers.append(ticker)
+                    results.append({
+                        "ticker": ticker, "status": "NO_DATA", "reason": "UNPROVEN_ISSUER", "rows": 0,
+                    })
+                    record_attempt(ticker)
                     continue
                 log.info("SEC_XBRL: {t} has no CIK — skip", t=ticker)
                 no_cik_tickers.append(ticker)
@@ -1403,6 +1415,7 @@ class SECXBRLFinancialsPuller:
             "tolerated_stray_points": stray_points_total,
             "no_cik": len(no_cik_tickers),
             "no_cik_tickers": no_cik_tickers[:50],
+            "unproven_issuer_tickers": unproven_issuers[:50],
             # How each company outside SEC's ticker file was found.
             "found_without_sec_file": found_without_sec_file,
             "refused_by_design": len(refused_by_design),
