@@ -4,4 +4,4 @@
   - Merging creates the empty table and the index, and writes no note. The script prints counts and a digest over the ids and hashes; `--apply` needs that count and digest.
   - Verified: the new tests and the gateway record tests on a throwaway PostgreSQL 16, the migration chain from `schema.sql` to the new head, the manifest and SQL guards. On griddb (read-only, 2026-12-30) all 287 rows hold the all-flat summary at confidence 0.0, and all 57,400 stored analog returns are missing.
   - Review of b75f3f85 taken up: full report shape, id and hash bound, conflicting note refused, digest required, only the pattern part is read.
-  - Left: the owner's yes to the migration, and separately to the `--apply` run on griddb. #1978 and #1986 also add a migration on `confidence_admin_cells_20261229`; re-point `down_revision` at the real head before merging.
+  - Left: the owner's yes to the migration, and separately to the `--apply` run on griddb. The migration now follows `transcript_versions_20261229` (#1986), the head of main at 88307933a.

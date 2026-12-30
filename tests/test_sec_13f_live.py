@@ -150,6 +150,7 @@ def holdings_engine():
                     report_date DATE,
                     filed_date DATE,
                     source TEXT,
+                    created_at TEXT,
                     UNIQUE (holder_name, ticker, report_date)
                 )
                 """

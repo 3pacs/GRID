@@ -1,7 +1,7 @@
 """gateway_decision_notes: insert-only notes about stored gateway decisions.
 
 Revision ID: gateway_decision_notes_20261230
-Revises: confidence_admin_cells_20261229
+Revises: transcript_versions_20261229
 
 Why
 ---
@@ -35,7 +35,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "gateway_decision_notes_20261230"
-down_revision = "confidence_admin_cells_20261229"
+down_revision = "transcript_versions_20261229"
 branch_labels = None
 depends_on = None
 

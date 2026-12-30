@@ -32,6 +32,7 @@ from typing import Any
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from evaluation.prices import in_basis_of, recorded_splits, session_closes
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -240,39 +241,27 @@ def _get_price_series(
 ) -> list[tuple[datetime, float]]:
     """Fetch daily close prices for lead-time computation.
 
+    Completed closes only, one per session, on the newest one's share basis
+    (``evaluation.prices``, "One session's close"): the moves read from this
+    series are recorded as confirmed. A session without a usable close is
+    absent; no other day, raw row or intraday capture fills it.
+
     Returns list of (datetime, price) sorted chronologically.
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days + 10)
-    prices: list[tuple[datetime, float]] = []
-
+    now = datetime.now(timezone.utc)
+    start = (now - timedelta(days=days + 10)).date()
     with engine.connect() as conn:
-        # Try options_daily_signals first (has spot_price)
-        rows = conn.execute(visible_sql("""
-            SELECT signal_date, spot_price
-            FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-            WHERE ticker = :t AND signal_date >= :c AND spot_price > 0
-            ORDER BY signal_date
-        """), {"t": ticker, "c": cutoff.date()}).fetchall()
-
-        if rows:
-            for r in rows:
-                dt = datetime(r[0].year, r[0].month, r[0].day, tzinfo=timezone.utc) if isinstance(r[0], date) else r[0]
-                prices.append((dt, float(r[1])))
-            return prices
-
-        # Fallback: raw_series YF close
-        rows = conn.execute(text("""
-            SELECT obs_date, value
-            FROM raw_series
-            WHERE series_id = :sid AND obs_date >= :c AND pull_status = 'SUCCESS'
-            ORDER BY obs_date
-        """), {"sid": f"YF:{ticker}:close", "c": cutoff.date()}).fetchall()
-
-        for r in rows:
-            dt = datetime(r[0].year, r[0].month, r[0].day, tzinfo=timezone.utc) if isinstance(r[0], date) else r[0]
-            prices.append((dt, float(r[1])))
-
-    return prices
+        by_day = session_closes(conn, ticker, start=start, end=now.date(), as_of_ts=now)
+        if not by_day:
+            return []
+        last = max(by_day)
+        splits = recorded_splits(conn, ticker, start=min(by_day), end=last, as_of_ts=now)
+    if splits is None:
+        return []
+    return [
+        (datetime(d.year, d.month, d.day, tzinfo=timezone.utc), in_basis_of(price, d, last, splits))
+        for d, price in sorted(by_day.items())
+    ]
 
 
 # ── Event Extraction from Each Source ──────────────────────────────────────

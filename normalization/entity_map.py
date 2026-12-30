@@ -906,13 +906,10 @@ NEW_MAPPINGS_V2: dict[str, str] = {
     "binance.SOLUSDT.close": "sol_full",
     "binance.SOLUSDT.volume": "sol_total_volume",
 
-    # CoinGecko bulk
-    "CG:bitcoin:close": "btc_full",            # TYPO-FIX: btc_close not in registry, btc_full exists
-    "CG:bitcoin:volume": "btc_total_volume",
-    "CG:ethereum:close": "eth_full",           # TYPO-FIX: eth_close not in registry, eth_full exists
-    "CG:ethereum:volume": "eth_total_volume",
-    "CG:solana:close": "sol_full",             # TYPO-FIX: sol_close not in registry, sol_full exists
-    "CG:solana:volume": "sol_total_volume",
+    # CoinGecko bulk. BTC, ETH and SOL are not mapped: the stored closes and volumes are filed
+    # one day late (scripts/bulk_historical_pull.py, fixed 2026-12-30), and one late pull
+    # outranked the right rows of btc_full, eth_full and sol_full. Binance feeds those panels.
+    # The volumes are a 24 h total over many exchanges in USD, not one exchange's volume.
     "CG:bittensor:close": "tao_chain_market_cap",
     "CG:bittensor:volume": "tao_chain_total_volume",
 

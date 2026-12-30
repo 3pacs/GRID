@@ -53,6 +53,7 @@ import math
 import os
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -287,6 +288,9 @@ def plan(conn: Connection, fix_live_at: datetime) -> tuple[list[dict[str, Any]],
     }
 
 
+Planner = Callable[[Connection, datetime], tuple[list[dict[str, Any]], dict[str, Any]]]
+
+
 def _write(conn: Connection, rows: list[dict[str, Any]]) -> int:
     """Update every row or raise: each must still hold exactly what was read."""
     conn.execute(text("SET LOCAL lock_timeout = '10s'"))
@@ -364,8 +368,11 @@ def _apply(engine: Engine, rows: list[dict[str, Any]], summary: dict[str, Any], 
 
 
 def run(engine: Engine, *, fix_live_at: datetime, apply: bool = False, expect: str | None = None,
-        evidence: str | None = None) -> tuple[dict[str, Any], int]:
-    """Plan the regrade, and write it if ``apply`` and ``expect`` is this plan's digest."""
+        evidence: str | None = None, planner: Planner = plan) -> tuple[dict[str, Any], int]:
+    """Plan the regrade, and write it if ``apply`` and ``expect`` is this plan's digest.
+
+    ``planner`` decides what changes; ``regrade_to_session_closes.py`` brings its own.
+    """
     if apply and evidence is None:
         raise ValueError("--apply needs --evidence")
     with engine.connect() as conn:
@@ -373,14 +380,14 @@ def run(engine: Engine, *, fix_live_at: datetime, apply: bool = False, expect: s
         # Some close series hold many stored pulls of each day: 24 s was measured for one name.
         conn.execute(text("SET LOCAL statement_timeout = '300s'"))
         database = _database(conn)
-        changes, summary = plan(conn, fix_live_at)
+        changes, summary = planner(conn, fix_live_at)
         conn.rollback()
     if evidence:
         data = _evidence_bytes(changes)
         _save_new(Path(evidence), data)
         summary["evidence_sha256"] = hashlib.sha256(data).hexdigest()
     if summary["affected_after_fix"]:
-        summary["refused"] = "grades newer than --fix-live-at still rest on an old price; nothing written"
+        summary["refused"] = "grades newer than the given time would still change: the fix is not live; nothing written"
         return summary, 5
     if not apply:
         return summary, 0
@@ -392,6 +399,7 @@ def run(engine: Engine, *, fix_live_at: datetime, apply: bool = False, expect: s
     receipt = {
         "state": "writing", "database": database, "regraded_at": at.isoformat(), "fix_live_at": fix_live_at.isoformat(),
         "plan_digest": summary["plan_digest"], "evidence_sha256": summary["evidence_sha256"], "rows": len(changes),
+        **({"plan_inputs": summary["plan_inputs"]} if "plan_inputs" in summary else {}),
     }
     _save_new(_receipt_path(str(evidence)), json.dumps(receipt, indent=1).encode())
     return summary, _apply(engine, [{

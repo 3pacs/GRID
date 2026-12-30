@@ -108,9 +108,9 @@ _HOLDINGS_SQL = """
     LIMIT :limit
 """
 # Positions a replacement run changed and that was not undone (undo takes the mark
-# away), and rows the live 13F writer removed because a restatement dropped them
-# (``sec_13f_live.REMOVAL_RUN_PREFIX``; it sets no mark). A row's archived identity and its present one both count: a correction
-# can change the CUSIP.
+# away), and rows the live 13F writer removed or changed for an amendment
+# (``sec_13f_live.LIVE_RUN_PREFIX``; it sets no mark). A row's archived identity
+# and its present one both count: a correction can change the CUSIP.
 _HAS_HOLDINGS_CORRECTIONS_SQL = """
     SELECT count(*) AS n FROM information_schema.tables
     WHERE table_schema = current_schema()
@@ -125,10 +125,11 @@ _HOLDINGS_CORRECTIONS_SQL = """
     UNION ALL
     SELECT h.cik, h.holder_name, h.ticker, h.cusip, h.report_date, r.replaced_at AS corrected_at
     FROM institutional_holdings_replaced r
-    JOIN institutional_holdings_checks c
+    LEFT JOIN institutional_holdings_checks c
       ON c.run_id = r.run_id AND c.cik = r.cik AND c.report_date = r.report_date
     JOIN institutional_holdings h ON h.id = r.row_id
     WHERE r.report_date >= :since AND r.change = 'updated'
+      AND (c.run_id IS NOT NULL OR r.run_id LIKE '13f-live-%')
 """
 _IDENTIFIERS_SQL = """
     SELECT entity_id, id_scheme, id_value, valid_from, valid_to, is_primary, conflict_flag

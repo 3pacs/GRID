@@ -542,6 +542,15 @@ class Settings(BaseSettings):
     # dead node cannot stall every call in the chain.
     LLM_CONNECT_TIMEOUT_SECONDS: float = 2.0  # clamped to (0, 30] by the router
     LLM_PROVIDER_COOLDOWN_SECONDS: float = 120.0  # clamped to [0, 3600] by the router
+    # How often grid-api checks that the local model servers really answer
+    # (llm/liveness.py, shown by /api/v1/system/health). 0 switches it off;
+    # other values are kept between 30 and 3600.
+    LLM_LIVENESS_INTERVAL_SECONDS: float = 300.0
+    # llama-server addresses that lead to one GPU: commas within a group,
+    # semicolons between groups. When one hangs, the others in its group must
+    # show that they answer before they are used. grid-svr:8086 is a proxy to
+    # gridz4.
+    LLAMACPP_SAME_GPU_URLS: str = "http://gridz4:8080,http://100.75.185.36:8086"
 
     # Google Gemini (paid frontier — gated by GRID_ALLOW_PAID_LLM like every
     # other paid provider). Placed ahead of openrouter in the chat fallback
@@ -837,6 +846,11 @@ class Settings(BaseSettings):
     AUTORESEARCH_CRON: str = "0 2 * * 1-5"   # weekdays 2 AM
     AUTORESEARCH_MAX_ITER: int = 5
     AUTORESEARCH_LAYER: str = "REGIME"
+
+    # Stops and losses the overall kill switch could not save in the database
+    # wait here (oracle/breaker_pending.py). Keep it outside the releases and
+    # writable by the user that runs the GRID services: every process looks here.
+    GRID_KILL_SWITCH_DIR: str = "/data/grid/run/kill-switch"
 
     # S11 trial ledger for scored discovered_hypotheses (intelligence.
     # hypothesis_trials). An existing analysis.ledger_steered_exploration
