@@ -38,6 +38,8 @@ from typing import Any
 
 from loguru import logger as log
 from sqlalchemy.engine import Engine
+from store.availability import measured_or_none
+from store.options_age import options_window
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -156,11 +158,12 @@ def options_implied_probability(
                     WHERE ticker = :t
                       AND iv_atm IS NOT NULL
                       AND spot_price IS NOT NULL
+                      AND signal_date BETWEEN :floor AND :as_of
                     ORDER BY signal_date DESC
                     LIMIT 1
                     """
                 ),
-                {"t": ticker.upper()},
+                {"t": ticker.upper(), **options_window()},
             ).fetchone()
     except Exception as exc:  # noqa: BLE001
         log.debug("options_implied read failed for {t}: {e}", t=ticker, e=str(exc))
@@ -169,8 +172,8 @@ def options_implied_probability(
     if row is None:
         return None
 
-    spot = float(row[0] or 0)
-    iv = float(row[1] or 0)
+    spot = measured_or_none(row[0]) or 0.0
+    iv = measured_or_none(row[1]) or 0.0
     if spot <= 0 or iv <= 0:
         return None
 
