@@ -158,51 +158,71 @@ class StrategyCircuitBreaker:
 
         self._upsert(strategy_id, BreakerState.CLOSED, consecutive_failures=0)
 
-    def record_failure(self, strategy_id: str, error: str = "") -> None:
+    def record_failure(self, strategy_id: str, error: str = "", error_type: str = "") -> None:
         """Record a failure. May trip the breaker to OPEN.
+
+        The operator is e-mailed only by the call whose committed write opened
+        the breaker. A failure recorded while it is already OPEN is counted, but
+        neither restarts the cooldown nor sends another alert.
 
         Parameters:
             strategy_id: The strategy that failed.
-            error: Description of the failure for logging.
+            error: Description of the failure, for the log only.
+            error_type: The exception's class name, for the e-mail.
         """
-        info = self.get_state(strategy_id)
-        new_failures = info["consecutive_failures"] + 1
-        now = datetime.now(timezone.utc)
+        before, failures, opened = self._count_failure(strategy_id, datetime.now(timezone.utc))
+        if not opened:
+            return
 
-        # HALF_OPEN failure → back to OPEN immediately
-        if info["state"] == BreakerState.HALF_OPEN:
+        if before == BreakerState.HALF_OPEN:
             log.warning(
                 "Strategy {s} failed on probation — circuit breaker re-OPENED: {e}",
                 s=strategy_id, e=error,
             )
-            self._upsert(
-                strategy_id, BreakerState.OPEN,
-                consecutive_failures=new_failures,
-                last_failure_at=now, opened_at=now,
-            )
-            self._send_alert(strategy_id, new_failures, error)
-            return
-
-        # Threshold reached → OPEN
-        if new_failures >= self.threshold:
+        else:
             log.warning(
                 "Strategy {s} hit {n} consecutive failures — circuit breaker OPEN: {e}",
-                s=strategy_id, n=new_failures, e=error,
+                s=strategy_id, n=failures, e=error,
             )
-            self._upsert(
-                strategy_id, BreakerState.OPEN,
-                consecutive_failures=new_failures,
-                last_failure_at=now, opened_at=now,
-            )
-            self._send_alert(strategy_id, new_failures, error)
-            return
+        self._send_alert(strategy_id, failures, error_type)
 
-        # Below threshold — stay CLOSED, increment count
-        self._upsert(
-            strategy_id, BreakerState.CLOSED,
-            consecutive_failures=new_failures,
-            last_failure_at=now,
-        )
+    def _next_state(self, state: BreakerState, failures: int) -> BreakerState:
+        """The state after a failure that brings the count to ``failures``."""
+        if state != BreakerState.CLOSED or failures >= self.threshold:
+            return BreakerState.OPEN
+        return BreakerState.CLOSED
+
+    def _count_failure(self, strategy_id: str, now: datetime) -> tuple[BreakerState, int, bool]:
+        """Add one failure under a row lock.
+
+        Two executors can fail the same strategy at once. The lock makes each
+        count on top of the other's committed row, so no failure is lost and
+        exactly one of them sees the breaker go from not OPEN to OPEN.
+
+        Returns:
+            The state before, the new failure count, and whether this write
+            opened the breaker.
+        """
+        with self.engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO paper_strategy_breaker_state (strategy_id, state, consecutive_failures) "
+                "VALUES (:sid, 'CLOSED', 0) ON CONFLICT (strategy_id) DO NOTHING"
+            ), {"sid": strategy_id})
+            row = conn.execute(text(
+                "SELECT state, consecutive_failures FROM paper_strategy_breaker_state "
+                "WHERE strategy_id = :sid FOR UPDATE"
+            ), {"sid": strategy_id}).one()
+            before = BreakerState(row[0])
+            failures = row[1] + 1
+            after = self._next_state(before, failures)
+            opened = after == BreakerState.OPEN and before != BreakerState.OPEN
+            conn.execute(text(
+                "UPDATE paper_strategy_breaker_state "
+                "SET state = :state, consecutive_failures = :cf, last_failure_at = :now, "
+                "    opened_at = CASE WHEN :opened THEN :now ELSE opened_at END, updated_at = NOW() "
+                "WHERE strategy_id = :sid"
+            ), {"state": after.value, "cf": failures, "now": now, "opened": opened, "sid": strategy_id})
+        return before, failures, opened
 
     def reset(self, strategy_id: str) -> None:
         """Manual operator reset — force breaker to CLOSED."""
@@ -273,12 +293,14 @@ class StrategyCircuitBreaker:
                 "oa": opened_at,
             })
 
-    def _send_alert(self, strategy_id: str, failures: int, error: str) -> None:
-        """E-mail the operator that a strategy's new entries are halted.
+    def _send_alert(self, strategy_id: str, failures: int, error_type: str) -> None:
+        """Queue an e-mail telling the operator a strategy's new entries are halted.
 
         The halt is already stored when this runs, so a mail problem never
-        changes it. An alert that was not handed to the mailer is logged as a
-        warning: a halt nobody hears about is the fault this message prevents.
+        changes it. ``send_alert`` only queues the message; ``alerts.email`` logs
+        what the mail server answered. An alert that could not be queued is
+        logged as a warning here. The body carries the error's type, never its
+        text, which can hold connection details.
         """
         try:
             from alerts.email import send_alert
@@ -289,23 +311,24 @@ class StrategyCircuitBreaker:
                     f"New entries for strategy {strategy_id} are halted after "
                     f"{failures} consecutive failures. Open trades are still closed "
                     f"by their own rules.\n\n"
-                    f"Last error: {error or 'not recorded'}\n\n"
+                    f"Last error type: {error_type or 'not recorded'}. "
+                    f"The full message is in the service log.\n\n"
                     f"Entries are tried again on probation once "
                     f"{self.cooldown_hours} hours have passed.\n"
-                    f"To clear it sooner, an operator runs "
+                    f"Clearing it sooner is the operator's own decision: "
                     f"StrategyCircuitBreaker(engine).reset({strategy_id!r})."
                 ),
                 severity="error",
             )
         except Exception as exc:  # noqa: BLE001 — the halt stands without the mail
             log.warning(
-                "Circuit breaker alert for strategy {s} was not sent: {e}",
+                "Circuit breaker alert for strategy {s} was not queued: {e}",
                 s=strategy_id, e=str(exc),
             )
             return
         if not queued:
             log.warning(
-                "Circuit breaker alert for strategy {s} was not sent: "
-                "e-mail alerts are off or the mailer refused it",
+                "Circuit breaker alert for strategy {s} was not queued: "
+                "e-mail alerts are off or the mailer raised",
                 s=strategy_id,
             )

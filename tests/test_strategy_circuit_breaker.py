@@ -99,45 +99,16 @@ class TestRecordSuccess:
 
 
 class TestRecordFailure:
-    """Test failure accumulation and breaker tripping."""
+    """The state after one more failure; the write is proved in test_strategy_circuit_breaker_pg.py."""
 
-    def test_failure_below_threshold_stays_closed(self, breaker):
-        with patch.object(breaker, "get_state", return_value={
-            "state": BreakerState.CLOSED,
-            "consecutive_failures": 1,
-            "last_failure_at": None,
-            "opened_at": None,
-        }), patch.object(breaker, "_upsert") as mock_upsert, \
-             patch.object(breaker, "_send_alert"):
-            breaker.record_failure("strat-1", "test error")
-            call_args = mock_upsert.call_args
-            assert call_args[0][1] == BreakerState.CLOSED
-            assert call_args[1]["consecutive_failures"] == 2
-
-    def test_failure_at_threshold_trips_to_open(self, breaker):
-        with patch.object(breaker, "get_state", return_value={
-            "state": BreakerState.CLOSED,
-            "consecutive_failures": 2,
-            "last_failure_at": None,
-            "opened_at": None,
-        }), patch.object(breaker, "_upsert") as mock_upsert, \
-             patch.object(breaker, "_send_alert"):
-            breaker.record_failure("strat-1", "third failure")
-            call_args = mock_upsert.call_args
-            assert call_args[0][1] == BreakerState.OPEN
-            assert call_args[1]["consecutive_failures"] == 3
-
-    def test_half_open_failure_reopens(self, breaker):
-        with patch.object(breaker, "get_state", return_value={
-            "state": BreakerState.HALF_OPEN,
-            "consecutive_failures": 3,
-            "last_failure_at": None,
-            "opened_at": None,
-        }), patch.object(breaker, "_upsert") as mock_upsert, \
-             patch.object(breaker, "_send_alert"):
-            breaker.record_failure("strat-1", "probation fail")
-            call_args = mock_upsert.call_args
-            assert call_args[0][1] == BreakerState.OPEN
+    @pytest.mark.parametrize("state, failures, after", [
+        (BreakerState.CLOSED, 2, BreakerState.CLOSED),
+        (BreakerState.CLOSED, 3, BreakerState.OPEN),
+        (BreakerState.HALF_OPEN, 1, BreakerState.OPEN),
+        (BreakerState.OPEN, 4, BreakerState.OPEN),
+    ])
+    def test_next_state(self, breaker, state, failures, after):
+        assert breaker._next_state(state, failures) == after
 
 
 class TestManualReset:
@@ -145,11 +116,6 @@ class TestManualReset:
         with patch.object(breaker, "_upsert") as mock_upsert:
             breaker.reset("strat-1")
             mock_upsert.assert_called_once_with("strat-1", BreakerState.CLOSED, consecutive_failures=0)
-
-
-def _state(state: BreakerState, failures: int) -> dict:
-    return {"state": state, "consecutive_failures": failures,
-            "last_failure_at": None, "opened_at": None}
 
 
 @pytest.fixture
@@ -176,34 +142,29 @@ def warnings():
 class TestAlert:
     """The alert goes through the real mail module, so a wrong name fails here."""
 
-    @pytest.mark.parametrize("before", [
-        _state(BreakerState.CLOSED, 2), _state(BreakerState.HALF_OPEN, 3)])
-    def test_opening_sends_one_alert(self, breaker, mailed, before):
-        with patch.object(breaker, "get_state", return_value=before), \
-             patch.object(breaker, "_upsert"):
-            breaker.record_failure("strat-1", "no price for <spy_close>")
+    @pytest.mark.parametrize("before", [BreakerState.CLOSED, BreakerState.HALF_OPEN])
+    def test_opening_queues_one_alert_without_the_error_text(self, breaker, mailed, before):
+        with patch.object(breaker, "_count_failure", return_value=(before, 3, True)):
+            breaker.record_failure("strat-1", "postgresql://grid:hunter2@db/x refused", "OperationalError")
 
         assert len(mailed) == 1
         subject, html, plain = mailed[0]
         assert subject == "[GRID ERROR] Circuit breaker OPEN: strategy strat-1"
-        assert "no price for <spy_close>" in plain
-        assert "no price for &lt;spy_close&gt;" in html
+        assert "Last error type: OperationalError." in plain
+        assert "hunter2" not in html + plain
         assert "1 hours" in plain
         assert "/api/breaker" not in plain  # no such route exists
 
-    def test_a_failure_below_the_threshold_sends_nothing(self, breaker, mailed):
-        with patch.object(breaker, "get_state", return_value=_state(BreakerState.CLOSED, 1)), \
-             patch.object(breaker, "_upsert"):
-            breaker.record_failure("strat-1", "x")
+    @pytest.mark.parametrize("before", [BreakerState.CLOSED, BreakerState.OPEN])
+    def test_a_failure_that_does_not_open_the_breaker_sends_nothing(self, breaker, mailed, before):
+        with patch.object(breaker, "_count_failure", return_value=(before, 4, False)):
+            breaker.record_failure("strat-1", "x", "ValueError")
         assert mailed == []
 
     @pytest.mark.parametrize("mailer", [
         MagicMock(return_value=False), MagicMock(side_effect=RuntimeError("smtp down"))])
-    def test_an_unsent_alert_is_warned_about_and_the_halt_stands(
-            self, breaker, warnings, monkeypatch, mailer):
+    def test_an_alert_that_was_not_queued_is_warned_about(self, breaker, warnings, monkeypatch, mailer):
         monkeypatch.setattr("alerts.email.send_alert", mailer)
-        with patch.object(breaker, "get_state", return_value=_state(BreakerState.CLOSED, 2)), \
-             patch.object(breaker, "_upsert") as upsert:
-            breaker.record_failure("strat-1", "x")
-        assert upsert.call_args[0][1] == BreakerState.OPEN
-        assert any("alert for strategy strat-1 was not sent" in w for w in warnings)
+        with patch.object(breaker, "_count_failure", return_value=(BreakerState.CLOSED, 3, True)):
+            breaker.record_failure("strat-1", "x", "ValueError")
+        assert any("alert for strategy strat-1 was not queued" in w for w in warnings)

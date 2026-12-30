@@ -72,10 +72,11 @@ it would activate notifications, so it requires a separate delivery review.
 ## Activated since
 
 - `trading/circuit_breaker.py` (2026-12-30): a strategy breaker that opens, or
-  opens again on probation, sends one `send_alert` e-mail with severity `error`.
+  opens again on probation, queues one `send_alert` e-mail with severity `error`.
+  It names the error's type, not its text.
   It used to import a function that did not exist and hid the error, so no such
-  alert was ever sent. An alert that is not handed to the mailer is logged as a
-  warning.
+  alert was ever sent. An alert that cannot be queued is logged as a warning;
+  whether the mail server took it is in the `alerts.email` log lines.
 
 ## Verification strategy
 

@@ -2,6 +2,12 @@
   - `trading/circuit_breaker.py`: calls the existing `alerts.email.send_alert` with severity `error`; an alert that is not handed to the mailer is a warning in the log. The text no longer names `POST /api/breaker/{id}/reset`, a route that does not exist.
   - `docs/reference/EMAIL_ALERT_INVENTORY.md`: moved from the dormant paths to the active ones.
   - Effect after a merge: one e-mail each time a strategy's breaker opens, and one each time it fails on probation. Trading decisions, thresholds and the cooldown are unchanged. The jobs that run the signal executor sit in grid-api and grid-intelligence; the second needs its own activation to pick this up.
-  - No overlap with #1978 or #1980 (account-wide kill switch): neither touches these files.
+  - No overlap with #1978 or #1980 (account-wide kill switch): neither touches these lines (#1980 changes other parts of `trading/signal_executor.py`).
   - Verified: the new tests use the real mail module with only the mail thread replaced, and fail on the old code. Counts are in the pull request.
   - Left: independent review, CI, Anik's word for the merge.
+- 2026-12-30 claude, same branch, after Codex's review of 3dbcf463.
+  - One alert per opening: `record_failure` now counts under a row lock in one transaction, and only the call whose committed write moved the breaker from not OPEN to OPEN sends the alert. Two executors failing together no longer lose a count.
+  - A failure recorded while the breaker is OPEN is counted, but no longer restarts the cooldown. Thresholds, the cooldown and what opens the breaker are unchanged.
+  - The e-mail names the error's type, not its text, which can hold connection details. `trading/signal_executor.py` passes the type along (one line).
+  - Wording: the alert is queued, not delivered; `alerts.email` logs what the mail server answered.
+  - `tests/test_strategy_circuit_breaker_pg.py` (in the CI manifest) proves the count, the open state, probation and two competing executors on PostgreSQL.
