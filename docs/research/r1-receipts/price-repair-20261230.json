@@ -3,7 +3,7 @@
  "columns": ["wrong resolved_series id", "obs_date", "vintage_date", "resolved_series id served instead"],
  "run_tag": "r1-listed-prices-20261230",
  "source": "TWELVEDATA",
- "digest": "pending",
+ "digest": "11a24fc7093e633616bb78ccb2fe0759903b1d6bd835ccdc7f193f982a282558",
  "hide": {
   "gold_full": {
    "reason": "another security: these are the closes of the stock trading as GOLD (equal to Yahoo's GOLD close on all 67 days, about 1/100 of the gold future), copied from ticker_metrics_daily into the gold-futures panel; the right row for each day stays (3pacs/GRID#1084)",

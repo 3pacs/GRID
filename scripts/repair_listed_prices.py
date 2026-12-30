@@ -86,16 +86,6 @@ _ROWS_SQL = text("""
     WHERE rs.id = ANY(:ids)
     ORDER BY rs.id
 """)
-_RAW_SQL = text("SELECT id FROM raw_series WHERE id = ANY(:ids) ORDER BY id FOR SHARE")
-_LISTED_SQL = text("""
-    SELECT rs.id, fr.name AS feature, rs.feature_id, rs.obs_date, rs.vintage_date, rs.value,
-           sc.name AS source
-    FROM resolved_series rs
-    JOIN feature_registry fr ON fr.id = rs.feature_id
-    JOIN source_catalog sc ON sc.id = rs.source_priority_used
-    WHERE rs.id = ANY(:ids)
-    ORDER BY rs.id
-""")
 _RAW_SQL = text("""
     SELECT r.id, r.series_id, r.obs_date, r.value, r.pull_status, r.source_id, sc.name AS source
     FROM raw_series r
