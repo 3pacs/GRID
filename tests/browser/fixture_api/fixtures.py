@@ -2331,3 +2331,78 @@ def junction_points(scenario: str) -> dict:
     return {"junction_points": points, "layer_summaries": summaries,
             "total_layers": len(summaries), "total_junction_points": len(points),
             "provenance": _junction_provenance(scenario)}
+
+
+# ---------------------------------------------------------------------------
+# D1 research cards (api/routers/research_cards.py) — synthetic filers and moves
+# ---------------------------------------------------------------------------
+
+def _research_card_row(n: int, **over) -> dict:
+    accession = f"000099900{n}-26-00000{n}"
+    row = {
+        "card_id": f"d1-card:{accession}", "version_id": str(n) * 64, "kind": "CARD", "family": "D1-F1",
+        "items": ["2.02", "9.01"], "day0": "2026-12-17", "first_public": "2026-12-16T21:34:25.000000Z",
+        "filer_cik": f"99900{n}", "source_url": f"https://www.sec.gov/Archives/edgar/data/99900{n}/{accession}-index-headers.html",
+        "instrument_ids": [f"tiingo-perma:SYNTH{n}"],
+        "already_moved": {"state": "READ", "value": "-0.0312", "basis": "C0_OVER_P_MINUS_1_ADJUSTED_AT_D"},
+        "reasons": [], "chain": [], "contradictions": 0, "cutoff": "2026-12-18T01:16:47.586408Z", "supersedes": None,
+        "run_id": "cards-synthetic", "outcome_window_opens": "2026-12-18T14:30:00.000000Z",
+        "recorded_at": "2026-12-18T01:18:21.105345Z", "recorded_before_outcomes": True,
+    }
+    return {**row, **over}
+
+
+def research_cards(scenario: str, query: dict[str, list[str]]) -> dict:
+    """``unavailable`` is a record that does not verify; ``empty`` one with no finished run; ``partial`` a stale one."""
+    base = {"status": "ok", "available": True, "reason": None, "as_of": "2026-12-18T01:16:47.586408Z",
+            "stale": scenario == "partial", "expected_since": "2026-12-18T01:15:00+00:00", "research_only": True,
+            "files": {"first": "runs-2026-12-16.jsonl", "last": "runs-2026-12-17.jsonl", "count": 2},
+            "order": "cards are not ranked", "limit": 25, "offset": 0, "has_more": False}
+    if scenario in ("empty", "unavailable"):
+        status, reason = {"empty": ("empty", "no card run has finished yet"),
+                          "unavailable": ("record_broken", "the card record does not verify, so no card is shown")}[scenario]
+        return {**base, "status": status, "available": False, "reason": reason, "as_of": None, "stale": None,
+                "files": None, "counts": None, "entries": [], "total": None}
+    unread = {"state": "NOT_READ", "value": None, "basis": "PRICED_ONLY_FOR_AN_EVENT_READ_AT_D"}
+    rows = [_research_card_row(1), _research_card_row(2, family="D1-F2", items=["1.01"],
+                                                      already_moved={"state": "READ", "value": "0.0127", "basis": "B"}),
+            _research_card_row(3, kind="ABSTENTION", reasons=["NOT_READ_AT_D"], contradictions=1, already_moved=unread),
+            _research_card_row(4, kind="ABSTENTION", reasons=["NOT_A_D1_FAMILY"], family="OTHER", items=["8.01"],
+                               day0=None, already_moved=unread)]
+    kind, reason = (query.get("kind") or [None])[0], (query.get("reason") or [None])[0]
+    hits = [r for r in rows if kind in (None, r["kind"]) and (reason is None or reason in r["reasons"])
+            and (not query.get("contradicted") or r["contradictions"])]
+    return {**base, "entries": hits, "total": len(hits), "counts": {
+        "cards": 4, "by_kind": {"ABSTENTION": 2, "CARD": 2}, "by_family": {"D1-F1": 2, "D1-F2": 1, "OTHER": 1},
+        "by_reason": {"NOT_READ_AT_D": 1, "NOT_A_D1_FAMILY": 1}, "contradicted": 1}}
+
+
+def research_card(card_id: str, scenario: str) -> dict | None:
+    row = next((r for r in research_cards(scenario, {})["entries"] if r["card_id"] == card_id), None)
+    if row is None:
+        return None
+    held = row["kind"] == "CARD"
+    steps = ("FILING_VISIBLE", "D1_FAMILY", "SECURITY_AT_D", "DAY0_MOVE_AT_D")
+    states = ("CONFIRMED",) * 4 if held else ("CONFIRMED", "CONFIRMED", "BROKEN", "PENDING")
+    return {"status": "ok", "available": True, "research_only": True, "card": row,
+            "line": {"file": "runs-2026-12-17.jsonl", "seq": 17, "sha256": "c" * 64},
+            "versions": [{"version_id": row["version_id"], "kind": row["kind"], "cutoff": row["cutoff"],
+                          "recorded_at": row["recorded_at"], "reasons": row["reasons"]}],
+            "body": {
+                "mechanism": {"chain": [{"step": s, "state": x, "because": row["reasons"] if x == "BROKEN" else []}
+                                        for s, x in zip(steps, states, strict=True)],
+                              "counterexamples": [{"kind": "AN_8K_A_MAY_AMEND_IT", "ids": ["sec-8k:0000999009-26-000009"]}]
+                              if row["contradictions"] else []},
+                "invalidation": [
+                    {"condition": "a second version of the filing becomes visible", "state": "NOT_TRIGGERED"},
+                    {"condition": "the filing is an amendment, or an 8-K/A amends it",
+                     "state": "TRIGGERED" if row["contradictions"] else "NOT_CHECKED"}],
+                "competing_explanations": [{"explanation": "a market-wide move on day 0", "state": "NOT_CHECKED"}],
+                "observations": [{"version_id": "v1", "url": row["source_url"], "first_public": row["first_public"],
+                                  "content_sha256": "d" * 64}],
+                "inferred_links": [{"link_id": "l1", "kind": "SECURITY", "ids": row["instrument_ids"],
+                                    "known_at": "2026-12-18T01:01:18.278951Z"}],
+                "priced_in": {"value": "UNKNOWN", "basis": "NO_PIT_CONSENSUS_OR_OPTION_IMPLIED_MOVE"},
+                "freshness": {"latency_us": {"first_public_to_retrieved": 512139872, "retrieved_to_stored": 10520691,
+                                             "stored_to_link": 99954618388}},
+                "horizons": [{"label": "+5"}, {"label": "+20"}], "outcome": {"status": "PENDING"}}}

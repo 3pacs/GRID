@@ -367,6 +367,15 @@ export const routes = [
         desc: 'Hypotheses & clustering',
     },
     {
+        id: 'research-cards',
+        label: 'Research Cards',
+        icon: FileText,
+        component: './views/ResearchCards.jsx',
+        group: 'research',
+        nav: 'drawer',
+        desc: 'D1 event cards: evidence, contradictions and what was withheld',
+    },
+    {
         id: 'associations',
         label: 'Associations',
         icon: Network,
@@ -721,6 +730,7 @@ const HOMEWORK_ROUTE_IDS = new Set([
     'globe',
     'correlation-matrix',
     'discovery',
+    'research-cards',
     'associations',
     'backtest',
     'physics',

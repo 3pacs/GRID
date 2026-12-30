@@ -1479,6 +1479,16 @@ class GRIDApi {
     // Oracle
     async getOracleScoreboard() { return this._fetch('/api/v1/oracle/scoreboard'); }
     async getOracleEvidence() { return this._fetch('/api/v1/oracle/evidence'); }
+    // D1 research cards (analysis/d1_card_screen.py): read-only, never a recommendation.
+    async getResearchCards({ kind, reason, contradicted = false, limit = 50, offset = 0 } = {}) {
+        const params = new URLSearchParams({ limit, offset });
+        if (kind) params.set('kind', kind);
+        if (reason) params.set('reason', reason);
+        if (contradicted) params.set('contradicted', 'true');
+        return this._fetch(`/api/v1/research/cards?${params}`);
+    }
+    async getResearchCard(cardId) { return this._fetch(`/api/v1/research/cards/${encodeURIComponent(cardId)}`); }
+
     async getOracleForwardHealth() { return this._fetch('/api/v1/oracle/forward-health'); }
     getSpyBandFlags(signal, sessionDate) {
         const query = sessionDate ? '?session_date=' + encodeURIComponent(sessionDate) : '';
