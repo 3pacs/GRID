@@ -34,7 +34,7 @@ from scipy.special import ndtr
 from analysis.factory_options import implied_vols
 from analysis.options_eod_greeks import implied_forward
 
-VERSION = "spy-vol-panel/3"
+VERSION = "spy-vol-panel/4"
 INPUTS_SCHEMA = "spy-vol-panel-inputs/3"
 SYMBOL = "SPY"
 
@@ -47,7 +47,9 @@ DEFINITIONS: dict[str, Any] = {
         "not_accepted": "SPX, SPXW, XSP, QQQ or any index level in place of SPY",
     },
     "snapshot": {
-        "rule": "the highest-ordinal capture completed at or before the session's cash close",
+        "rule": "the closing run's own capture (closing_source) completed at or before the session's cash close; in a"
+                " session without one, the highest-ordinal capture completed by then",
+        "closing_source": "options_closing",
         "max_lead_seconds": 600, "max_spot_age_seconds": 60, "max_quote_age_seconds": 60,
         "quote_clock": "the provider's own quote time per contract; a capture without it is excluded",
     },
@@ -154,10 +156,14 @@ def scheduled_ex_dividend(day: date, calendar: Any) -> bool:
 
 
 def select_capture(captures: Sequence[Mapping[str, Any]], closes: datetime) -> Mapping[str, Any] | None:
-    """The highest-ordinal capture completed at or before ``closes``. The rule sees clocks and the batch's kind only,
-    never a quote."""
+    """The closing run's capture completed at or before ``closes``, or without one the highest-ordinal capture that was.
+
+    Other jobs capture SPY all day, and on some days one finishes between the closing run and the close. The closing run
+    is the one made for this measurement: it runs at the same time each session and only it has a longer expiry from
+    its own response. The rule sees clocks and the batch's kind only, never a quote."""
     eligible = [c for c in captures if not is_long_expiry(c) and (done := _instant(c.get("completed_at"))) is not None and done <= closes]
-    return max(eligible, key=lambda c: c["ordinal"]) if eligible else None
+    closing = [c for c in eligible if c.get("source") == DEFINITIONS["snapshot"]["closing_source"]]
+    return max(closing or eligible, key=lambda c: c["ordinal"], default=None)
 
 
 def is_long_expiry(capture: Mapping[str, Any]) -> bool:
@@ -184,7 +190,11 @@ def long_expiry_problem(extra: Mapping[str, Any], chosen: Mapping[str, Any], clo
     expiries = {c["expiry"] for c in extra["contracts"]}
     if len(expiries) != 1 or {c["right"] for c in extra["contracts"]} != {"call", "put"}:
         return "not_one_expiry_with_calls_and_puts"
-    if (date.fromisoformat(min(expiries)) - date.fromisoformat(chosen["day"])).days < DEFINITIONS["long_expiry"]["min_days"]:
+    try:
+        days_out = (date.fromisoformat(min(expiries)) - date.fromisoformat(chosen["day"])).days
+    except (TypeError, ValueError):
+        return "expiry_unreadable"
+    if days_out < DEFINITIONS["long_expiry"]["min_days"]:
         return "expiry_too_near"
     if expiries & {c["expiry"] for c in chosen["contracts"]}:
         return "expiry_already_in_the_capture"
