@@ -1,0 +1,4 @@
+- 2026-12-30 claude, branch `claude/sentiment-tests-midnight-20261230`, base origin/main. Tests only.
+  - `tests/test_sentiment_mood_only.py` fixed TODAY when the file loaded, but the scorer asks for the date on every call, so a run that crossed midnight UTC failed three tests (seen in the checks of GRID #1989).
+  - An autouse fixture now pins `sentiment_scorer._utc_today` to TODAY. With the scorer's date moved one day ahead, the old file fails exactly those three and the new one passes all 32.
+  - Left: review, then the merge thread's queue and the owner's word.
