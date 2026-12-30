@@ -39,6 +39,7 @@ _VIEWS = [
     {"name": "Agents",           "desc": "Multi-agent deliberation",         "action": "agents"},
     {"name": "Briefings",        "desc": "AI market analysis reports",       "action": "briefings"},
     {"name": "Workflows",        "desc": "Data & compute pipelines",         "action": "workflows"},
+    {"name": "Research Cards",   "desc": "D1 event evidence & abstentions",  "action": "research-cards"},
     {"name": "Pipeline Health",  "desc": "Data pipeline health & freshness", "action": "pipeline-health"},
     {"name": "System",           "desc": "Logs, config & sources",           "action": "system"},
     {"name": "Settings",         "desc": "Connection & logout",              "action": "settings"},

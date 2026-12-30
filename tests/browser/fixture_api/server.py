@@ -64,6 +64,11 @@ ROUTES: list[tuple[str, re.Pattern, callable]] = [
     ("GET", re.compile(r"^/api/v1/ten-year-portfolio/weekly$"),
      lambda m, q, s: fx.ten_year_portfolio_weekly(s)),
 
+    # D1 research cards
+    ("GET", re.compile(r"^/api/v1/research/cards$"), lambda m, q, s: fx.research_cards(s, q)),
+    ("GET", re.compile(r"^/api/v1/research/cards/(?P<card>[0-9A-Za-z:%\-]+)$"),
+     lambda m, q, s: fx.research_card(m.group("card").replace("%3A", ":"), s)),
+
     # (b) ticker investigation — note GET .../gold/stream (SSE) has NO route
     # here on purpose: TickerLookup.jsx's EventSource falls back to the four
     # GETs below on a stream error, and a 404 is exactly that trigger. See
