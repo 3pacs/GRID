@@ -1,0 +1,5 @@
+- 2026-12-30 claude, branch `claude/coingecko-day-shift-20261230`, base main. Part of #1084 (R1).
+  - Why: CoinGecko stamps a daily close 00:00 UTC of the next day. `scripts/bulk_historical_pull.py` filed it under that next day, so all 1,095 CoinGecko rows in `btc_full`, `eth_full` and `sol_full` hold the previous day's price, and most are served.
+  - Change: the script files a daily point under the day it closes and drops the live last point; the three `CG:*:close` mappings to those panels are gone, since Binance feeds them.
+  - Not changed: stored rows. Hiding the shifted ones is a separate repair that waits for the owner. The raw `CG:*:close` and `CG:*:volume` rows stored on 2026-03-26 keep their late dates; whether the volume panels are shifted too was not measured.
+  - Checked: three new tests, all failing on the old code.

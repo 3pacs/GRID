@@ -265,6 +265,21 @@ COINGECKO_COINS = {
 }
 
 
+def _completed_days(points: list[list[float]]) -> list[tuple[date, float]]:
+    """CoinGecko daily points under the UTC day they close.
+
+    A daily point is stamped 00:00 UTC and holds the price at that instant, which is the close
+    of the day before. Filing it under its own date put every price one day late (#1084). The
+    answer's last point is usually the live price at the time of the call: no close, so dropped.
+    """
+    out: list[tuple[date, float]] = []
+    for ms, value in points:
+        at = datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
+        if (at.hour, at.minute) == (0, 0):
+            out.append((at.date() - timedelta(days=1), value))
+    return out
+
+
 def pull_coingecko_bulk(engine) -> list[dict]:
     """Pull CoinGecko market data — max 365 days per call, loop for more."""
     source_id = _ensure_source(engine, "coingecko", {
@@ -318,12 +333,8 @@ def pull_coingecko_bulk(engine) -> list[dict]:
                 )
                 if resp.status_code == 200:
                     data = resp.json()
-                    for p in data.get("prices", []):
-                        obs = datetime.fromtimestamp(p[0] / 1000, tz=timezone.utc).date()
-                        all_prices.append((obs, p[1]))
-                    for v in data.get("total_volumes", []):
-                        obs = datetime.fromtimestamp(v[0] / 1000, tz=timezone.utc).date()
-                        all_volumes.append((obs, v[1]))
+                    all_prices += _completed_days(data.get("prices", []))
+                    all_volumes += _completed_days(data.get("total_volumes", []))
                 elif resp.status_code == 429:
                     log.warning("CoinGecko rate limited, sleeping 60s...")
                     time.sleep(60)
