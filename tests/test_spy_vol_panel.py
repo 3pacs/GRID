@@ -515,6 +515,18 @@ def test_a_later_capture_by_another_job_does_not_replace_the_closing_run():
         assert only_row(inputs(captures=held))["lead_seconds"] == 207
 
 
+@pytest.mark.parametrize("change,reason", [
+    ({"registered_at": "2026-12-07T21:00:01+00:00"}, "registered_after_window_start"),
+    ({"spot": None}, "spot_missing"),
+])
+def test_a_refused_closing_run_is_not_replaced_by_a_better_capture(change, reason):
+    main = capture(DAY, ordinal=5)
+    other = {**capture(DAY, ordinal=9, batch="other", lead=207), "source": "oracle_forward"}
+    assert only_row(inputs(captures=[other]))["reason"] is None         # usable by itself
+    row = only_row(inputs(captures=[longer(main), {**main, **change}, other]))
+    assert (row["reason"], row["implied"], row["features_known_at"], row["long_expiry"]) == (reason, None, None, None)
+
+
 def test_an_unreadable_expiry_costs_only_the_longer_expiry():
     main = capture(DAY)
     held = longer(main)
