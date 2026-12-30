@@ -129,6 +129,10 @@ _PUT_CALL_DELAY: float = 0.3
 PUT_CALL_WRITER_LOCK_KEY: str = "ingestion.altdata.cboe_indices.put_call_pages"
 _PUT_CALL_WRITER_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 _PUT_CALL_LOCK_TIMEOUT = text("SET LOCAL lock_timeout = '60s'")
+# The index files have the same race: grid-hermes and grid-scheduler both call
+# pull_index. One lock per series, taken the same way before the stored dates
+# are read.
+INDEX_WRITER_LOCK_PREFIX: str = "ingestion.altdata.cboe_indices.index:"
 
 _HEADERS: dict[str, str] = {
     # CBOE's CDN returns 403 for generic bot User-Agents. A mainstream
@@ -517,6 +521,9 @@ class CBOEIndicesPuller(BasePuller):
                 start_date = max(start_date, cutoff)
 
             with self.engine.begin() as conn:
+                # After the download, so no transaction waits on the network.
+                conn.execute(_PUT_CALL_LOCK_TIMEOUT)
+                conn.execute(_PUT_CALL_WRITER_LOCK, {"key": INDEX_WRITER_LOCK_PREFIX + feature_name})
                 # One set lookup for the whole window. The previous per-row
                 # ``_row_exists`` check only looked back one hour, so every
                 # daily run re-inserted the full CSV history (vvix: 553,970
