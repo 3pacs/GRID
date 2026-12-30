@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import types
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any
 
 from loguru import logger as log
@@ -17,7 +17,13 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from ingestion.altdata.fed_liquidity import RRPONTSYD_TO_MILLIONS
+from store.availability import DatedReading, dated_reading
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
+
+# Oldest SPY options row each state may use, in calendar days. Days captured from
+# Schwab are hidden from these reads, so the newest visible row can be weeks old.
+PUT_CALL_MAX_AGE_DAYS = 5   # as intelligence/sentiment_scorer.py: covers a long weekend
+MAX_PAIN_MAX_AGE_DAYS = 4   # tied to a near expiry: Friday's row lasts through a holiday Monday
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -508,17 +514,43 @@ def _get_fed_liquidity_state(engine: Engine) -> dict[str, Any]:
         return {"direction": NEUTRAL, "value": None, "detail": f"Error: {exc}"}
 
 
+def _utc_today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def _unused_options_state(name: str, reading: DatedReading, max_age_days: int) -> dict[str, Any]:
+    """A missing, invalid or old options row is not a current direction: no value, so no vote."""
+    why = {
+        "missing": f"the newest row, from {reading.as_of}, has none",
+        "invalid": f"the newest row, from {reading.as_of}, holds an impossible value",
+        "stale": f"the newest usable reading is from {reading.as_of}, more than {max_age_days} days old",
+    }[reading.status]
+    return {
+        "direction": NEUTRAL,
+        "value": None,
+        "status": reading.status,
+        "as_of": reading.as_of.isoformat() if reading.as_of else None,
+        "detail": f"{name} not used: {why}",
+    }
+
+
 def _get_dealer_gamma_state(engine: Engine) -> dict[str, Any]:
-    """Fetch SPY GEX regime from options_daily_signals."""
+    """SPY put/call ratio from options_daily_signals; no value once it is too old."""
     try:
+        today = _utc_today()
         with engine.connect() as conn:
             row = conn.execute(visible_sql("""
-                SELECT put_call_ratio, spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-                WHERE ticker = 'SPY' AND signal_date <= CURRENT_DATE
+                SELECT put_call_ratio, signal_date FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
+                WHERE ticker = 'SPY' AND signal_date <= :today
                 ORDER BY signal_date DESC LIMIT 1
-            """)).fetchone()
-            if row and row[0]:
-                pcr = float(row[0])
+            """), {"today": today}).fetchone()
+            if row:
+                # The puller stores NULL when there is no call open interest, so 0 is a measured ratio.
+                reading = dated_reading(row[0], row[1], stale_after_days=PUT_CALL_MAX_AGE_DAYS,
+                                        today=today, allow_zero=True)
+                if reading.value is None:
+                    return _unused_options_state("SPY PCR", reading, PUT_CALL_MAX_AGE_DAYS)
+                pcr = reading.value
                 if pcr < 0.7:
                     direction = BULLISH
                 elif pcr > 1.3:
@@ -529,6 +561,7 @@ def _get_dealer_gamma_state(engine: Engine) -> dict[str, Any]:
                 return {
                     "direction": direction,
                     "value": pcr,
+                    "as_of": reading.as_of.isoformat(),
                     "detail": f"SPY PCR: {pcr:.2f} ({pcr_label})",
                 }
     except Exception as exc:
@@ -537,17 +570,25 @@ def _get_dealer_gamma_state(engine: Engine) -> dict[str, Any]:
 
 
 def _get_vanna_charm_state(engine: Engine) -> dict[str, Any]:
-    """Assess vanna/charm pressure from max pain vs spot."""
+    """Assess vanna/charm pressure from max pain vs spot; no value once the row is too old."""
     try:
+        today = _utc_today()
         with engine.connect() as conn:
             row = conn.execute(visible_sql("""
                 SELECT max_pain, spot_price, signal_date FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
                 WHERE ticker = 'SPY' AND max_pain IS NOT NULL AND spot_price > 0
-                AND signal_date <= CURRENT_DATE
+                AND signal_date <= :today
                 ORDER BY signal_date DESC LIMIT 1
-            """)).fetchone()
+            """), {"today": today}).fetchone()
             if row:
-                mp, spot, _sig_date = float(row[0]), float(row[1]), row[2]
+                mp_reading, spot_reading = (
+                    dated_reading(v, row[2], stale_after_days=MAX_PAIN_MAX_AGE_DAYS, today=today, allow_zero=False)
+                    for v in (row[0], row[1])
+                )
+                for name, reading in (("SPY max pain", mp_reading), ("SPY max pain (spot price)", spot_reading)):
+                    if reading.value is None:
+                        return _unused_options_state(name, reading, MAX_PAIN_MAX_AGE_DAYS)
+                mp, spot = mp_reading.value, spot_reading.value
                 gap_pct = (spot - mp) / spot * 100
                 if gap_pct > 1.5:
                     direction = BEARISH  # Spot above max pain, charm pulls down
@@ -560,6 +601,7 @@ def _get_vanna_charm_state(engine: Engine) -> dict[str, Any]:
                     "value": round(gap_pct, 2),
                     "max_pain": mp,
                     "spot": spot,
+                    "as_of": mp_reading.as_of.isoformat(),
                     "detail": f"Spot {gap_pct:+.1f}% from max pain ${mp:.0f}",
                 }
     except Exception as exc:

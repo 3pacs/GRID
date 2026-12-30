@@ -124,7 +124,7 @@ def _run(tmp_path, *, states, healthy=True, cwd=None, sha=_EXPECTED_SHA):
 
     results = [sh(_step("restart grid-coordinator")["run"])]
     if results[0].returncode == 0 and output.read_text().splitlines()[-1:] == ["verify=true"]:
-        verify = _step("verify grid-coordinator")["run"].replace("${{ github.sha }}", _EXPECTED_SHA)
+        verify = _step("verify grid-coordinator")["run"].replace("$RELEASE_SHA", _EXPECTED_SHA)
         results.append(sh(verify))
     state = json.loads(state_path.read_text())
     state["results"] = results

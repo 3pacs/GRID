@@ -51,7 +51,13 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from ingestion.altdata.fed_liquidity import RRPONTSYD_TO_MILLIONS
+from store.availability import DatedReading, dated_reading
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
+
+# Oldest options row the map may show as current, in calendar days before its
+# as_of. Days captured from Schwab are hidden from the map, so the newest visible
+# row can be weeks old. Same limit as intelligence/sentiment_scorer.py.
+PUT_CALL_MAX_AGE_DAYS = 5
 
 
 # ── Global Central Banks Registry ─────────────────────────────────────
@@ -462,20 +468,45 @@ def _compute_bs_change(
     return None, "estimated"
 
 
-def _get_put_call_ratio(engine: Engine, ticker: str) -> str | None:
-    """Get the current GEX regime for a ticker from options_daily_signals."""
+def _latest_put_call(engine: Engine, ticker: str, as_of: date | None = None) -> DatedReading | None:
+    """Newest visible put/call ratio at or before ``as_of`` (default: the UTC day); None when no row.
+
+    Never a Schwab-captured day: the money-flow map is served to every viewer.
+    ``value`` is set only when the ratio is valid and recent enough to show as current.
+    """
+    today = as_of or datetime.now(timezone.utc).date()
     try:
         with engine.connect() as conn:
             row = conn.execute(visible_sql("""
-                SELECT put_call_ratio FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-                WHERE ticker = :t AND signal_date <= CURRENT_DATE
+                SELECT put_call_ratio, signal_date FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
+                WHERE ticker = :t AND signal_date <= :as_of
                 ORDER BY signal_date DESC LIMIT 1
-            """), {"t": ticker}).fetchone()
-            if row and row[0]:
-                return str(row[0])
+            """), {"t": ticker, "as_of": today}).fetchone()
+        if row:
+            # The puller stores NULL when there is no call open interest, so 0 is a measured ratio.
+            return dated_reading(row[0], row[1], stale_after_days=PUT_CALL_MAX_AGE_DAYS, today=today, allow_zero=True)
     except Exception as exc:
         log.debug("MoneyFlow: PCR query failed for {t}: {e}", t=ticker, e=str(exc))
     return None
+
+
+def _put_call_text(reading: DatedReading | None) -> str | None:
+    return None if reading is None or reading.value is None else str(reading.value)
+
+
+def _get_put_call_ratio(engine: Engine, ticker: str, as_of: date | None = None) -> str | None:
+    """Current put/call ratio for a ticker; None when missing, invalid or too old."""
+    return _put_call_text(_latest_put_call(engine, ticker, as_of))
+
+
+def _put_call_metrics(metric: str, value: str | None, reading: DatedReading | None) -> dict[str, Any]:
+    """One node's put/call metric, all from one ``reading``: the value, or why there is none and its date."""
+    if reading is None:
+        return {}
+    if value is not None:
+        return {metric: value}
+    return {metric + "_status": reading.status,
+            metric + "_as_of": reading.as_of.isoformat() if reading.as_of else None}
 
 
 def _get_dark_pool_signal(engine: Engine, ticker: str) -> str | None:
@@ -555,36 +586,25 @@ def _get_congressional_signal(engine: Engine, ticker: str) -> str | None:
     return None
 
 
-def _get_whale_flow(engine: Engine, ticker: str, as_of: date | None = None) -> str | None:
-    """Infer whale flow from options daily signals (put/call ratio).
+def _whale_flow_label(reading: DatedReading | None) -> str | None:
+    """A put/call-ratio proxy: no whale transaction is observed."""
+    if reading is None or reading.value is None:
+        return None
+    pcr = reading.value
+    if pcr < 0.5:
+        return "call_heavy"
+    elif pcr < 0.8:
+        return "slightly_bullish"
+    elif pcr > 1.5:
+        return "put_heavy"
+    elif pcr > 1.2:
+        return "slightly_bearish"
+    return "neutral"
 
-    Reads ``put_call_ratio`` (the column is not ``pcr``; until 2026-11-21 this
-    read failed on PostgreSQL and the layer never showed a whale flow) on the
-    latest signal day at or before ``as_of`` (today when not given), never a
-    Schwab-captured day: the money-flow map is served to every viewer.
-    """
-    try:
-        with engine.connect() as conn:
-            row = conn.execute(visible_sql("""
-                SELECT put_call_ratio, total_volume FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-                WHERE ticker = :t AND signal_date <= :as_of
-                ORDER BY signal_date DESC LIMIT 1
-            """), {"t": ticker, "as_of": as_of or date.today()}).fetchone()
-            if row:
-                pcr = float(row[0]) if row[0] is not None else None
-                if pcr is not None:
-                    if pcr < 0.5:
-                        return "call_heavy"
-                    elif pcr < 0.8:
-                        return "slightly_bullish"
-                    elif pcr > 1.5:
-                        return "put_heavy"
-                    elif pcr > 1.2:
-                        return "slightly_bearish"
-                    return "neutral"
-    except Exception as exc:
-        log.debug("MoneyFlow: whale flow query failed for {t}: {e}", t=ticker, e=str(exc))
-    return None
+
+def _get_whale_flow(engine: Engine, ticker: str, as_of: date | None = None) -> str | None:
+    """Whale-flow proxy from the put/call ratio; None when missing, invalid or too old."""
+    return _whale_flow_label(_latest_put_call(engine, ticker, as_of))
 
 
 # ── Layer Builders ─────────────────────────────────────────────────────
@@ -860,7 +880,7 @@ def _build_markets_layer(engine: Engine, as_of: date) -> dict:
     for market_id, ticker in MARKET_TICKERS.items():
         price = _get_price(engine, ticker, as_of)
         change_1m = _get_price_change(engine, ticker, 30, as_of)
-        gex = _get_put_call_ratio(engine, ticker) if market_id == "equities" else None
+        pcr = _latest_put_call(engine, ticker, as_of) if market_id == "equities" else None
         dp = _get_dark_pool_signal(engine, ticker) if market_id == "equities" else None
 
         label_map = {
@@ -875,8 +895,7 @@ def _build_markets_layer(engine: Engine, as_of: date) -> dict:
             "price": price,
             "price_change_1m": change_1m,
         }
-        if gex:
-            metrics["put_call_ratio"] = gex
+        metrics.update(_put_call_metrics("put_call_ratio", _put_call_text(pcr), pcr))
         if dp:
             metrics["dark_pool_signal"] = dp
 
@@ -909,7 +928,7 @@ def _build_sectors_layer(engine: Engine, as_of: date) -> dict:
         insider = _get_insider_signal(engine, etf)
         congress = _get_congressional_signal(engine, etf)
         dp = _get_dark_pool_signal(engine, etf)
-        whale = _get_whale_flow(engine, etf, as_of)
+        pcr = _latest_put_call(engine, etf, as_of)
 
         # Short sector id
         sector_id = sector_name.lower().replace(" ", "_")
@@ -924,8 +943,9 @@ def _build_sectors_layer(engine: Engine, as_of: date) -> dict:
             metrics["congressional_signal"] = congress
         if dp:
             metrics["dark_pool"] = dp
+        whale = _put_call_metrics("whale_flow", _whale_flow_label(pcr), pcr)
         if whale:
-            metrics["whale_flow"] = whale
+            metrics.update(whale, whale_flow_basis="put_call_ratio_proxy")
 
         # Overlay real dollar flow data from flow_aggregator
         sf = sector_flows.get(sector_name)
