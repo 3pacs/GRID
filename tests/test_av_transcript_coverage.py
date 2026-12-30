@@ -336,8 +336,32 @@ def test_verified_period_query_uses_existing_sources_and_parameters(puller):
     ("Welcome to the First Quarter 2027 Earnings Call.", False),                    # not earlier: kept
     ("Welcome to the earnings call for the quarter ended June 27, 2026.", False),   # names no quarter
     ("Thank you all for joining. " * 60 + "We lapped Q3 of 2025.", False),          # a comparison, far in
+    # The first quarter named decides, whichever way it is written; a later one is a comparison.
+    ("Welcome to our third quarter earnings call. Comparisons are to the third quarter of 2025.", False),
+    ("Welcome to the third quarter ended September 30, 2026. Sales rose from Q3 2025.", False),
+    ("Welcome to the Fiscal 2026 Third Quarter call. Sales rose from the third quarter of 2025.", False),
+    ("Welcome to the Q3 FY26 call. Sales rose from Q3 2025.", False),
+    ("Welcome to the 3Q26 call. Sales rose from 3Q25.", False),
+    ("Welcome to the Q3 '26 call. Sales rose from Q3 '25.", False),
+    ("On December 15, 2025, our third quarter fiscal 2026 call.", False),           # a date is not a fiscal year
+    ("On December 15, 2025 third quarter results were released.", False),
+    ("Welcome to the Fiscal Year 2025 Third Quarter call.", True),
+    ("Welcome to the Q3 FY25 call.", True),
+    ("Welcome to the 3Q25 call.", True),
+    ("Welcome to the Q3 '25 call.", True),
     ("", False),
 ])
 def test_an_opening_that_names_an_earlier_quarter(opening, earlier):
     from ingestion.transcript_versions import names_earlier_quarter
     assert names_earlier_quarter("2026Q3", opening) is earlier
+
+
+def test_a_refused_answer_is_counted_and_not_stored(puller, monkeypatch):
+    plans, counts = setup_plans(puller, monkeypatch)
+    upsert = MagicMock()
+    monkeypatch.setattr(puller, "_upsert_event", upsert)
+    monkeypatch.setattr(puller, "fetch_av_transcript", lambda t, q: {
+        "symbol": t, "quarter": q, "transcript": [{"content": "Welcome to the Third Quarter 2019 Earnings Call."}]})
+    calls, inserted = puller._pull_planned_transcripts(plans, counts, {})
+    assert calls > 0 and inserted == 0 and puller._av_earlier_call == calls
+    upsert.assert_not_called()

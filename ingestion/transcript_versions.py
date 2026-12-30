@@ -32,8 +32,10 @@ VERIFIED_BASIS = "matched_sec_filing_not_call_date"
 
 _ORDINALS = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4}
 _NAMED_QUARTER = re.compile(
-    r"\b(?:(first|second|third|fourth|1st|2nd|3rd|4th)[\s-]+(?:fiscal\s+)?quarter|q([1-4]))\b"
-    r"(?:\s+(?:and|full|fiscal|year|of|for|the|our|results|earnings))*[\s,]*(?:fy\s?)?(20\d\d)\b", re.I)
+    r"\b(?:(?:fiscal\s+(?:year\s+)?|fy\s?)(?P<before>20\d\d|\d\d)[\s,]+)?"
+    r"(?:(?P<word>first|second|third|fourth|1st|2nd|3rd|4th)[\s-]+(?:fiscal\s+)?quarter|q(?P<q>[1-4])|(?P<n>[1-4])q)"
+    r"(?:(?:\s+(?:and|full|fiscal|year|of|for|the|our|results|earnings))*[\s,]*(?:fy\s?)?(?P<after>20\d\d)\b"
+    r"|\s*(?:(?:of\s+)?fy\s?|')(?P<short>\d\d)\b|(?<=q)(?P<tight>\d\d)\b)?", re.I)
 
 
 def names_earlier_quarter(quarter: str, full_text: str) -> bool:
@@ -41,15 +43,15 @@ def names_earlier_quarter(quarter: str, full_text: str) -> bool:
 
     The provider can answer with last year's call under the label asked for: on 2026-11-24 it gave
     Home Depot's "Third Quarter 2025" call for 2026Q3. Only the first quarter named in the first
-    1,500 characters counts, because later ones are comparisons. On the 336 transcripts stored by
-    2026-12-30 that found two wrong calls and no false one. An opening that names no quarter
-    proves nothing and gives False.
+    1,500 characters counts, because later ones are comparisons. If it comes without a fiscal year,
+    or no quarter is named, the opening proves nothing and the answer is False.
     """
     named = _NAMED_QUARTER.search(full_text[:1500])
-    if named is None:
+    year = named and (named["after"] or named["short"] or named["tight"] or named["before"])
+    if not year:
         return False
-    number = _ORDINALS[named[1].lower()] if named[1] else int(named[2])
-    return f"{named[3]}Q{number}" < quarter
+    number = _ORDINALS[named["word"].lower()] if named["word"] else int(named["q"] or named["n"])
+    return f"20{year[-2:]}Q{number}" < quarter
 
 
 def sha256_text(value: str) -> str:
