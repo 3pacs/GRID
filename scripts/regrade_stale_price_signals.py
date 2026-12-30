@@ -11,9 +11,10 @@ A row is touched only when all of this holds:
 - its grade is CORRECT or WRONG and was written before ``--fix-live-at``;
 - the old lookup, rebuilt from the stored rows, prices a leg more than ``OPTIONS_MAX_AGE_DAYS`` old;
 - those old prices reproduce the stored return within 0.01 points, so the old price is what graded it;
-- both days have a public ``YF:{ticker}:close`` no more than ``OPTIONS_MAX_AGE_DAYS`` old. The series holds
-  Yahoo's and Tiingo's pulls; where the two differ by more than ``SOURCE_TOLERANCE`` on a day a leg would use,
-  the stored grade stays (an earlier close does not stand in);
+- both days have their own completed public close: the close of the NYSE session the day names (that day, or the
+  session before a weekend or holiday), received after that session ended. Tiingo must hold it and every stored
+  capture, Yahoo's included, must agree (``read_completed_closes_on_basis``). An earlier session never stands in.
+  This is #1601's rule for new grades, so regraded and new grades are priced alike;
 - no recorded split and no split-sized jump lies between those closes, and a price from the signal itself is on the same basis
   as that day's close.
 Anything else keeps its stored grade and is counted by reason. ``rescore_source_type`` is not used: it
@@ -63,7 +64,10 @@ if __name__ == "__main__" and importlib.util.find_spec("config") is None:
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
+from evaluation.prices import us_listed_close_boundary
+from evaluation.realized_outcomes import yf_symbol
 from ingestion.altdata.quiverquant_identity import is_calendar_dated_leftover
+from ingestion.market_calendar import is_market_open
 from intelligence.trust_scorer import (
     QQ_GOV_CONTRACTS,
     EVALUATION_WINDOWS,
@@ -71,7 +75,7 @@ from intelligence.trust_scorer import (
     _extract_price,
     _infer_signal_direction,
 )
-from store.observations import read_splits, read_window
+from store.observations import read_completed_closes_on_basis, read_splits
 from store.options_age import OPTIONS_MAX_AGE_DAYS
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
@@ -79,7 +83,7 @@ RETURN_TOLERANCE = 0.01
 SPLIT_JUMP = 1.4       # two neighbouring closes this far apart are treated as a split, not a move
 BASIS_RATIO = 1.25     # a signal's own price this far from that day's close is on another basis
 CLOSE_SOURCES = ("yfinance", "TIINGO")
-SOURCE_TOLERANCE = 0.005
+SESSION_MAX_GAP_DAYS = 4       # a weekend and a holiday, as in #1601
 BATCH = 5_000
 NOT_JUDGED = ("not_affected", "not_trust_evidence", "no_scoring_time")
 FIELDS = ("id", "source_type", "ticker", "signal_date", "signal_hash", "old_outcome", "old_return", "old_scored_at",
@@ -117,28 +121,34 @@ class Series:
 
     days: list[date]
     values: list[float]
-    splits: tuple[date, ...] = ()
-    disputed: tuple[date, ...] = ()    # the sources disagree, so the day has no value
-
     def on_or_before(self, day: date) -> tuple[date, float] | None:
         i = bisect.bisect_right(self.days, day)
         return (self.days[i - 1], self.values[i - 1]) if i else None
 
-    def recent(self, day: date) -> tuple[date, float] | None:
-        found = self.on_or_before(day)
-        return found if found and (day - found[0]).days <= OPTIONS_MAX_AGE_DAYS else None
 
-    def disputed_for(self, day: date) -> bool:
-        """A disputed day is newer than the close ``recent`` would give, and within the age limit."""
-        found = self.recent(day)
-        after = found[0] if found else day - timedelta(days=OPTIONS_MAX_AGE_DAYS + 1)
-        return any(after < d <= day for d in self.disputed)
+@dataclass(frozen=True)
+class Closes:
+    """The completed public closes of one ticker."""
+
+    usable: dict[date, float]
+    refused: dict[date, str]    # a close is on record but can't be used: the reason
+    splits: tuple[date, ...]
+
+    def named_by(self, day: date) -> tuple[date, float] | str:
+        """The close of the session ``day`` names, or why there is none."""
+        for back in range(SESSION_MAX_GAP_DAYS + 1):
+            session = day - timedelta(days=back)
+            if is_market_open(session):
+                if session in self.usable:
+                    return session, self.usable[session]
+                return self.refused.get(session, "no_completed_close")
+        return "no_completed_close"
 
     def split_between(self, start: date, end: date) -> bool:
         return any(start < day <= end for day in self.splits)
 
     def jumps_between(self, start: date, end: date) -> bool:
-        part = self.values[bisect.bisect_left(self.days, start):bisect.bisect_right(self.days, end)]
+        part = [self.usable[d] for d in sorted(self.usable) if start <= d <= end]
         return any(max(a, b) / min(a, b) >= SPLIT_JUMP for a, b in zip(part, part[1:]))
 
 
@@ -183,11 +193,9 @@ def judge(row: dict[str, Any], spots: Series, closes: Any) -> tuple[str, dict[st
     if direction == "unknown":
         return "direction_unknown", None
     series = closes()
-    if series.disputed_for(signal_day) or series.disputed_for(eval_day):
-        return "sources_disagree", None
-    start, end = series.recent(signal_day), series.recent(eval_day)
-    if start is None or end is None:
-        return "no_public_close", None
+    start, end = series.named_by(signal_day), series.named_by(eval_day)
+    if isinstance(start, str) or isinstance(end, str):
+        return (start if isinstance(start, str) else str(end)), None
     if series.split_between(start[0], end[0]):
         return "recorded_split", None
     if series.jumps_between(start[0], end[0]):
@@ -211,17 +219,18 @@ def judge(row: dict[str, Any], spots: Series, closes: Any) -> tuple[str, dict[st
     }
 
 
-def _closes(conn: Connection, ticker: str, first: date, last: date) -> Series:
-    """The public closes of ``[first - limit, last]``, one a day, and the recorded split days."""
-    found: dict[date, list[float]] = defaultdict(list)
-    for source in CLOSE_SOURCES:
-        for o in read_window(conn, f"YF:{ticker}:close", source=source,
-                             start=first - timedelta(days=OPTIONS_MAX_AGE_DAYS), as_of=last):
-            if o.value is not None and _is_price(float(o.value)):
-                found[_day(o.obs_date)].append(float(o.value))
-    days = [d for d in sorted(found) if max(found[d]) / min(found[d]) - 1 <= SOURCE_TOLERANCE]
-    splits = tuple(e.effective_date for e in read_splits(conn, ticker))
-    return Series(days, [found[d][0] for d in days], splits, tuple(sorted(set(found) - set(days))))
+def _closes(conn: Connection, ticker: str, first: date, last: date) -> Closes:
+    """The completed closes, as traded, of the sessions named by ``[first, last]``, and the recorded split days."""
+    symbol = yf_symbol(ticker.strip().upper()).replace(".", "-")
+    if symbol.endswith("-USD"):
+        return Closes({}, {}, ())    # trades every day; a New York session is not its close
+    found = read_completed_closes_on_basis(
+        conn, symbol, start=first - timedelta(days=SESSION_MAX_GAP_DAYS), end=last, boundary=us_listed_close_boundary,
+        sources=CLOSE_SOURCES, as_of_ts=datetime.now(timezone.utc), basis_date=None)
+    return Closes(
+        {d: c.value for d, c in found.items() if c.usable},
+        {d: "closes_disagree" if c.ambiguous else "only_yahoo_close" for d, c in found.items() if not c.usable},
+        tuple(e.effective_date for e in read_splits(conn, symbol)))
 
 
 def _digest(changes: list[dict[str, Any]], fix_live_at: datetime) -> str:
@@ -246,9 +255,9 @@ def plan(conn: Connection, fix_live_at: datetime) -> tuple[list[dict[str, Any]],
         if not rows:
             continue
         days = [_day(r["signal_date"]) for r in rows]
-        cache: list[Series] = []
+        cache: list[Closes] = []
 
-        def closes(_t: str = ticker, _d: list[date] = days, _c: list[Series] = cache) -> Series:
+        def closes(_t: str = ticker, _d: list[date] = days, _c: list[Closes] = cache) -> Closes:
             if not _c:
                 longest = max(EVALUATION_WINDOWS.values())
                 _c.append(_closes(conn, _t, min(_d), max(_d) + timedelta(days=longest)))

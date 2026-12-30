@@ -6,6 +6,7 @@ PostgreSQL contract" step, which fails on a skip.
 
 from __future__ import annotations
 
+import csv
 import gzip
 import json
 import os
@@ -15,7 +16,7 @@ import pytest
 from sqlalchemy import text
 
 from scripts import regrade_stale_price_signals as regrade
-from tests.test_options_column_reads import PUBLIC_DAY, _block, _close, db  # noqa: F401
+from tests.test_options_column_reads import PUBLIC_DAY, SOURCES, _block, _close, db  # noqa: F401
 
 pytestmark = pytest.mark.parametrize("db", ["pg"], indirect=True)
 SIGNAL_DAY = PUBLIC_DAY + timedelta(days=10)    # both legs then fall on the old public day (spot 600)
@@ -28,8 +29,8 @@ def graded(db):  # noqa: F811
     ddl = _block("CREATE TABLE IF NOT EXISTS signal_sources (", "\n);")
     with db.begin() as conn:
         conn.execute(text(ddl))
-        for offset in range(-3, 14):
-            _close(conn, "YF:SPY:close", "yfinance", SIGNAL_DAY + timedelta(days=offset), 500.0 + 3 * offset)
+        for offset in range(-3, 16):
+            _close(conn, "YF:SPY:close", "TIINGO", SIGNAL_DAY + timedelta(days=offset), 500.0 + 3 * offset)
     return db
 
 
@@ -93,7 +94,7 @@ def test_apply_changes_the_affected_grade_and_undo_restores_it(graded, tmp_path)
      "regrade"),
     ({"source": "insider", "value": '{"direction": "buy", "price": 300}', "ret": "100"},
      "signal_price_on_another_basis"),
-    ({"day": SIGNAL_DAY + timedelta(days=60)}, "no_public_close"),
+    ({"day": SIGNAL_DAY + timedelta(days=60)}, "no_completed_close"),
     ({"at": None}, "no_scoring_time"),
     ({"ret": "NaN"}, "old_price_does_not_reproduce_the_grade"),
     ({"source": "insider", "value": '{"direction": "buy", "price": "NaN"}'}, None),
@@ -133,23 +134,41 @@ def test_a_recorded_split_too_small_to_look_like_one_keeps_the_stored_grade(grad
 
 
 @pytest.mark.parametrize(("offset", "factor", "reason"), [
-    (7, 1.0005, "regrade"),             # both sources report the session: agreement is enough
-    (7, 1.02, "sources_disagree"),      # the day before must not stand in for the last day
-    (0, 1.02, "sources_disagree"),
-    (3, 1.02, "regrade"),               # neither leg uses that day
+    (7, 1.0001, "regrade"),             # every capture of the session agrees
+    (7, 1.002, "closes_disagree"),      # the day before must not stand in for the last day
+    (0, 1.002, "closes_disagree"),
+    (3, 1.002, "regrade"),              # neither leg uses that day
 ])
-def test_closes_held_from_two_sources(graded, offset, factor, reason) -> None:
+def test_every_capture_of_a_close_must_agree(graded, offset, factor, reason) -> None:
     _add(graded, 1)
     with graded.begin() as conn:
-        _close(conn, "YF:SPY:close", "TIINGO", SIGNAL_DAY + timedelta(days=offset), (500.0 + 3 * offset) * factor)
+        _close(conn, "YF:SPY:close", "yfinance", SIGNAL_DAY + timedelta(days=offset), (500.0 + 3 * offset) * factor)
     assert regrade.run(graded, fix_live_at=FIXED)[0]["reasons"] == {reason: 1}
 
 
-def test_a_day_only_tiingo_holds_is_used(graded) -> None:
+@pytest.mark.parametrize(("sql", "reason"), [
+    ("DELETE FROM raw_series WHERE obs_date = :d", "no_completed_close"),            # the day before is on record
+    ("UPDATE raw_series SET pull_timestamp = pull_timestamp - interval '6 hours' WHERE obs_date = :d",
+     "no_completed_close"),                                                          # taken before the close
+    ("UPDATE raw_series SET source_id = :yahoo WHERE obs_date = :d", "only_yahoo_close"),
+])
+def test_only_the_days_own_completed_close_is_used(graded, sql, reason) -> None:
     _add(graded, 1)
     with graded.begin() as conn:
-        conn.execute(text("UPDATE raw_series SET source_id = 1"))
-    assert regrade.run(graded, fix_live_at=FIXED)[0]["reasons"] == {"regrade": 1}
+        params = {"d": SIGNAL_DAY + timedelta(days=7)} | ({"yahoo": SOURCES["yfinance"]} if ":yahoo" in sql else {})
+        conn.execute(text(sql), params)
+    assert regrade.run(graded, fix_live_at=FIXED)[0]["reasons"] == {reason: 1}
+
+
+def test_a_weekend_day_uses_the_session_before_it(graded, tmp_path) -> None:
+    saturday = SIGNAL_DAY + timedelta(days=(5 - SIGNAL_DAY.weekday()) % 7)
+    _add(graded, 1, day=saturday)
+    path = str(tmp_path / "e.gz")
+    assert regrade.run(graded, fix_live_at=FIXED, evidence=path)[0]["reasons"] == {"regrade": 1}
+    with gzip.open(path, "rt") as fh:
+        row = next(csv.DictReader(fh))
+    assert row["entry_day"] == (saturday - timedelta(days=1)).isoformat()
+    assert row["eval_day"] == (saturday + timedelta(days=6)).isoformat()
 
 
 def test_nothing_is_written_while_new_grades_still_use_an_old_price(graded, tmp_path) -> None:
