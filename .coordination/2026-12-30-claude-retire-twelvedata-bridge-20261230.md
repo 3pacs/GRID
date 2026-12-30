@@ -1,0 +1,5 @@
+- 2026-12-30 claude, branch `claude/retire-twelvedata-bridge-20261230`, base origin/main aef5615f2. Refs #1084 (R1). Pull request only; no stored row, service or timer touched. The merge needs Codex and Anik's own word.
+  - Defect: `scripts/backfill_resolved_series_from_ticker_metrics.sql` (daily, 06:30 UTC on grid-svr) copies unadjusted Twelve Data closes into equity `_full` panels, which hold adjusted closes. 285 such rows sit in hon_full and mmm_full. A new panel, or one that falls behind, would receive more.
+  - Change: the file is a read-only no-op, kept because the unit runs it by name. Its test now checks that it writes nothing.
+  - Measured read-only on griddb, 2026-12-30: the runs of 12-26 to 12-29 copied 0 rows, no panel depends on this source alone, and Twelve Data was retired on 2026-12-06.
+  - Left: review, CI, Anik's word; then the timer can be disabled (`deploy/systemd/retired-20261230/README.md`). The 285 rows stay until Anik answers on repairing stored prices.

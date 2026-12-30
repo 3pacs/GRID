@@ -258,7 +258,8 @@ calls. Every run tags each payload with a `provenance` block (release SHA,
 as-of date, vintage policy, gate result, stale inputs it excluded).
 
 Schedule: 10:45 UTC daily (`OnCalendar`, `Persistent=true`) — after
-`grid-resolved-series-backfill.timer` (06:30 UTC) and clear of the nightly
+`grid-resolved-series-backfill.timer` (06:30 UTC; writes nothing since
+2026-12-30, see `retired-20261230/`) and clear of the nightly
 encrypted Postgres backup window (`grid-pg-backup.timer` fires 03:30 UTC
 and recent runs have taken until roughly 10:05-10:30 UTC). Moved from the
 original 07:15 UTC slot, which overlapped that window (systemd template
