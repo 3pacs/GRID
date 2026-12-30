@@ -21,7 +21,8 @@ Payload (``grid.native-volume.v1``), regular session only, completed bars only:
   counter's rises instead; see "Bars only" below for why that is proposed to end.
 * ``rvol``: ``cumulative_shares / baseline_median_shares`` exactly, where the
   baseline is the median cumulative through the same minute of the previous
-  ``BASELINE_SESSIONS`` expected exchange sessions in the same response.
+  ``BASELINE_SESSIONS`` expected exchange sessions in the same response (from
+  minute 211, those that ran that long: "Early close in the baseline").
   A missing session is never replaced by an older observed date.
 * ``as_of`` = ``served_at`` = the envelope's ``generated_at``; the receipt and
   event ages are derived from those strings, as the reader checks them.
@@ -42,9 +43,21 @@ duplicate minute, and every regular minute 09:30..last completed must be present
 today and in each of the exact prior ten sessions (else ``failed`` /
 ``coverage_failed``; the scope gate cannot see a single missing or doubled
 minute). The pinned offline XNYS manifest defines sessions, holidays, DST and
-early closes. Unknown calendar coverage fails closed. An early-close baseline
-that cannot supply the current elapsed window is unavailable, never rescaled
-or replaced. Signals never read this (``signal_confirmation`` False).
+early closes. Unknown calendar coverage fails closed. Signals never read this
+(``signal_confirmation`` False).
+
+Early close in the baseline (2026-12-29; the owner's decision of 2026-12-16 that
+the panel must not go blank for this). A 13:00 close has no minutes after 210, so
+from minute 211 it cannot be compared, and until this change the panel went
+unavailable every afternoon for the ten sessions after one. From minute 211 on,
+such a session is now left out and the next older session on the calendar takes
+its place, until there are ten that ran long enough. The calendar decides this,
+never the data: a session that should have bars and has none still refuses
+(``missing_baseline_session``), and nothing is rescaled. The payload then says
+``RVOL_BASIS_SKIPPED`` instead of ``RVOL_BASIS``, because the ten are no longer
+the exact prior ten. Up to minute 210, and with no early close among the prior
+ten, nothing changes. A reader that does not know that string refuses the
+payload, which is what the page showed before.
 
 Since the open (2026-11-19). The quote counter starts before the bars do:
 Schwab's extended-hours bars begin at 07:00 ET, while the counter at 09:31
@@ -170,9 +183,11 @@ VWAP_BASIS = "Volume-weighted HLC3 of native one-minute OHLCV; not trade VWAP"
 VWAP_BASIS_QUOTE_WEIGHTED = ("HLC3 of native one-minute bars weighted by Schwab quote totalVolume increments "
                              "(bar volume where no earlier sample); not trade VWAP")
 RVOL_BASIS = "Cumulative shares / median same-elapsed shares of exact prior ten sessions"
+RVOL_BASIS_SKIPPED = ("Cumulative shares / median same-elapsed shares of the latest ten prior sessions that ran this long "
+                      "(early closes left out)")
 INTEGRITY_SCOPE = "content integrity only; trust requires verified local producer and owner-only custody"
 BASELINE_SESSIONS = 10
-HISTORY_CALENDAR_DAYS = 21          # >= 10 prior sessions plus holidays
+HISTORY_CALENDAR_DAYS = 21          # >= 10 prior sessions plus holidays and left-out early closes
 SCOPE_GAP_MIN = 0.05                # (quote totalVolume - bars) / totalVolume, see the module docstring
 SCOPE_GAP_MAX = 0.30
 SCOPE_GAP_MIN_SINCE_OPEN = 0.0      # since the bell there are no pre-07:00 shares in the counter, see "Since the open"
@@ -241,6 +256,19 @@ def calendar_window(now: float) -> tuple[SessionManifest, MarketSession | None, 
     if current is None or not current.opens.timestamp() <= now < current.closes.timestamp():
         return calendar, None, ()
     return calendar, current, calendar.prior_sessions(current.key, BASELINE_SESSIONS)
+
+
+def comparable_sessions(calendar: SessionManifest, current: MarketSession, minutes: int) -> tuple[MarketSession, ...]:
+    """The latest ``BASELINE_SESSIONS`` sessions before ``current`` scheduled for at least ``minutes`` minutes, oldest first.
+
+    Chosen by the calendar alone. Raises when it does not reach back far enough. Pure."""
+    count = BASELINE_SESSIONS
+    while True:
+        prior = calendar.prior_sessions(current.key, count)
+        fits = tuple(s for s in prior if (s.closes - s.opens).total_seconds() >= minutes * BAR_SECONDS)
+        if len(fits) >= BASELINE_SESSIONS:
+            return fits[-BASELINE_SESSIONS:]
+        count += BASELINE_SESSIONS - len(fits)
 
 
 def pre_open_session(now: float) -> MarketSession | None:
@@ -349,7 +377,7 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     info: dict[str, Any] = {"bars": bars, "reconciliation": None}
     today = _session(now)
     try:
-        _, current, expected = calendar_window(now)
+        calendar, current, expected = calendar_window(now)
     except (OSError, ValueError):
         return _payload(now, "unavailable", "calendar_unavailable"), info
     if current is None:
@@ -369,7 +397,7 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     end = today_reg[-1][0] + BAR_SECONDS
     through = _minute_of_session(today_reg[-1][0], current)
     # Coverage: every regular minute 09:30..last completed is present today, and
-    # in each of the exact prior ten sessions. A missing minute undercounts (or
+    # in each of the ten baseline sessions. A missing minute undercounts (or
     # skews the baseline) without moving the scope gap out of its band.
     if [b[0] for b in today_reg] != [current.opens.timestamp() + BAR_SECONDS * m for m in range(through + 1)]:
         return _payload(now, "coverage_failed", "missing_current_minute"), info
@@ -382,14 +410,17 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     pre_open = pre_open_quote(list(quote_samples or []), current)
 
     # Calendar-selected sessions, never the newest ten nonempty data dates.
-    # An early close is comparable only while every exact prior session can
-    # supply the same elapsed minute count. No scaling or older substitute.
-    sessions = [_session(s.opens.timestamp()) for s in expected]
-    short = {d.isoformat(): "early_close_insufficient_elapsed_minutes"
-             for d, s in zip(sessions, expected)
-             if (s.closes - s.opens).total_seconds() < (through + 1) * BAR_SECONDS}
-    if short:
+    # An early close that did not run this long is left out and the next older
+    # scheduled session is used ("Early close in the baseline"). No scaling.
+    try:
+        baseline = comparable_sessions(calendar, current, through + 1)
+    except ValueError:
+        short = {_session(s.opens.timestamp()).isoformat(): "early_close_insufficient_elapsed_minutes" for s in expected
+                 if (s.closes - s.opens).total_seconds() < (through + 1) * BAR_SECONDS}
         return _payload(now, "unavailable", "incomparable_baseline_session", baseline_errors=short), info
+    rvol_basis = RVOL_BASIS if baseline == tuple(expected) else RVOL_BASIS_SKIPPED
+    expected = baseline
+    sessions = [_session(s.opens.timestamp()) for s in expected]
     by_day = dict(zip(sessions, expected))
     minutes: dict[date, list[float]] = {}
     prior: dict[date, int] = {}
@@ -413,7 +444,7 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     fields = {
         "end_of_completed_window": _iso(end), "latest_receipt_at": _iso(receipt_at),
         "receipt_age_seconds": now - receipt_at, "event_age_seconds": now - end,
-        "completed_minutes": len(today_reg), "cumulative_shares": cum,
+        "completed_minutes": len(today_reg), "cumulative_shares": cum, "rvol_basis": rvol_basis,
         "bar_vwap_estimate": round(vwap, 4), "baseline_sessions": [s.isoformat() for s in sessions],
         "source_revisions": [f"{today.isoformat()}:{_minute_of_session(b[0], current)}" for b in today_reg],
     }

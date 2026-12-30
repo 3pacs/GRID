@@ -54,7 +54,7 @@ class World:
     def clock(self) -> datetime:
         return self.now
 
-    def read(self, names, first, last):
+    def read(self, names, first, last, now):
         self.reads += 1
         out = []
         for i, d in enumerate(self.days):
@@ -820,11 +820,16 @@ def test_the_queries_only_read_and_ask_for_one_source():
             return [("CBOE:VIX", date(2027, 2, 1), 16, at("2027-02-01", 18))] if self.asked[-1][1]["ids"] == ["CBOE:VIX"] else []
 
     conn = Conn()
-    assert fwd.read_rows(conn, [f"N{i}" for i in range(60)], "2027-02-01", "2027-02-02") == [("CBOE:VIX", "2027-02-01", 16.0, at("2027-02-01", 18))]
+    assert fwd.read_rows(conn, [f"N{i}" for i in range(60)], "2027-02-01", "2027-02-02", at("2027-02-02", 18)) == [("CBOE:VIX", "2027-02-01", 16.0, at("2027-02-01", 18))]
     prices = [(q, p) for q, p in conn.asked if "raw_series" in q]
-    assert len(prices) == 4 and len(prices[0][1]["ids"]) == 6 * fwd.BATCH
+    assert len(prices) == 1 + math.ceil(60 / fwd.BATCH) and len(prices[0][1]["ids"]) == 6 * fwd.BATCH
     for q, p in prices:
         assert q.startswith("SELECT") and "pull_status = 'SUCCESS'" in q and "source_id = :src" in q and p["src"] == 5
+
+
+def test_a_long_check_says_how_far_it_is(world, capsys):
+    fwd.check(world.read, world.clock, world.repo)
+    assert f"prices read for {len(NAMES)} of {len(NAMES)} names after " in capsys.readouterr().err
 
 
 def test_the_pinned_hashes_ignore_line_endings():

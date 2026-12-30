@@ -286,8 +286,7 @@ def test_an_undated_amendment_of_another_quarter_does_not_reread_this_one(engine
     ("NEW HOLDINGS", ROOT, {"infotable": "truncated"}, "missing_infotable"),
     ("SOMETHING ELSE", ROOT, {}, "unknown_amendment_type"),
     ("RESTATEMENT", {**PEER_A, **PEER_B}, {"infotable": "truncated"}, "entry_count_mismatch"),
-    # No row is deleted, so a quarter that dropped a position is not half-written beside it.
-    ("RESTATEMENT", {**PEER_A, **ROOT}, {}, "A-0N leaves out 1 stored ticker(s) (PEERB)"),
+    # A restatement that drops some positions is in ``test_sec_13f_live_removals``.
     ("RESTATEMENT", {}, {}, "A-0N leaves out 2 stored ticker(s) (PEERA, PEERB)"),
 ])
 def test_a_late_amendment_that_cannot_be_stored_leaves_the_rows_and_says_so(

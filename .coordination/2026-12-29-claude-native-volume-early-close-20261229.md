@@ -1,0 +1,5 @@
+- 2026-12-29 claude, branch `claude/native-volume-early-close-20261229`, base origin/main ca456d47. The GEX native-volume producer, its tests and its calendar note. Nothing run on any server.
+  - **Why:** an early close has no minutes after 13:00 ET, so for the ten sessions after one the snapshot was `unavailable/incomparable_baseline_session` every afternoon (now: 2026-12-28 to 2027-01-11).
+  - **Change:** from minute 211 the early close is left out of the relative-volume baseline and the next older scheduled session takes its place. The calendar chooses, never the data; a scheduled session without its bars still withholds. The payload says so in a second `rvol_basis` string.
+  - **Order:** the gex reader that knows the string goes first. An older reader refuses the payload, so the panel would stay as it is today and gex-health could report it.
+  - **Unchanged:** mornings, sessions with no early close behind them, the VWAP, the scope gate and the 21-day request (the oldest day needed is 19.3 days back, over the whole pinned calendar).

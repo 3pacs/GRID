@@ -323,8 +323,8 @@ def test_low_news_uncertainty_does_not_prove_no_news():
 def _gex_table(engine, rows):
     with engine.begin() as c:
         c.execute(text("CREATE TABLE dealer_gex_daily (obs_date DATE, ticker TEXT, spot_price REAL, net_gex_usd_m REAL, "
-                       "spot_to_flip_pct REAL, gamma_flip_strike REAL, gex_regime TEXT)"))
-        c.execute(text("INSERT INTO dealer_gex_daily VALUES (:d, 'SPY', :s, :n, :p, :f, :r)"), rows)
+                       "spot_to_flip_pct REAL, gamma_flip_strike REAL, gex_regime TEXT, created_at TIMESTAMP)"))
+        c.execute(text("INSERT INTO dealer_gex_daily VALUES (:d, 'SPY', :s, :n, :p, :f, :r, :d || ' 22:02:00')"), rows)
 
 
 def test_dix_reads_raw_series_with_its_lag(engine):

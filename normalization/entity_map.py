@@ -482,6 +482,17 @@ SEED_MAPPINGS: dict[str, str] = {
     # Read it from raw_series through store/observations.py.
     "sffed.news_sentiment": "sffed_news_sentiment",
 
+    # ── Hyperliquid perpetuals (2026-12-29) ───────────────────────────────
+    # NEEDS_REGISTRY: no feature_registry row yet, so nothing is resolved.
+    # Read them from raw_series through store/observations.py. The other
+    # tracked coins (HL_COINS in the puller) are stored but not mapped.
+    "hyperliquid.BTC.funding_1d": "btc_perp_funding_1d",
+    "hyperliquid.ETH.funding_1d": "eth_perp_funding_1d",
+    "hyperliquid.SOL.funding_1d": "sol_perp_funding_1d",
+    "hyperliquid.BTC.open_interest_usd": "btc_perp_open_interest_usd",
+    "hyperliquid.ETH.open_interest_usd": "eth_perp_open_interest_usd",
+    "hyperliquid.SOL.open_interest_usd": "sol_perp_open_interest_usd",
+
     # ── NY Fed series (prefix: nyfed.) ────────────────────────────────────
     "nyfed.nowcast_gdp_q1": "nyfed_nowcast_gdp_q1",
     "nyfed.nowcast_gdp_q2": "nyfed_nowcast_gdp_q2",

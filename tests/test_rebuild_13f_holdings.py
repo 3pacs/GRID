@@ -291,4 +291,4 @@ def test_an_undated_amendment_that_cannot_be_dated_is_named(engine, monkeypatch,
 def test_nothing_here_can_write_the_stored_table():
     source = Path(rebuild.__file__).read_text(encoding="utf-8")
     assert not re.search(r"(INSERT INTO|UPDATE|DELETE FROM|TRUNCATE|ALTER TABLE|DROP TABLE)\s+institutional_holdings\b", source)
-    assert "_upsert_positions" not in source and "._process_filer" not in source
+    assert "_write_quarter" not in source and "._process_filer" not in source
