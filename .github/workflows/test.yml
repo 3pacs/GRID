@@ -1472,7 +1472,7 @@ jobs:
           TESTING: "true"
         run: |
           set -o pipefail
-          python -m pytest tests/test_e2_witness_sync.py -q -rA | tee /tmp/grid-e2-witness-sync.txt
+          python -m pytest tests/test_e2_witness_sync.py tests/test_net_call_record_anchor_copy.py -q -rA | tee /tmp/grid-e2-witness-sync.txt
           if grep -q "SKIPPED" /tmp/grid-e2-witness-sync.txt; then
             echo "::error::E2 witness sync contract was skipped"
             exit 1

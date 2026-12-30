@@ -498,6 +498,14 @@ The code the record rests on (`pinned` and `pinned_code` in
 open: the job refuses to run until it is put back. Changed rules
 are a version 2 with its own file. Never delete the record.
 
+`grid-net-call-record-anchor-copy.{service,timer}` copies the record's anchor
+file (counts and hashes, no call) to `05-GRID/Paper-Log/net-call-record/` in the
+owner's vault every Friday evening, and again on Saturday and Sunday in case
+Friday's failed. `scripts/net_call_record_anchor_copy.sh` uses the E2 job's checks
+(`scripts/e2_witness_sync.sh`) in its own clone,
+`/home/grid/dev/obsidian-vault-netcallwitness`, then checks the record against
+the copy on GitHub and fails when the record has stopped.
+
 ## `grid-e2-scoreboard.{service,timer}`
 
 The E2 forward scoreboard (`evals/e2/`, milestone M2 of the evals plan):
