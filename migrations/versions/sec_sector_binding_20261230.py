@@ -1,7 +1,7 @@
 """Match each financial list row to its own sector's filings, not to every company's.
 
 Revision ID: sec_sector_binding_20261230
-Revises: confidence_admin_cells_20261229
+Revises: signal_fc_editions_20261230
 
 Why
 ---
@@ -43,7 +43,7 @@ and columns stay, because they hold evidence.
 from alembic import op
 
 revision = "sec_sector_binding_20261230"
-down_revision = "confidence_admin_cells_20261229"
+down_revision = "signal_fc_editions_20261230"
 branch_labels = None
 depends_on = None
 
