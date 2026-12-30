@@ -399,6 +399,7 @@ def run(engine: Engine, *, fix_live_at: datetime, apply: bool = False, expect: s
     receipt = {
         "state": "writing", "database": database, "regraded_at": at.isoformat(), "fix_live_at": fix_live_at.isoformat(),
         "plan_digest": summary["plan_digest"], "evidence_sha256": summary["evidence_sha256"], "rows": len(changes),
+        **({"plan_inputs": summary["plan_inputs"]} if "plan_inputs" in summary else {}),
     }
     _save_new(_receipt_path(str(evidence)), json.dumps(receipt, indent=1).encode())
     return summary, _apply(engine, [{

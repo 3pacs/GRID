@@ -15,7 +15,16 @@ two ways, because nobody looks at a stored one again:
 - a move of 1.4 times or more between neighbouring closes is taken for an unrecorded split;
 - a price that came with the signal must be within 1.25 times of that day's own close, on record.
 
-``--as-of`` is the instant the prices are read at, so the write can repeat the trial's reading exactly.
+``--as-of`` is the instant the prices are read at, so the write can repeat the trial's reading exactly. The
+``plan_digest`` covers it, both options, the database and every change, so ``--expect`` approves all of them at once.
+
+``--earlier-receipt`` names the receipt of each regrade already made: it must say "committed", for this database.
+Rows such a regrade wrote and this one would write again are counted in ``rewrites_earlier_regrade``; while there are
+any, the earlier regrade can only be undone after this one. The scorer writes PENDING rows only and a row another
+writer changed after the plan stops the write, so nothing needs to be paused.
+
+The counts keep corrected rows, ``agrees`` and ``cannot_check`` apart. A share of CORRECT over all stored grades mixes
+in rows nobody can check.
 
 Planning, evidence, receipt, write and undo are ``regrade_stale_price_signals.py``'s: a dry run (READ ONLY, one
 snapshot) unless ``--apply`` with the reviewed ``plan_digest`` in ``--expect``; one transaction, or nothing; the
@@ -27,14 +36,17 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import importlib.util
 import json
 import math
 import os
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 if __name__ == "__main__" and importlib.util.find_spec("config") is None:
@@ -69,6 +81,7 @@ from scripts.regrade_stale_price_signals import (
     BASIS_RATIO,
     RETURN_TOLERANCE,
     SPLIT_JUMP,
+    _database,
     _day,
     _digest,
     _instant,
@@ -78,6 +91,7 @@ from scripts.regrade_stale_price_signals import (
     undo,
 )
 
+METHOD = "session-closes/1"    # change it with any change to judge()
 SAME = "same_grade"
 SAME_OTHER_RETURN = "same_grade_other_return"
 _NO_RETURN_SQL = "SELECT count(*) FROM signal_sources WHERE outcome IN ('CORRECT', 'WRONG') AND outcome_return IS NULL"
@@ -164,8 +178,15 @@ def _prices(conn: Connection, ticker: str, first: date, last: date, as_of: datet
 
 
 def plan(conn: Connection, rule_live_at: datetime, *, as_of: datetime,
-         returns_too: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """The changes, and counts. Reads only."""
+         returns_too: bool = False,
+         earlier: Sequence[dict[str, Any]] = ()) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The changes, and counts. Reads only. ``earlier``: the receipts of the regrades already made."""
+    if not rule_live_at <= as_of <= datetime.now(timezone.utc):
+        raise ValueError("the rule must be live by the as-of instant, and that must not be in the future")
+    database = _database(conn)
+    for receipt in earlier:
+        if receipt["state"] != "committed" or receipt["database"] != database:
+            raise ValueError(f"an earlier receipt says {receipt['state']}, or is for another database")
     changes: list[dict[str, Any]] = []
     reasons: Counter[str] = Counter()
     kept: dict[str, Counter[str]] = defaultdict(Counter)
@@ -197,9 +218,17 @@ def plan(conn: Connection, rule_live_at: datetime, *, as_of: datetime,
     by_type: dict[str, Counter[str]] = defaultdict(Counter)
     for c in changes:
         by_type[c["source_type"]][f"{c['old_outcome']}->{c['new_outcome']}"] += 1
+    inputs = {"method": METHOD, "rule_live_at": rule_live_at.astimezone(timezone.utc).isoformat(),
+              "as_of": as_of.astimezone(timezone.utc).isoformat(), "returns_too": returns_too, "database": database}
+    bound = json.dumps([inputs, _digest(changes, rule_live_at)], sort_keys=True, default=str)
+    written = {datetime.fromisoformat(r["regraded_at"]) for r in earlier}
+    agrees = reasons[SAME] + reasons[SAME_OTHER_RETURN]
     return changes, {
-        "to_change": len(changes), "plan_digest": _digest(changes, rule_live_at), "as_of": as_of.isoformat(),
-        "returns_too": returns_too, "affected_after_fix": after, "reasons": dict(reasons),
+        "to_change": len(changes), "plan_digest": hashlib.sha256(bound.encode()).hexdigest(), "plan_inputs": inputs,
+        "agrees": agrees, "cannot_check": sum(reasons.values()) - agrees - reasons["graded_after_the_rule"]
+        - sum(n for reason, n in reasons.items() if reason.startswith("regrade_by_")),
+        "rewrites_earlier_regrade": sum(datetime.fromisoformat(c["old_scored_at"]) in written for c in changes),
+        "affected_after_fix": after, "reasons": dict(+reasons),
         "changes_by_type": {k: dict(v) for k, v in sorted(by_type.items())},
         "kept_by_type": {k: dict(v) for k, v in sorted(kept.items())},
     }
@@ -209,6 +238,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rule-live-at", type=_instant, help="when #1601 went live on the host that scores")
     parser.add_argument("--as-of", type=_instant, help="read prices as known then; default now")
+    parser.add_argument("--earlier-receipt", action="append", default=[], metavar="FILE",
+                        help="receipt of a regrade already made; repeat for each")
     parser.add_argument("--returns-too", action="store_true", help="also correct returns under an unchanged grade")
     parser.add_argument("--evidence", help="new gzip CSV file for the old and new grades")
     parser.add_argument("--apply", action="store_true")
@@ -219,10 +250,10 @@ def main(argv: list[str] | None = None) -> int:
     if not args.undo:
         if args.rule_live_at is None:
             parser.error("--rule-live-at is required")
-        if args.as_of is not None and args.as_of > now:
-            parser.error("--as-of is in the future")
-        if args.apply and (args.evidence is None or args.expect is None or args.as_of is None):
-            parser.error("--apply needs --evidence, --expect and the reviewed run's --as-of")
+        if not args.rule_live_at <= (args.as_of or now) <= now:
+            parser.error("--rule-live-at must not be after --as-of, nor --as-of in the future")
+        if args.apply and not (args.evidence and args.expect and args.as_of and args.earlier_receipt):
+            parser.error("--apply needs --evidence, --expect, --earlier-receipt and the reviewed run's --as-of")
     from db import get_engine
 
     if args.undo:
@@ -230,7 +261,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         summary, code = run(
             get_engine(), fix_live_at=args.rule_live_at, apply=args.apply, expect=args.expect, evidence=args.evidence,
-            planner=functools.partial(plan, as_of=args.as_of or now, returns_too=args.returns_too))
+            planner=functools.partial(plan, as_of=args.as_of or now, returns_too=args.returns_too, earlier=[
+                json.loads(Path(p).read_text()) for p in args.earlier_receipt]))
     print(json.dumps(summary, indent=1))
     return code
 

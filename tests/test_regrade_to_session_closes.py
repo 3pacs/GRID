@@ -7,6 +7,7 @@ first script's and are tested there.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from functools import partial
 
@@ -23,9 +24,9 @@ pytestmark = pytest.mark.parametrize("db", ["pg"], indirect=True)
 END = SIGNAL_DAY + timedelta(days=7)    # 500 on the signal's day, 521 here: +4.2 %
 
 
-def _run(engine, *, as_of: datetime = FIXED, returns_too: bool = False, **kwargs):
-    return base.run(engine, fix_live_at=FIXED, planner=partial(
-        regrade.plan, as_of=as_of, returns_too=returns_too), **kwargs)
+def _run(engine, *, as_of: datetime = FIXED, returns_too: bool = False, earlier=(), live: datetime = FIXED, **kwargs):
+    return base.run(engine, fix_live_at=live, planner=partial(
+        regrade.plan, as_of=as_of, returns_too=returns_too, earlier=earlier), **kwargs)
 
 
 def _sql(engine, statement: str, **params) -> None:
@@ -50,6 +51,8 @@ def test_a_grade_is_corrected_saved_and_can_be_put_back(graded, tmp_path) -> Non
     assert (code, summary["written"], _state(saved)) == (0, 2, "committed")
     assert [after[i][:2] for i in (1, 2)] == [("CORRECT", 4.2)] * 2 and [after[i] == before[i] for i in (3, 4)] == [True] * 2
     assert _run(graded)[0]["to_change"] == 0                                # a second run finds nothing
+    receipt = json.loads(base._receipt_path(saved).read_text())
+    assert receipt["plan_inputs"] == summary["plan_inputs"] and summary["plan_inputs"]["method"] == regrade.METHOD
     assert base.undo(graded, saved)[1] == 0 and _rows(graded) == before
 
 
@@ -93,12 +96,48 @@ def test_a_recorded_split_is_no_move(graded) -> None:  # noqa: F811
 
 
 def test_a_window_that_is_not_over_and_a_later_close_are_not_used(graded) -> None:  # noqa: F811
+    _add(graded, 1, day=FIXED.date() - timedelta(days=7))                   # its last session opens later that day
+    assert _run(graded)[0]["reasons"] == {"window_not_over": 1}
+    _sql(graded, "DELETE FROM signal_sources")
     _add(graded, 1)
-    noon = datetime(END.year, END.month, END.day, 17, tzinfo=timezone.utc)
-    assert _run(graded, as_of=noon)[0]["reasons"] == {"window_not_over": 1}
     _sql(graded, "UPDATE raw_series SET pull_timestamp = :late WHERE obs_date = :d", late=FIXED + timedelta(hours=1), d=END)
     assert _run(graded)[0]["reasons"] == {"end_close_missing": 1}
     assert _run(graded, as_of=FIXED + timedelta(hours=2))[0]["to_change"] == 1
+
+
+def test_the_digest_covers_the_plans_inputs(graded, monkeypatch) -> None:  # noqa: F811
+    _add(graded, 1)
+    other = {"name": "other", "table_oid": 1, "cluster": "1"}
+    plans = [_run(graded), _run(graded, as_of=FIXED + timedelta(hours=1)), _run(graded, returns_too=True),
+             _run(graded, live=FIXED - timedelta(hours=1))]
+    monkeypatch.setattr(regrade, "_database", lambda _conn: other)
+    plans.append(_run(graded))
+    assert {p[0]["to_change"] for p in plans} == {1} and len({p[0]["plan_digest"] for p in plans}) == 5
+    assert plans[-1][0]["plan_inputs"]["database"] == other
+
+
+def test_the_rule_must_be_live_by_the_as_of_instant(graded) -> None:  # noqa: F811
+    ahead = datetime.now(timezone.utc) + timedelta(days=1)
+    for live, as_of in ((ahead, ahead), (ahead, FIXED), (FIXED + timedelta(hours=1), FIXED)):
+        with pytest.raises(ValueError, match="must be live"):
+            _run(graded, live=live, as_of=as_of)
+        with pytest.raises(SystemExit):
+            regrade.main(["--rule-live-at", live.isoformat(), "--as-of", as_of.isoformat()])
+
+
+def test_earlier_regrades_are_checked_against_their_receipts(graded) -> None:  # noqa: F811
+    wrote = FIXED - timedelta(hours=2)
+    _add(graded, 1, at=wrote)
+    _add(graded, 2)
+    _add(graded, 3, value='{"direction": "?"}')
+    _add(graded, 4, ret="4.2", outcome="CORRECT")
+    receipt = {"state": "committed", "regraded_at": wrote.isoformat(),
+               "database": _run(graded)[0]["plan_inputs"]["database"]}
+    summary = _run(graded, earlier=[receipt])[0]
+    assert [summary[k] for k in ("to_change", "rewrites_earlier_regrade", "agrees", "cannot_check")] == [2, 1, 1, 1]
+    for wrong in ({"state": "undone"}, {"state": "writing"}, {"database": {"name": "other"}}):
+        with pytest.raises(ValueError, match="earlier receipt"):
+            _run(graded, earlier=[receipt | wrong])
 
 
 def test_a_grade_made_after_the_rule_that_still_differs_stops_the_write(graded, tmp_path) -> None:  # noqa: F811

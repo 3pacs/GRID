@@ -13,5 +13,9 @@
 - Verified: tests on PostgreSQL 16, among them one that grades the same signals with the scorer and with this script and
   wants equal results. Of 13 deliberate faults in the script, 12 fail a test; the other changes nothing, because a close
   that is not completed never has a value.
+- After Codex's review of 48d8b68d: `plan_digest` covers the method, both instants, `--returns-too` and the database; the
+  rule must be live by `--as-of`; a write needs the receipts of the earlier regrades (#1991), each committed and for this
+  database. The counts keep corrected, agreeing and uncheckable rows apart.
 - Left: a read-only trial run on production data. A write needs Anik's own yes, after #1601 is live in the release
-  grid-hermes runs; `--rule-live-at` is that start. Dry run, then `--apply` with its `--as-of` and `plan_digest`.
+  grid-hermes runs; `--rule-live-at` is that start. Dry run, then `--apply` with its `--as-of`,
+  `plan_digest` and `--earlier-receipt` for each regrade made by then.
