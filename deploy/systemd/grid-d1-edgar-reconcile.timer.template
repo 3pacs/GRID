@@ -1,0 +1,17 @@
+# TEMPLATE — NOT INSTALLED. See grid-d1-edgar-reconcile.service.template and docs/research/d1-forward-timers-v0.md.
+# 06:15 New York time, Tuesday to Saturday: reconciles Monday to Friday (EDGAR's daily index exists for business
+# days only).
+# Persistent=true: a reconcile missed while the host was down runs at boot. It reconciles the day before the
+# catch-up, so it is right when the catch-up falls on the same day; any other missed day is reconciled by hand.
+# Reconcile is idempotent and never a scheduled run, so a catch-up can change no session's status.
+[Unit]
+Description=GRID forward D1 EDGAR collector: reconcile at 06:15 ET, Tuesday to Saturday
+
+[Timer]
+OnCalendar=Tue..Sat *-*-* 06:15:00 America/New_York
+AccuracySec=1min
+Persistent=true
+Unit=grid-d1-edgar-reconcile.service
+
+[Install]
+WantedBy=timers.target

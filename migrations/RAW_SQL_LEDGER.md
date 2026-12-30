@@ -14,8 +14,10 @@ empty for months because `GET /physics/momentum` could not find the features
 it registers.
 
 **Write new migrations as alembic revisions under `migrations/versions/`.**
-`tests/test_raw_sql_migrations_ledger.py` fails on any `migrations/*.sql`
-file that is not listed here, and its failure message says so.
+`tests/test_raw_sql_migrations_ledger.py` fails on any `migrations/*.sql` or
+`scripts/migrations/*.sql` file that is not listed here, and its failure
+message says so. `scripts/migrations/` is a second hand-applied pile, audited
+separately at the end of this file.
 
 ## What the statuses mean
 
@@ -25,6 +27,9 @@ file that is not listed here, and its failure message says so.
 | `ported` | Was outstanding. Its effect is now carried by the named alembic revision, written idempotently so it is a no-op wherever the raw file was already applied by hand. |
 | `legacy-data-fix` | A one-off data repair against specific primary keys. Not reproducible on another database and not portable to alembic. Retained as the record of what was done. |
 | `legacy-superseded` | Outstanding — the effect is **not** on griddb — and deliberately not ported, because what it would create is already produced another way or has no consumer left. The evidence column says which. |
+| `covered` | Every object the file creates is also created by the repo files named in the evidence column. Says nothing about griddb. |
+| `only-copy` | Nothing else in the repo does what the file does: a database that never had it applied by hand does not have it. Says nothing about griddb. |
+| `runbook` | Not a migration: an operator command, run when its trigger happens. |
 
 ## How the audit was done
 
@@ -46,7 +51,7 @@ outstanding but redundant, and one is a data fix that has nothing left to do.
 
 | file | status | alembic revision | evidence (griddb, 2026-09-14) |
 |---|---|---|---|
-| `0020_institutional_holdings.sql` | legacy-applied | - | `institutional_holdings` present |
+| `0020_institutional_holdings.sql` | legacy-applied | - | `institutional_holdings` present. A database without it gets it from alembic `holdings_tables_20261222` |
 | `0021_supply_chain_and_capital_flows.sql` | legacy-applied | - | `supply_chain_nodes`, `supply_chain_edges`, `capital_flows` all present |
 | `0022_supply_shock_attributions.sql` | legacy-applied | - | `supply_shock_attributions` present |
 | `0023_alert_state.sql` | legacy-applied | - | `alert_state`, `supply_chain_edge_snapshots` present |
@@ -60,7 +65,7 @@ outstanding but redundant, and one is a data fix that has nothing left to do.
 | `0031_regulatory_events.sql` | legacy-applied | - | `regulatory_events` present |
 | `0032_supply_chain_edge_validation.sql` | legacy-applied | - | `supply_chain_edges.relationship_weak`, `.validation_correlation` present |
 | `0033_fundamental_divergence.sql` | legacy-applied | - | `fundamental_divergence` present |
-| `0034_holder_deal_overlap.sql` | legacy-applied | - | `holder_deal_overlap` present |
+| `0034_holder_deal_overlap.sql` | legacy-applied | - | `holder_deal_overlap` present. A database without it gets it from alembic `holdings_tables_20261222` |
 | `0035_actor_news.sql` | legacy-applied | - | `actor_news`, `actor_bio` present |
 | `0036_user_intel.sql` | legacy-applied | - | `user_intel`, `user_intel_votes` present |
 | `0037_options_v2_schema.sql` | legacy-applied | - | `option_contracts_normalized`, `option_snapshots_raw`, `option_exposures` present |
@@ -98,3 +103,28 @@ outstanding but redundant, and one is a data fix that has nothing left to do.
 | `add_query_data_gaps.sql` | legacy-applied | - | `query_data_gaps` present |
 | `add_signal_forecasts.sql` | legacy-applied | - | `signal_forecasts` present |
 | `fix_source_catalog_duplicates.sql` | legacy-data-fix | - | Its goal holds: 160 catalog entries, 106 active, and **no** active `lower(name)` duplicate group. But it reached that state by a different route — the 10 loser ids the file names (41, 72, 42, 36, 34, 62, 403, 44, 39, 171) do not exist at all rather than being `active = false`, so re-running the file today would update zero rows. Two of its keepers (166 `Crucix`, 186 `defillama`) are themselves inactive now. A one-off repair against literal primary keys on one database; nothing to port |
+
+## `scripts/migrations/*.sql`
+
+Audited 2026-12-22 **from the repository only**. No workflow, deploy step or
+script runs any of these ten files. Nobody looked at griddb for this section,
+so every row says `unknown` for it and gives one read-only query that
+answers it. After running the query, replace the `unknown` clause with what it
+returned, written as `griddb YYYY-MM-DD: <result>`.
+
+Not covered by this ledger: `grid/scripts/migrations/*.sql` (two files; these,
+not the ones below, are what `deploy_to_grid_svr.sh` copies from) and the loose
+`.sql` files directly under `scripts/`.
+
+| file | status | alembic revision | evidence (repository, 2026-12-22) |
+|---|---|---|---|
+| `scripts/migrations/20260411_contracts_infrastructure.sql` | only-copy | - | Creates `contracts_audit`, `contracts_dead_letter` and 5 indexes. Not in `schema.sql` or any alembic revision, so a fresh database lacks both; it has no GRANT to `grid`. Applied by: hand (only `tests/contracts/test_migration.py` runs it, on a test database). Written and read by `contracts/emit.py`, `contracts/dead_letter.py`, `contracts/replay.py`, `contracts/handlers/journal.py`, `api/routers/contracts.py`; `emit()` logs a warning and carries on when the audit write fails. On griddb: unknown, check with `SELECT to_regclass('public.contracts_audit'), to_regclass('public.contracts_dead_letter')` |
+| `scripts/migrations/20260411_journal_test_cleanup.sql` | covered | - | Replaces function `prevent_journal_delete()` so a test session can delete its own `TEST_JOURNAL` rows. `schema.sql` holds the same body and the trigger that calls it. Applied by: hand; deploy does not run `schema.sql`, so an older database keeps the stricter body until someone runs either. Used by `tests/test_journal.py` cleanup only; production deletes are refused either way. On griddb: unknown, check with `SELECT position('app.journal_testing' IN prosrc) > 0 FROM pg_proc WHERE proname = 'prevent_journal_delete'` |
+| `scripts/migrations/20260411_rename_canvas_nodes_id.sql` | only-copy | - | Renames `canvas_nodes.id` to `node_id` where the old name is still there. A new database does not need it: revision `a1b2c3d4e5f6` and `api/routers/canvas_board_store.py` create `node_id`. Both use `CREATE TABLE IF NOT EXISTS`, so neither repairs a table made with `id`; only this file does. Applied by: hand. Every canvas router (`api/routers/canvas_*.py`) reads and writes `node_id`. On griddb: unknown, check with `SELECT column_name FROM information_schema.columns WHERE table_name = 'canvas_nodes' AND column_name IN ('id', 'node_id')` |
+| `scripts/migrations/20260517_earnings_events_compat.sql` | covered | av_event_dates_20261108 | Creates view `earnings_calendar_compat` and function `sync_earnings_events_to_calendar()`. `migrations/versions/av_event_dates_20261108.py` creates both with the same bodies, and `tests/test_av_event_date_migration.py` compares the two. The revision does nothing if `earnings_events` is absent when it runs, and does not run again. Applied by: deploy, through that revision. The function is called by `scripts/hermes_operator.py`, `scripts/hermes_fixers.py` and `scripts/sync_earnings_events_to_calendar.py`; no code outside tests reads the view. On griddb: unknown, check with `SELECT to_regclass('public.earnings_calendar_compat'), (SELECT position('fail closed' IN prosrc) > 0 FROM pg_proc WHERE proname = 'sync_earnings_events_to_calendar')` |
+| `scripts/migrations/20260517_source_catalog_cleanups_w19.sql` | legacy-data-fix | - | Deactivates `source_catalog` id 345 (NOAA_AIS), moves `raw_series` rows from source 748 (google_trends) to 119 (GoogleTrends) and deletes row 748. Literal ids on one database; nothing to port. Applied by: hand; its header says it was applied on 2026-05-17, not re-checked for this ledger. The index `source_catalog_lower_name_uniq` it relies on is created nowhere in the repo, and would not stop this pair coming back: `google_trends` and `googletrends` differ by more than case. Read by everything that joins `source_catalog`. On griddb: unknown, check with `SELECT id, name, active FROM source_catalog WHERE id IN (119, 345, 748)` |
+| `scripts/migrations/add_actor_id_map.sql` | only-copy | - | Creates `actor_id_map` with one index and fills it from `actors`. Not in `schema.sql`, alembic or any runtime bootstrap, and nothing else writes rows, so actors added after the last run have no entry. Applied by: hand. Read by `api/routers/canvas_expand.py` and `intelligence/actors/universe.py` (neither checks that the table exists) and `intelligence/actors/universe_store.py` (checks first). On griddb: unknown, check with `SELECT to_regclass('public.actor_id_map')` |
+| `scripts/migrations/add_confidence_bucket_history.sql` | covered | - | Creates `confidence_bucket_history` and one index. `intelligence/confidence_bucket_tracker.py` creates the same table and index on first use (`_ensure_schema`). Applied by: that module at runtime. Read and written by the same module. On griddb: unknown, check with `SELECT to_regclass('public.confidence_bucket_history')` |
+| `scripts/migrations/add_meta_learning_matrix.sql` | covered | - | Creates `meta_learning_matrix` and two indexes. `intelligence/meta_learning_matrix.py` creates the same table and indexes on first use (`_ensure_schema`). Applied by: that module at runtime. Read and written by the same module. On griddb: unknown, check with `SELECT to_regclass('public.meta_learning_matrix')` |
+| `scripts/migrations/reindex_raw_series.sql` | runbook | - | Rebuilds `uq_raw_series_composite` (created by `schema.sql`) with REINDEX CONCURRENTLY. Changes no schema. Run by: hand, when the corrupted-index error in `ingestion/tiingo_pull.py` names it. Its size note (2.2M rows) is out of date: `raw_series` had 1.93e9 rows in the 2026-09-14 audit above. A cancelled or failed concurrent rebuild leaves an invalid `_ccnew` index to drop, it is not rolled back. PostgreSQL does not record whether it was ever run; the query shows whether the index is there and valid. On griddb: unknown, check with `SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname LIKE 'uq_raw_series_composite%'` |
+| `scripts/migrations/v_ticker_outcome_history.sql` | only-copy | - | Creates view `v_ticker_outcome_history` over `gem_outcomes`, a table `scripts/evaluate_gem_outcomes.py` creates at runtime. Applied by: hand. No code in the repo reads the view. On griddb: unknown, check with `SELECT to_regclass('public.v_ticker_outcome_history')` |

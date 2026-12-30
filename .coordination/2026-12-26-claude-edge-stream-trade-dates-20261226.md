@@ -1,0 +1,5 @@
+- 2026-12-26 claude (milestone driver), branch `claude/edge-stream-trade-dates-20261226`, base origin/main 1f48d42a (source, tests and docs).
+  - The vendor stamps a daily bar at 21:00 ET the evening before its date from the 2026-12-07 bar on. The edge stream dated bars by the stamp, so it filed each one a day early.
+  - New `alpha_research/edge_stream/trade_dates.py`: restates the stamp as the trade date, refuses any undocumented form, and keeps its own cache file, so rows cached under the old dates are never read. `__main__` builds the daily source through it.
+  - The hashed evaluation modules and the sealed tree are unchanged, so no open registration is abandoned.
+  - After deploy: the next daily cycle fetches its daily bars again under the right dates. Nothing else to run.

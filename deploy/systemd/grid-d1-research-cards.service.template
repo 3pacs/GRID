@@ -1,0 +1,49 @@
+# TEMPLATE — NOT INSTALLED BY ANY CODE PATH, CI JOB OR DEPLOY WORKFLOW. GRID #1131 item 4 and review note 3 on #1747:
+# installing it is the owner's approval. Runbook: docs/research/d1-forward-timers-v0.md (§12).
+#
+# Forward D1: the durable research-card record, and its off-host anchor. NOT a qualified producer: it decides
+# nothing. It reads the universe run's decision logs and the D1 stores at the database clock, and appends the card
+# versions that changed to <run dir>/research_cards/ (analysis/d1_card_record.py). Then it posts each run end not yet
+# posted through the agent-report wrapper (run id, end sha256 and count only) and notes the delivery in
+# <run dir>/research_cards_witness/. scripts/d1_card_record_run.sh says what each step does and its exit status.
+#
+# After= the universe run's decide: on a session it starts once S's decision log is written, so S's cards are on
+# record before the next session's 09:30 open, when the outcome window of S's events opens. After= orders only: a
+# failed or skipped decide does not stop it.
+#
+# It reads the stores on the service's own database settings, every transaction READ ONLY, and writes no row, so it
+# needs no writer password: it does NOT read /etc/grid/d1-forward.env, only the run directory's path. A hand start is
+# allowed and harmless (after a hand decide, it records that session's cards at once): it writes only changed
+# versions, and the record refuses a cutoff earlier than its last.
+#
+# Gates 1 and 2 of every D1 unit, in the run's own shell, in the release tree's resolved directory: the tree has no
+# tracked change, and every file of docs/research/d1-qualified-versions.json has its recorded sha256 (the cards read
+# through those files). There is no gate 3: the card record is not a qualified producer and has no version in the
+# record. A refusal fails the run (exit 1) and writes nothing. The lock makes a second run wait for the first.
+#
+# Exit status: 0 for OK; 1 for a gate or a lock wait that ran out; 2 when the record failed; 5 when only the hub post
+# failed (the run end stays pending and the next run posts it). A failed unit turns the morning check red (check 6).
+# Stop the schedule: sudo systemctl disable --now grid-d1-research-cards.timer   (a run already going is left to finish)
+[Unit]
+Description=GRID forward D1 research-card record and its hub anchor (d1-card-record-v1)
+Documentation=file:///data/grid_v4/grid_release/docs/research/d1-forward-timers-v0.md
+After=network-online.target postgresql.service grid-d1-universe-decide.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=grid
+Group=grid
+WorkingDirectory=/data/grid_v4/grid_release
+EnvironmentFile=/home/grid/grid_v4/grid_repo/.env
+Environment=GRID_D1_RUN_DIR=/data/grid_v4/d1-forward
+Environment=PYTHONUNBUFFERED=1
+Environment=GRID_PYTHON_RUNTIME=3.14
+UMask=0077
+ExecStart=/bin/sh -c 'R=$$(/usr/bin/readlink -f /data/grid_v4/grid_release) && cd "$$R" && export PYTHONPATH="$$R" \
+    && /usr/bin/git diff --quiet HEAD -- \
+    && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions check \
+    && exec /usr/bin/flock -w 1800 /tmp/grid-d1-research-cards.lock /bin/sh scripts/d1_card_record_run.sh /data/grid_v4/grid_venv-314/bin/python'
+TimeoutStartSec=90min
+StandardOutput=journal
+StandardError=journal

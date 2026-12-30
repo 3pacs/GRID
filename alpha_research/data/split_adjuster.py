@@ -48,6 +48,30 @@ from loguru import logger as log
 DEFAULT_CONFIRM_DAYS = 10
 #: Bar-count fallback for series without a DatetimeIndex.
 DEFAULT_CONFIRM_BARS = 5
+#: Forward split ratios with a US large-cap precedent (2:1 to 5:1, AAPL 7:1,
+#: NVDA 10:1, AMZN/GOOGL 20:1, CMG 50:1). A drop is a split only when pre/post
+#: sits within :data:`SPLIT_RATIO_TOLERANCE` of one of them.
+KNOWN_SPLIT_RATIOS: tuple[int, ...] = (2, 3, 4, 5, 7, 10, 20, 50)
+#: Relative tolerance on pre/post: wide enough for the split day's own move,
+#: narrow enough that a 40-48% crash (pre/post 1.67-1.92) is not read as 2:1.
+SPLIT_RATIO_TOLERANCE = 0.05
+
+
+def _split_ratio(pre: float, post: float, ratios: tuple[int, ...] | None) -> int | None:
+    """The split ratio ``pre / post`` matches, else None.
+
+    With ``ratios`` the match is within tolerance of one of them. ``ratios=None``
+    is the old rule, any rounded ratio of 2 or more: the anomaly report uses it
+    to find basis breaks by uncommon factors, which are faults, not splits.
+    """
+    raw = pre / post
+    if ratios is None:
+        rounded = round(raw)
+        return rounded if rounded >= 2 else None
+    for ratio in ratios:
+        if abs(raw - ratio) <= SPLIT_RATIO_TOLERANCE * ratio:
+            return ratio
+    return None
 
 
 def _reverts(
@@ -80,12 +104,15 @@ def detect_splits(
     *,
     confirm_days: int = DEFAULT_CONFIRM_DAYS,
     confirm_bars: int = DEFAULT_CONFIRM_BARS,
+    ratios: tuple[int, ...] | None = KNOWN_SPLIT_RATIOS,
 ) -> list[dict]:
     """
     Detect stock splits by looking for single-day drops > threshold whose
     new level persists.
 
-    A drop is a split only when the rounded pre/post ratio is >= 2 AND no
+    A drop is a split only when pre/post is within 5% of a known split ratio
+    (``ratios``, default :data:`KNOWN_SPLIT_RATIOS`; ``None`` accepts any
+    rounded ratio of 2 or more, for basis-break detection) AND no
     bar within ``confirm_days`` calendar days after it (``confirm_bars``
     bars for a non-datetime index) climbs back above the threshold line.
     A reverting drop is a glitch (a wrong-basis vintage, a holiday junk
@@ -111,24 +138,34 @@ def detect_splits(
                 pre = float(prices.iloc[prev_idx])
                 post = float(prices.iloc[idx])
                 if post > 0:
-                    ratio = round(pre / post)
-                    if ratio >= 2:
-                        if _reverts(prices, idx, pre, threshold, confirm_days, confirm_bars):
-                            log.warning(
-                                "split_adjuster {t}: {d} drop {pre:.4g} -> {post:.4g} "
-                                "reverts within {w} days; data discontinuity, not a "
-                                "split -- history NOT adjusted",
-                                t=prices.name or "unknown", d=dt, pre=pre, post=post,
-                                w=confirm_days,
-                            )
-                            continue
-                        splits.append({
-                            "date": dt,
-                            "ratio": ratio,
-                            "pre_price": pre,
-                            "post_price": post,
-                            "adjustment_factor": post / pre,
-                        })
+                    if round(pre / post) < 2:
+                        continue
+                    if _reverts(prices, idx, pre, threshold, confirm_days, confirm_bars):
+                        log.warning(
+                            "split_adjuster {t}: {d} drop {pre:.4g} -> {post:.4g} "
+                            "reverts within {w} days; data discontinuity, not a "
+                            "split -- history NOT adjusted",
+                            t=prices.name or "unknown", d=dt, pre=pre, post=post,
+                            w=confirm_days,
+                        )
+                        continue
+                    ratio = _split_ratio(pre, post, ratios)
+                    if ratio is None:
+                        log.info(
+                            "split_adjuster {t}: {d} drop {pre:.4g} -> {post:.4g} "
+                            "(pre/post {r:.3f}) matches no split ratio; treated as a "
+                            "price move, history NOT adjusted",
+                            t=prices.name or "unknown", d=dt, pre=pre, post=post,
+                            r=pre / post,
+                        )
+                        continue
+                    splits.append({
+                        "date": dt,
+                        "ratio": ratio,
+                        "pre_price": pre,
+                        "post_price": post,
+                        "adjustment_factor": post / pre,
+                    })
 
     return splits
 

@@ -101,6 +101,24 @@ class _NoChain:
 NO_CHAIN = _NoChain()
 
 
+class OptionsRequestWithheld(Exception):
+    """A provider's client held back a request it was about to send. Nothing was asked.
+
+    Raised by the Schwab client (``ingestion/options_schwab.py``) when, at the
+    moment a ``/chains`` request would go out, the caller's latest send time
+    has passed, the busy part of the clock ends after it or has not been left,
+    or the shared call ledger shows a rate-limit hold. No request was made and
+    none is counted.
+    The ticker is SKIPPED with ``reason`` and no later Schwab name is
+    requested in this run. Not a refusal by the provider and not a failure.
+    """
+
+    def __init__(self, provider: str, reason: str) -> None:
+        self.provider = provider
+        self.reason = reason
+        super().__init__(f"{provider} request withheld ({reason})")
+
+
 class OptionsSourceAccessDenied(Exception):
     """The options source refused us; not a diagnosis of optionability.
 
@@ -185,6 +203,43 @@ def _check_budget(should_continue: Callable[[], bool] | None) -> None:
 def _affected_rows(result: Any) -> int | None:
     count = getattr(result, "rowcount", None)
     return count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None
+
+
+# One capture batch, and one contract of it. Shared with ``ingestion/options_long_expiry.py``.
+BATCH_INSERT_SQL = (
+    "INSERT INTO options_capture_batches "
+    "(capture_batch_id, ticker, snap_date, capture_ordinal, "
+    "capture_started_at, capture_completed_at, row_count, "
+    "spot_price, capture_source, provider_regular_market_at, spot_provider, clock_metadata) "
+    "VALUES (:batch_id, :ticker, :snap_date, :ordinal, "
+    ":started_at, :completed_at, :row_count, :spot, :source, :spot_market_at, :spot_provider, CAST(:clock_metadata AS JSONB))"
+)
+CONTRACT_INSERT_SQL = (
+    "INSERT INTO options_snapshots_all "
+    "(ticker, snap_date, expiry, opt_type, strike, "
+    "last_price, bid, ask, volume, open_interest, "
+    "implied_vol, in_the_money, capture_batch_id, "
+    "capture_ordinal, capture_started_at, capture_completed_at, "
+    "provider_regular_market_at, clock_metadata) "
+    "VALUES (:ticker, :snap_date, :expiry, :opt_type, :strike, "
+    ":last_price, :bid, :ask, :volume, :oi, :iv, :itm, "
+    ":batch_id, :ordinal, :started_at, :completed_at, "
+    ":provider_regular_market_at, CAST(:clock_metadata AS JSONB))"
+)
+
+
+def snapshot_row(opt: Mapping[str, Any], *, ticker: str, snap_date: str, expiry: str, opt_type: str, batch_id: str,
+                 market_at: datetime) -> dict[str, Any]:
+    """``CONTRACT_INSERT_SQL`` values of one provider contract, without the batch's ordinal and capture times."""
+    clocks = opt.get("clockMetadata")
+    return {
+        "ticker": ticker, "snap_date": snap_date, "expiry": expiry, "opt_type": opt_type, "strike": opt.get("strike"),
+        "last_price": opt.get("lastPrice"), "bid": opt.get("bid"), "ask": opt.get("ask"),
+        "volume": opt.get("volume", 0) or 0, "oi": opt.get("openInterest", 0) or 0,
+        "iv": opt.get("impliedVolatility"), "itm": opt.get("inTheMoney", False), "batch_id": batch_id,
+        "provider_regular_market_at": market_at,
+        "clock_metadata": json.dumps(clocks) if isinstance(clocks, dict) else None,
+    }
 
 
 class OptionsPullResults(list[dict[str, Any]]):
@@ -357,7 +412,9 @@ def automatic_options_capture_guard(engine: Engine, *, writer: str | None = None
             conn.execute(text("SET LOCAL lock_timeout = '1s'"))
             row = conn.execute(text(
                 "SELECT COUNT(*), COUNT(DISTINCT ticker) FROM options_capture_batches "
-                "WHERE snap_date = :day AND capture_source <> 'gem'"
+                "WHERE snap_date = :day AND capture_source <> 'gem' "
+                # One more expiry of a closing capture (ingestion/options_long_expiry.py), not a capture.
+                "AND capture_source <> 'options_closing_long_expiry'"
             ), {"day": result["observed_session"]}).fetchone()
             result.update(registered_non_gem_batches=int(row[0]), captured_tickers=int(row[1]))
     except Exception as exc:
@@ -1063,6 +1120,8 @@ class OptionsPuller(BasePuller):
         deadline_at: float | None = None,
         source_gate: Callable[[Any, datetime], str | None] | None = None,
         publish_gate: Callable[[Any, str, str], str | None] | None = None,
+        latest_send: datetime | None = None,
+        latest_send_exclusive: bool = False,
     ) -> OptionsPullResults:
         """Pull options chains for all tickers and compute signals.
 
@@ -1205,6 +1264,7 @@ class OptionsPuller(BasePuller):
                 YAHOO_MAX_EXPIRATIONS,
                 SchwabFirstOptionsClient,
                 TailCursor,
+                regular_session,
                 schwab_core_block,
                 schwab_post_session,
                 yahoo_budget_for_window,
@@ -1229,7 +1289,20 @@ class OptionsPuller(BasePuller):
                 if tail_block is not None:
                     log.info("Options pull: Yahoo names not requested ({why})", why=tail_block)
             tail_expirations = min(max_expirations, YAHOO_MAX_EXPIRATIONS)
-            self._yahoo = SchwabFirstOptionsClient(writer=capture_source)
+            # The latest moment a Schwab request may leave: the cash close, or the caller's own
+            # earlier limit. The client may hold a request back to stay out of the busy part of
+            # the clock (``chains_busy_wait``), so it asks this of the clock it reads immediately
+            # before each request, not of the moment this run began.
+            # ``latest_send_exclusive`` is the caller's: its limit is the end of a window, and a
+            # request at that instant is already late. The cash close itself is not late, as in
+            # ``schwab_post_session``. The run's time budget goes too: a wait can outlast it.
+            send_by, send_before = regular_session(now.astimezone(_EQUITY_TZ).date())[1], False
+            if latest_send is not None and (
+                    latest_send < send_by or (latest_send == send_by and latest_send_exclusive)):
+                send_by, send_before = latest_send, latest_send_exclusive
+            self._yahoo = SchwabFirstOptionsClient(
+                writer=capture_source, latest_send=send_by.timestamp(), latest_send_exclusive=send_before,
+                should_continue=should_continue)
             if full_universe:
                 # ``catalyst_options_universe`` orders by ticker, so without this
                 # every budget-limited run re-read the same early names and the
@@ -1295,6 +1368,13 @@ class OptionsPuller(BasePuller):
             result = self._pull_ticker(ticker, today_str, **ticker_kwargs)
             if in_tail and not limited_before and getattr(self._yahoo, "yahoo_rate_limited", False):
                 result["rate_limited"] = "yahoo rate limited (HTTP 429)"
+            if result.get("request_withheld"):
+                # The Schwab client sent nothing for this name: no later Schwab name is asked
+                # either. They are SKIPPED with the same reason, as when the hold stood at the
+                # start of the run; the Yahoo names go on.
+                core_block = str(result["reason"])
+                log.info("Options pull: Schwab request withheld ({why}); no later Schwab name is asked",
+                         why=core_block)
             results.append(result)
             if cursor is not None:
                 cursor.record(ticker, result, tail=in_tail)
@@ -1539,16 +1619,9 @@ class OptionsPuller(BasePuller):
                         ask = opt.get("ask")
                         itm = opt.get("inTheMoney", False)
 
-                        snapshot_rows.append({
-                            "ticker": ticker, "snap_date": today_str,
-                            "expiry": exp_date, "opt_type": opt_type,
-                            "strike": strike, "last_price": last_price,
-                            "bid": bid, "ask": ask, "volume": vol,
-                            "oi": oi, "iv": iv, "itm": itm,
-                            "batch_id": batch_id,
-                            "provider_regular_market_at": provider_regular_market_at,
-                            "clock_metadata": json.dumps(opt.get("clockMetadata")) if isinstance(opt.get("clockMetadata"), dict) else None,
-                        })
+                        snapshot_rows.append(snapshot_row(
+                            opt, ticker=ticker, snap_date=today_str, expiry=exp_date, opt_type=opt_type,
+                            batch_id=batch_id, market_at=provider_regular_market_at))
                         snap_count += 1
                         rows_for_df.append({
                             "strike": strike, "volume": vol,
@@ -1646,14 +1719,7 @@ class OptionsPuller(BasePuller):
 
                 _check_budget(should_continue)
                 conn.execute(
-                    text(
-                        "INSERT INTO options_capture_batches "
-                        "(capture_batch_id, ticker, snap_date, capture_ordinal, "
-                        "capture_started_at, capture_completed_at, row_count, "
-                        "spot_price, capture_source, provider_regular_market_at, spot_provider, clock_metadata) "
-                        "VALUES (:batch_id, :ticker, :snap_date, :ordinal, "
-                        ":started_at, :completed_at, :row_count, :spot, :source, :spot_market_at, :spot_provider, CAST(:clock_metadata AS JSONB))"
-                    ),
+                    text(BATCH_INSERT_SQL),
                     {"batch_id": batch_id, "ticker": ticker, "snap_date": today_str,
                      "ordinal": capture_ordinal, "started_at": capture_started_at,
                      "completed_at": completed_at, "row_count": len(batch_rows),
@@ -1666,18 +1732,7 @@ class OptionsPuller(BasePuller):
                 for row in batch_rows:
                     _check_budget(should_continue)
                     written = conn.execute(
-                        text(
-                            "INSERT INTO options_snapshots_all "
-                            "(ticker, snap_date, expiry, opt_type, strike, "
-                            "last_price, bid, ask, volume, open_interest, "
-                            "implied_vol, in_the_money, capture_batch_id, "
-                            "capture_ordinal, capture_started_at, capture_completed_at, "
-                            "provider_regular_market_at, clock_metadata) "
-                            "VALUES (:ticker, :snap_date, :expiry, :opt_type, :strike, "
-                            ":last_price, :bid, :ask, :volume, :oi, :iv, :itm, "
-                            ":batch_id, :ordinal, :started_at, :completed_at, "
-                            ":provider_regular_market_at, CAST(:clock_metadata AS JSONB))"
-                        ),
+                        text(CONTRACT_INSERT_SQL),
                         {**row, "ordinal": capture_ordinal,
                          "started_at": capture_started_at, "completed_at": completed_at},
                     )
@@ -1821,6 +1876,9 @@ class OptionsPuller(BasePuller):
                 },
             }
 
+        except OptionsRequestWithheld as exc:
+            return {"ticker": ticker, "status": "SKIPPED", "rows_inserted": 0, "reason": exc.reason,
+                    "provider": exc.provider, "request_withheld": True}
         except OptionsSourceAccessDenied as exc:
             log.warning("{t}: {e}; options run stopped", t=ticker, e=exc)
             return {"ticker": ticker, "status": "FAILED", "rows_inserted": 0,

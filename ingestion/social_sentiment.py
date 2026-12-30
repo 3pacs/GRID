@@ -448,12 +448,14 @@ class SocialSentimentPuller:
         Arctic Shift has no "hot" ranking and settles vote counts only ~36 h
         after a post, so this is the newest ``REDDIT_POSTS_PER_BOARD`` posts of
         the last ``REDDIT_POSTS_WINDOW_H`` hours; ApeWisdom's per-ticker
-        upvotes cover engagement. Raises when every board failed.
+        upvotes cover engagement. Raises when every board failed, and when the
+        boards that answered hold nothing recent (``arctic_shift.assert_fresh``).
         """
         until = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         since = until - timedelta(hours=REDDIT_POSTS_WINDOW_H)
         posts: dict[str, list[dict]] = {}
         failures: list[str] = []
+        newest: float | None = None
         for sub in subreddits:
             try:
                 rows, _ = arctic_shift.recent_posts(
@@ -463,6 +465,7 @@ class SocialSentimentPuller:
                 failures.append(f"reddit r/{sub} (arctic shift): {exc}")
                 continue
             for p in rows:
+                newest = max(newest or 0.0, p["created_utc"])
                 posts.setdefault(sub, []).append({
                     "title": p["title"],
                     "text": p["selftext"][:2000],
@@ -472,6 +475,7 @@ class SocialSentimentPuller:
                 })
         if subreddits and len(failures) == len(subreddits):
             raise RuntimeError(failures[0])
+        arctic_shift.assert_fresh(newest, until=until)
         return posts, failures
 
     def _reddit_mentions(self, api_filter: str) -> list[dict]:
@@ -779,6 +783,14 @@ class SocialSentimentPuller:
         since = fetched_at - timedelta(hours=SERIES_WINDOW_H)
         arctic_texts: dict[str, list[tuple[float, str]]] = {t: [] for t in watch}
         arctic_boards: list[str] = []
+        # Held back until the whole pass shows the archive is current: a count
+        # over a frozen archive is not a measurement. Posts and comments are
+        # collected separately upstream, so each is judged on its own.
+        post_rows: list[tuple[str, float, dict]] = []
+        comment_rows: list[tuple[str, float, dict]] = []
+        post_times: list[float] = []
+        comment_times: list[float] = []
+        comment_boards = 0
         for board in ARCTIC_BOARDS:
             if time.monotonic() > deadline:
                 failures.append(f"time budget spent before arctic shift r/{board}")
@@ -796,6 +808,7 @@ class SocialSentimentPuller:
                 continue
             succeeded += 1
             arctic_boards.append(board)
+            post_times.extend(p["created_utc"] for p in posts)
             base = {"subreddit": board, "basis": "created_utc", "source": "arctic-shift",
                     **window, "complete": complete}
             covered = float(SERIES_WINDOW_H)
@@ -803,17 +816,19 @@ class SocialSentimentPuller:
                 oldest = min((p["created_utc"] for p in posts), default=fetched_at.timestamp())
                 covered = round((fetched_at.timestamp() - oldest) / 3600.0, 4)
             if covered >= ARCTIC_MIN_SPAN_H:
-                rows.append((f"ARCTICSHIFT:{board}:posts_per_hour",
-                             round(len(posts) / covered, 6), {**base, "covered_hours": covered}))
+                post_rows.append((f"ARCTICSHIFT:{board}:posts_per_hour",
+                                  round(len(posts) / covered, 6),
+                                  {**base, "covered_hours": covered}))
             if complete:
-                rows.append((f"ARCTICSHIFT:{board}:posts_24h", float(len(posts)), base))
+                post_rows.append((f"ARCTICSHIFT:{board}:posts_24h", float(len(posts)), base))
             for t in watch:
                 hits = [p for p in posts if mentions_ticker(f"{p['title']} {p['selftext']}", t)]
                 arctic_texts[t].extend(
                     (p["created_utc"], f"{p['title']}. {p['selftext']}"[:ARCTIC_FINBERT_CHARS])
                     for p in hits)
                 if complete:
-                    rows.append((f"ARCTICSHIFT:{board}:{t}:posts_24h", float(len(hits)), base))
+                    post_rows.append(
+                        (f"ARCTICSHIFT:{board}:{t}:posts_24h", float(len(hits)), base))
             info: dict[str, Any] = {"posts": len(posts), "complete": complete}
             attempts += 1
             try:
@@ -824,19 +839,39 @@ class SocialSentimentPuller:
                 failures.append(f"arctic shift r/{board} comments: {exc}")
             else:
                 succeeded += 1
+                comment_boards += 1
+                comment_times.extend(c["created_utc"] for c in comments)
                 info["comments_sample"] = len(comments)
                 c_base = {**base, "complete": c_complete, "sample": len(comments)}
                 if c_complete:
-                    rows.append((f"ARCTICSHIFT:{board}:comments_24h", float(len(comments)), c_base))
-                    rows.append((f"ARCTICSHIFT:{board}:comments_per_hour",
-                                 round(len(comments) / SERIES_WINDOW_H, 6), c_base))
+                    comment_rows.append(
+                        (f"ARCTICSHIFT:{board}:comments_24h", float(len(comments)), c_base))
+                    comment_rows.append((f"ARCTICSHIFT:{board}:comments_per_hour",
+                                         round(len(comments) / SERIES_WINDOW_H, 6), c_base))
                 elif comments:
                     span = (fetched_at.timestamp() - min(c["created_utc"] for c in comments)) / 3600.0
                     if span >= ARCTIC_MIN_SPAN_H:
-                        rows.append((f"ARCTICSHIFT:{board}:comments_per_hour",
-                                     round(len(comments) / span, 6),
-                                     {**c_base, "covered_hours": round(span, 4)}))
+                        comment_rows.append((f"ARCTICSHIFT:{board}:comments_per_hour",
+                                             round(len(comments) / span, 6),
+                                             {**c_base, "covered_hours": round(span, 4)}))
             result["arcticshift"][board] = info
+
+        if arctic_boards:
+            try:
+                arctic_shift.assert_fresh(max(post_times, default=None), until=fetched_at)
+                rows.extend(post_rows)
+            except arctic_shift.ArcticShiftStale as exc:
+                failures.append(f"arctic shift posts: {exc}")
+                succeeded -= len(arctic_boards)
+                arctic_boards = []  # no FinBERT score over old posts either
+        if comment_boards:
+            try:
+                arctic_shift.assert_fresh(max(comment_times, default=None),
+                                          until=fetched_at, what="comment")
+                rows.extend(comment_rows)
+            except arctic_shift.ArcticShiftStale as exc:
+                failures.append(f"arctic shift comments: {exc}")
+                succeeded -= comment_boards
 
         if arctic_boards:
             texts = [(t, [{"text": txt} for _, txt in sorted(v, key=lambda x: -x[0])], {})

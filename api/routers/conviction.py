@@ -23,7 +23,7 @@ intelligence stack — nothing is reimplemented here:
 
   * ``intelligence.decision_gateway.should_i_trade``       (DecisionResponse)
   * ``intelligence.universe_ranker.rank_universe``         (UniverseRankingReport)
-  * ``intelligence.pair_conviction.generate_pair_ticket``  (PairTradeTicket | None)
+  * ``intelligence.pair_conviction.generate_pair_decision`` (PairDecision: ticket | None + leg record ids)
   * ``intelligence.pair_conviction.scan_candidate_pairs``  (list[PairTradeTicket])
   * ``intelligence.signal_health_monitor.audit_all_series``(SignalHealthReport)
   * ``intelligence.llm_narrator.narrate_trade``            (NarrativeReport)
@@ -56,6 +56,7 @@ from loguru import logger as log
 from sqlalchemy.engine import Engine
 
 from api.auth import require_auth, require_role
+from api.conviction_split import lean_view, ticket_view
 from api.dependencies import get_db_engine
 from intelligence.decision_gateway import should_i_trade
 from intelligence.llm_narrator import narrate_trade
@@ -66,7 +67,7 @@ from intelligence.long_plays import (
 )
 from intelligence.pair_conviction import (
     DEFAULT_PAIR_CANDIDATES,
-    generate_pair_ticket,
+    generate_pair_decision,
     scan_candidate_pairs,
 )
 from intelligence.signal_health_monitor import audit_all_series
@@ -311,6 +312,10 @@ def get_ticker_conviction(
     Returns every ``DecisionResponse`` field plus a ``narrative`` field
     from the template-path narrator (no LLM). This is the endpoint the
     PWA dashboard hits when an operator clicks on a ticker.
+
+    ``lean`` (which way GRID leans) and ``ticket_status`` (whether it issued
+    a ticket, and why not) answer the two questions the verdict folds into
+    one; see ``api.conviction_split``. Neither changes the decision.
     """
     symbol = _normalize_ticker(ticker)
     try:
@@ -341,6 +346,8 @@ def get_ticker_conviction(
 
     payload = _serialize_response(decision)
     payload["narrative"] = _serialize_response(narrative)
+    payload["lean"] = lean_view(decision)
+    payload["ticket_status"] = ticket_view(decision)
     return payload
 
 
@@ -475,12 +482,16 @@ def get_pair_ticket(
     decision gateway + spread sharpness gates all pass. Returns a
     structured rejection envelope — not an HTTP error — when any gate
     fails, so the client can distinguish "no trade" from "backend error".
+
+    Both envelopes carry ``decision_records``: each leg's
+    ``gateway_decision_records`` id (GRID #1422), so a refused pair still
+    joins to the two decisions it was refused on.
     """
     long_sym = _normalize_ticker(long_ticker)
     short_sym = _normalize_ticker(short_ticker)
 
     try:
-        ticket = generate_pair_ticket(
+        decision = generate_pair_decision(
             engine,
             long_sym,
             short_sym,
@@ -488,11 +499,12 @@ def get_pair_ticket(
         )
     except Exception as exc:  # noqa: BLE001
         log.debug(
-            "conviction /pair/{l}/{s}: generate_pair_ticket raised: {e}",
+            "conviction /pair/{l}/{s}: generate_pair_decision raised: {e}",
             l=long_sym, s=short_sym, e=exc,
         )
-        raise _error(500, "generate_pair_ticket", exc) from exc
+        raise _error(500, "generate_pair_decision", exc) from exc
 
+    ticket = decision.ticket
     if ticket is None:
         return {
             "ticket": None,
@@ -503,9 +515,10 @@ def get_pair_ticket(
             ),
             "long_ticker": long_sym,
             "short_ticker": short_sym,
+            "decision_records": decision.record_ids(),
         }
 
-    return _serialize_response(ticket)
+    return {**_serialize_response(ticket), "decision_records": decision.record_ids()}
 
 
 # ── GET /health ──────────────────────────────────────────────────────────

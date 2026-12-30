@@ -34,6 +34,7 @@ from typing import Any
 
 import requests
 from loguru import logger as log
+from urllib3.util import Timeout
 
 # Throttle the "No LLM provider available" log so a degraded LLM stack
 # (e.g. all local models offline + no OpenRouter key) doesn't spam errors.jsonl
@@ -253,6 +254,15 @@ def _fallback_warning(provider: str, fallback: str | None) -> None:
         "(further fallbacks for this pair logged at debug until {p} recovers)",
         p=provider, fb=fallback,
     )
+
+
+def _call_timeout(own: float, timeout_s: float | None) -> float | Timeout:
+    """HTTP timeout for one call: the client's own, or within the caller's budget.
+
+    With a budget, connecting and then waiting for the answer end by it
+    together. It limits silence, not a transfer that keeps trickling in.
+    """
+    return own if timeout_s is None else Timeout(total=timeout_s, connect=own, read=own)
 
 
 def supported_chat_kwargs(client: Any, **wanted: Any) -> dict[str, Any]:
@@ -1114,6 +1124,7 @@ class _OpenAICompatibleClient:
         num_predict: int = 4096,
         system_knowledge: list[str] | None = None,
         extra_metadata: dict | None = None,
+        timeout_s: float | None = None,
     ) -> str | None:
         if not self.is_available:
             return None
@@ -1137,7 +1148,7 @@ class _OpenAICompatibleClient:
                 f"{self.base_url}/chat/completions",
                 json=payload,
                 headers=headers,
-                timeout=self.timeout,
+                timeout=_call_timeout(self.timeout, timeout_s),
             )
             latency_ms = (time.monotonic() - start) * 1000
 
@@ -1340,6 +1351,7 @@ class GeminiClient:
         num_predict: int = 4096,
         system_knowledge: list[str] | None = None,
         extra_metadata: dict | None = None,
+        timeout_s: float | None = None,
     ) -> str | None:
         if not self.is_available:
             return None
@@ -1370,7 +1382,7 @@ class GeminiClient:
                     "x-goog-api-key": self.api_key,
                     "Content-Type": "application/json",
                 },
-                timeout=self.timeout,
+                timeout=_call_timeout(self.timeout, timeout_s),
             )
             latency_ms = (time.monotonic() - start) * 1000
 
@@ -1520,6 +1532,7 @@ class AnthropicClient:
         num_predict: int = 4096,
         system_knowledge: list[str] | None = None,
         extra_metadata: dict | None = None,
+        timeout_s: float | None = None,
     ) -> str | None:
         """Send chat to Claude API."""
         if not self.is_available:
@@ -1558,7 +1571,7 @@ class AnthropicClient:
                 f"{self.base_url}/messages",
                 json=payload,
                 headers=headers,
-                timeout=self.timeout,
+                timeout=_call_timeout(self.timeout, timeout_s),
             )
             latency_ms = (time.monotonic() - start) * 1000
 

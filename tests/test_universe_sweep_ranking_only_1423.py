@@ -45,7 +45,7 @@ def _stub_stack(monkeypatch: pytest.MonkeyPatch, *, verdict: str = "high") -> li
     monkeypatch.setattr(dg, "_run_prediction", lambda engine, t, h: (prediction, None))
     monkeypatch.setattr(dg, "_run_red_team", lambda p, llm_client=None: (None, 0.1, None))
     monkeypatch.setattr(dg, "_run_provenance", lambda engine, p, r: (provenance, None))
-    monkeypatch.setattr(dg, "_run_pattern_library", lambda engine, t: (None, None, None))
+    monkeypatch.setattr(dg, "_run_pattern_library", lambda engine, t, **kw: (None, None, None))
     monkeypatch.setattr(dg, "_run_stress_test", lambda p: (stress, "robust", 0.9, None))
 
     def fake_ticket(provenance_report: Any, **kwargs: Any) -> tuple[Any, str | None]:
@@ -123,10 +123,10 @@ def _record_gateway(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
             trade_ticket=None, stage_errors=errors,
         )
 
-    # Patch the module the ranker's late import will load *now*: another test
-    # file (test_pair_conviction.py) swaps ``intelligence.decision_gateway``
-    # in sys.modules and pops it, so the object imported at the top of this
-    # file can be a stale copy by the time this runs.
+    # Patch the module the ranker's late import will load *now*: a test file
+    # that swaps ``intelligence.decision_gateway`` in sys.modules and pops it
+    # (test_pair_conviction.py did until #1832) leaves the object imported at
+    # the top of this file a stale copy by the time this runs.
     current = importlib.import_module("intelligence.decision_gateway")
     monkeypatch.setattr(current, "should_i_trade", fake_should_i_trade)
     monkeypatch.setattr(ur, "_get_ticker_sector", lambda t: "tech")

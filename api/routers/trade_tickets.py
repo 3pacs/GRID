@@ -29,6 +29,7 @@ from api.dependencies import get_db_engine
 from trading.contagion_to_ticket import (
     IV_BASIS_DEFAULT,
     IV_BASIS_MEASURED,
+    MAX_ABS_MARGIN_IMPACT,
     generate_tickets_for_prediction,
     generate_tickets_for_recent_predictions,
 )
@@ -58,6 +59,10 @@ _DEALER_LEVEL_FIELDS = ("gamma_wall", "max_pain", "flip_level", "put_wall", "cal
 # An implied vol is a fraction (0.30 = 30%); above 10 (1,000%) it is not a usable value.
 MAX_TICKET_IV = 10.0
 _IV_BASES = (IV_BASIS_MEASURED, IV_BASIS_DEFAULT)
+# A price below one cent is not a tradable option or stock price: only bad data produces one (#1583).
+# It is kept (not hidden) and flagged in ``data_issues``; the page shows it as "<$0.01" with a note.
+SUB_CENT_PRICE = 0.01
+SUB_CENT_ISSUE = "sub_cent_price"
 
 
 def _finite_price(value: Any) -> float | None:
@@ -76,7 +81,11 @@ def _validated_ticket(ticket: dict[str, Any]) -> dict[str, Any]:
       finite number) becomes None, which the page shows as not reported. A measured 0 is kept.
     * Prices (``_PRICE_FIELDS`` and the dealer levels) must be finite and in (0, MAX_TICKET_PRICE];
       anything else, including 0, becomes None: a $0.00 strike, premium or level is not a price.
-    * ``margin_impact_pct`` must be a finite number within +/-1e6, ``dte`` whole days in [0, 36500].
+    * ``margin_impact_pct`` must be a finite number within +/-MAX_ABS_MARGIN_IMPACT (the producer's
+      bound), ``dte`` whole days in [0, 36500].
+    * A price in (0, SUB_CENT_PRICE) is kept and named in ``data_issues`` as
+      ``"sub_cent_price:<field>"``: a data issue, flagged rather than hidden. ``data_issues`` is set
+      only when there is one.
     * ``iv_atm`` must be finite and in (0, MAX_TICKET_IV]; ``iv_basis`` must be ``measured`` or
       ``default_0.30``. Anything else becomes None, which the page shows as an unknown IV basis.
     """
@@ -91,7 +100,8 @@ def _validated_ticket(ticket: dict[str, Any]) -> dict[str, Any]:
         if key in cleaned:
             cleaned[key] = _finite_price(cleaned[key])
     if "margin_impact_pct" in cleaned:
-        cleaned["margin_impact_pct"] = _finite_in_range(cleaned["margin_impact_pct"], -1e6, 1e6)
+        cleaned["margin_impact_pct"] = _finite_in_range(
+            cleaned["margin_impact_pct"], -MAX_ABS_MARGIN_IMPACT, MAX_ABS_MARGIN_IMPACT)
     if "iv_atm" in cleaned:
         iv = _finite_in_range(cleaned["iv_atm"], 0.0, MAX_TICKET_IV)
         cleaned["iv_atm"] = iv if iv is not None and iv > 0 else None
@@ -107,6 +117,10 @@ def _validated_ticket(ticket: dict[str, Any]) -> dict[str, Any]:
             if key in ctx:
                 ctx[key] = _finite_price(ctx[key])
         cleaned["dealer_gamma_context"] = ctx
+    issues = [f"{SUB_CENT_ISSUE}:{key}" for key in _PRICE_FIELDS
+              if isinstance(cleaned.get(key), float) and cleaned[key] < SUB_CENT_PRICE]
+    if issues:
+        cleaned["data_issues"] = issues
     return cleaned
 
 

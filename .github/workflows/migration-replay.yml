@@ -87,8 +87,23 @@ jobs:
       - name: Stamp the baseline
         run: python -m alembic stamp 7e4dfecce247
 
+      # Stands in for step A of the forward-D1 ask (docs/research/d1-forward-visibility-receipts-v0.md section 7):
+      # the D1 revision refuses to run without the writer role. PostgreSQL 15's public already grants no CREATE to
+      # PUBLIC. The PostgreSQL 14 shape, refusal included, is d1-receipts-pg14.yml.
+      - name: D1 writer role (step A stand-in, this container only)
+        run: psql -v ON_ERROR_STOP=1 -q -c "CREATE ROLE grid_d1_writer NOLOGIN"
+
       - name: Upgrade to head
         run: python -m alembic upgrade head
+
+      - name: Report the owner of the D1 tables (the deploy role)
+        run: |
+          set -euo pipefail
+          owners="$(psql -tAc "SELECT string_agg(DISTINCT pg_get_userbyid(relowner), ',') FROM pg_class
+                               WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
+                                 AND relname IN ('d1_edgar_filings', 'd1_price_bars', 'd1_snapshots', 'd1_visibility_receipts')")"
+          echo "owner of the four D1 tables: $owners"
+          test "$owners" = "grid"
 
       - name: Assert the database is at every head
         run: |

@@ -28,11 +28,15 @@ import json
 import math
 import subprocess
 from collections.abc import Sequence
-from datetime import UTC, date, datetime, time
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any
 
 from loguru import logger as log
+
+# datetime.UTC is 3.11+. The hourly cron steps run the host's 3.10 system Python
+# (scripts/grid_cron_env.sh), so this module must import there.
+UTC = timezone.utc
 
 __all__ = [
     "ENGINE_PRODUCER",

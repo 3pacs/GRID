@@ -20,8 +20,11 @@ data + LLM narrative synthesis.
 
 from __future__ import annotations
 
-import json
+import contextlib
 import hashlib
+import json
+import os
+import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -48,8 +51,28 @@ class _NumpyEncoder(json.JSONEncoder):
             return obj.isoformat()
         return super().default(obj)
 
-_CACHE_DIR = Path(__file__).parent.parent / "outputs" / "capital_flow_research"
+# Research files live outside any release checkout on grid-svr, under the shared
+# /data/grid/outputs root that outputs/llm_insights and others already point into.
+# Inside a release they were left behind by the next deploy and lost when that
+# release was cleared. A host without the shared root keeps using its checkout.
+_SHARED_OUTPUTS_ROOT = Path("/data/grid/outputs")
+_CHECKOUT_CACHE_DIR = Path(__file__).resolve().parent.parent / "outputs" / "capital_flow_research"
+
+
+def capital_flow_cache_dir(*, shared_root: Path = _SHARED_OUTPUTS_ROOT) -> Path:
+    """Directory capital flow research runs are written to (see above)."""
+    if shared_root.is_dir():
+        return shared_root / "capital_flow_research"
+    return _CHECKOUT_CACHE_DIR
+
+
+_CACHE_DIR = capital_flow_cache_dir()
 _CACHE_TTL_HOURS = 4  # Reuse a research run within this window
+# Services pinned to different releases share the folder, so a saved run is reused
+# only by code that agrees on what it means. Raise this whenever the result's
+# fields, or how any of them is computed, change. Files of other versions are
+# ignored, never deleted.
+_CACHE_VERSION = 1
 
 
 # ---------------------------------------------------------------------------
@@ -94,7 +117,6 @@ class CapitalFlowResearchEngine:
     ) -> None:
         self.engine = db_engine
         self.llm = llm_client
-        _CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
         if self.llm is None:
             try:
@@ -128,7 +150,7 @@ class CapitalFlowResearchEngine:
 
         cache_key = self._cache_key(as_of, sectors)
         if not force:
-            cached = self._load_cache(cache_key)
+            cached = self._load_cache(cache_key, as_of)
             if cached:
                 log.info("Capital flow research cache hit: {k}", k=cache_key[:12])
                 return cached
@@ -853,28 +875,37 @@ class CapitalFlowResearchEngine:
     # Cache
     # ------------------------------------------------------------------
     def _cache_key(self, as_of: date, sectors: list[str] | None) -> str:
-        key_str = f"{as_of.isoformat()}:{','.join(sorted(sectors)) if sectors else 'all'}"
+        key_str = f"v{_CACHE_VERSION}:{as_of.isoformat()}:{','.join(sorted(sectors)) if sectors else 'all'}"
         return hashlib.md5(key_str.encode()).hexdigest()
 
-    def _load_cache(self, key: str) -> dict | None:
-        path = _CACHE_DIR / f"{key}.json"
-        if not path.exists():
-            return None
+    def _load_cache(self, key: str, as_of: date) -> dict | None:
+        """A saved run for this date and cache version, made within the window, or None."""
         try:
-            data = json.loads(path.read_text())
-            gen_at = datetime.fromisoformat(data.get("generated_at", "2000-01-01"))
-            if (datetime.now() - gen_at).total_seconds() > _CACHE_TTL_HOURS * 3600:
+            data = json.loads((_CACHE_DIR / f"{key}.json").read_text(encoding="utf-8"))
+            if data.pop("cache_version") != _CACHE_VERSION or data["as_of"] != as_of.isoformat():
                 return None
-            return data
-        except Exception:
+            age = datetime.now() - datetime.fromisoformat(data["generated_at"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
+        return data if timedelta(0) <= age <= timedelta(hours=_CACHE_TTL_HOURS) else None
 
     def _save_cache(self, key: str, result: dict) -> None:
+        """Save a run whole or not at all: readers and other writers never see part of a file."""
+        tmp = None
         try:
-            path = _CACHE_DIR / f"{key}.json"
-            path.write_text(json.dumps(result, indent=2, cls=_NumpyEncoder))
+            text = json.dumps({"cache_version": _CACHE_VERSION, **result}, indent=2, cls=_NumpyEncoder)
+            _CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = _CACHE_DIR / f".{key}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+            with open(tmp, "x", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, _CACHE_DIR / f"{key}.json")
         except Exception as exc:
             log.warning("Cache save failed: {e}", e=str(exc))
+            if tmp is not None:
+                with contextlib.suppress(OSError):
+                    tmp.unlink(missing_ok=True)
 
     def _log_insight(self, result: dict, as_of: date) -> None:
         """Log the research to the LLM insight archive."""

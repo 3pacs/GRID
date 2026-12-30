@@ -1,6 +1,6 @@
 """D0 contract revision 7 (D2-H1 struck), signed 2026-11-26 and superseded by revision 8 (2026-12-08).
 
-Revision 8 changed only who reviews (section 10.7), so every revision 7 rule checked here is still live;
+Revision 8 changed only who reviews (section 10.7), so every revision 7 rule checked here was live in revision 8;
 the signature displays and the version label are now revision 8's (tests/test_d0_contract_revision8.py)."""
 
 from __future__ import annotations
@@ -10,9 +10,10 @@ from pathlib import Path
 
 from analysis import d0_admission as A
 from analysis import d0_manifest as M
+from tests._d0_contract_history import REVISION_8_BODY_SHA256, revision_8_file
 
 ROOT = Path(__file__).resolve().parents[1]
-FILE = (ROOT / M.CONTRACT_PATH).read_text(encoding="utf-8").replace("\r\n", "\n")
+FILE = revision_8_file()  # history: the revision 8 file these checks were written against
 BODY = M.contract_body(FILE)
 DRAFT = json.loads((ROOT / "docs/research/d0-contract-revision-7-draft.json").read_text(encoding="utf-8"))
 B, E = "<!-- D2-H1-HISTORY-BEGIN -->", "<!-- D2-H1-HISTORY-END -->"
@@ -39,11 +40,11 @@ def section(text: str, start: str, end: str) -> str:
 
 
 def test_revision_7_was_signed_and_is_kept_in_the_revision_8_body():
-    assert M.body_sha256(BODY) == M.D0_CONTRACT_BODY_SHA256 != DRAFT["base_body_sha256"]
+    assert M.body_sha256(BODY) == REVISION_8_BODY_SHA256 != DRAFT["base_body_sha256"]
     assert "**revision 8**" in BODY and "revision 7: D2-H1 struck, §10.6" in BODY
     assert "### 10.6 Revision 7" in BODY and "**Owner signature (2026-11-26).**" in BODY
     assert BODY.count(B) == BODY.count(E) >= 4
-    assert M.D0_CONTRACT_BODY_SHA256 not in FILE  # the hash is never inside the body
+    assert REVISION_8_BODY_SHA256 not in FILE  # the hash is never inside the body
 
 
 def test_every_draft_change_is_in_the_signed_text_except_the_reworded_status_lines():

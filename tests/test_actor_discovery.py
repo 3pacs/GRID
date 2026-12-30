@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-
+from ingestion.altdata.verified_13f_filers import filer_by_cik
 from intelligence.actor_discovery import (
     _normalize_name,
     _actor_id_insider,
@@ -20,6 +20,7 @@ from intelligence.actor_discovery import (
     _actor_id_gov_official,
     _upsert_actor,
     _upsert_connection,
+    _SEED_13F_AUM_USD,
     _SEED_13F_FILERS,
     get_actor_stats,
 )
@@ -101,6 +102,17 @@ class TestSeedData:
         for cik in _SEED_13F_FILERS:
             assert cik.isdigit(), f"CIK {cik} is not all digits"
             assert len(cik) == 10, f"CIK {cik} is not 10 chars"
+
+    def test_seed_ciks_and_names_are_the_verified_ones(self):
+        for cik, info in _SEED_13F_FILERS.items():
+            filer = filer_by_cik(cik)
+            assert filer is not None and info["name"] == filer.display_name
+        assert _SEED_13F_FILERS["0001350694"]["name"] == "Bridgewater Associates, LP"   # was BlackRock
+        assert _SEED_13F_FILERS["0002012383"]["name"] == "BlackRock, Inc."
+
+    def test_every_aum_estimate_belongs_to_a_verified_filer(self):
+        """A key the map does not hold would drop its manager without a word."""
+        assert len(_SEED_13F_FILERS) == len(_SEED_13F_AUM_USD)
 
 
 # ══════════════════════════════════════════════════════════════════════════

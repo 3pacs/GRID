@@ -1,0 +1,10 @@
+{
+ "bytes": 1544153,
+ "file": "companies.csv at the store root (written by smallcap_universe.build beside the generation; not in panel-manifest.json)",
+ "g15_context_rows": 7,
+ "measured_at": "2026-12-12T00:48:59+00:00",
+ "modified_utc": "2026-11-21T14:17:32+00:00",
+ "receipt": "g15_companies_csv",
+ "rows_equal_g15_context": true,
+ "sha256": "5f7446bdf2c7de40159b348265f55f3cb4642484dd697a2cb80689b53141ea4f"
+}

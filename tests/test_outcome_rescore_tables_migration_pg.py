@@ -86,8 +86,32 @@ def test_insert_ok_and_update_delete_truncate_refused(scratch, table):
         assert conn.execute(text(f"SELECT count(*) FROM {table}")).scalar() == 1
 
 
-def test_grid_role_holds_select_insert_only(scratch):
-    engine, schema = scratch
+@pytest.fixture()
+def owned(scratch, pg_engine: Engine):
+    """``scratch`` with the schema and its tables owned by a role of their own.
+
+    A table's owner holds every privilege on it, so the ``grid`` role's grants can only be read when ``grid``
+    (which may be the role this suite connects as) does not own the tables.
+    """
+    _engine, schema = scratch
+    owner = f"{schema}_owner"
+    with pg_engine.begin() as conn:
+        conn.execute(text(f'CREATE ROLE "{owner}" NOLOGIN'))
+        conn.execute(text(f'ALTER SCHEMA "{schema}" OWNER TO "{owner}"'))
+        for table in ("signal_sources", "decision_journal"):
+            conn.execute(text(f'ALTER TABLE "{schema}".{table} OWNER TO "{owner}"'))
+    engine = create_engine(pg_engine.url, connect_args={"options": f"-csearch_path={schema} -crole={owner}"})
+    try:
+        yield engine, schema
+    finally:
+        engine.dispose()
+        with pg_engine.begin() as conn:
+            conn.execute(text(f'DROP OWNED BY "{owner}" CASCADE'))
+            conn.execute(text(f'DROP ROLE "{owner}"'))
+
+
+def test_grid_role_holds_select_insert_only(owned):
+    engine, schema = owned
     _upgrade(engine)
     with engine.connect() as conn:
         if conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = 'grid'")).scalar() is None:

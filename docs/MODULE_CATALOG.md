@@ -80,6 +80,8 @@ High-value alternative data sources in `ingestion/altdata/`:
 
 **Economic Indicators:**
 - `ads_index.py` — Aruoba-Diebold-Scotti Business Conditions Index (daily)
+- `hyperliquid_puller.py` — Hyperliquid perpetuals: daily funding (24 hourly settlements) and open interest, 20 coins
+- `sffed_news_sentiment.py` — San Francisco Fed Daily News Sentiment Index (newspaper tone, published weekly)
 - `baltic_dry.py` — [[Baltic Dry Index|Baltic Dry]] Index + shipping costs
 - `cboe_indices.py` — CBOE VIX, put/call ratios, skew indices
 - `cftc_cot.py` — [[CFTC COT|CFTC]] [[CFTC COT|Commitments of Traders]] (weekly positioning)
@@ -480,7 +482,7 @@ Pydantic request/response models:
 ### Outputs & Logging
 - `outputs/llm_logger.py` — Timestamped markdown logger
 - `outputs/insight_scanner.py` — Periodic LLM insight scanner
-- `server_log/git_sink.py` — Loguru sink to git-tracked JSONL
+- `server_log/git_sink.py` — Loguru sink to a local JSONL file
 - `server_log/inbox.py` — Operator inbox (git-based comms)
 - `server_log/sanitizer.py` — Sanitize logs (scrub secrets)
 

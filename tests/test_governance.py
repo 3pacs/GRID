@@ -1,18 +1,19 @@
 """
 Tests for the GRID governance registry and promotion gate modules.
 
-Uses unittest.mock to avoid real database connections. Tests cover the
+Uses mocks and an in-memory registry to avoid real database connections. Tests cover the
 ModelRegistry lifecycle state machine and GateChecker promotion requirements.
 """
 
 from __future__ import annotations
 
 from datetime import timedelta
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from governance.hypothesis_labels import LEGACY_CUTOFF
+from tests.registry_fake import FakeRegistryDB, StubGates, make_registry
 
 # Hypothesis rows are (state, created_at, label); validated = post-cutoff, unlabelled.
 _POST_CUTOFF = LEGACY_CUTOFF + timedelta(days=1)
@@ -385,7 +386,9 @@ class TestGateCheckerAllGates:
 
 
 # ===========================================================================
-# ModelRegistry tests
+# ModelRegistry tests (the guarded path, #1308; in-memory database in
+# tests/registry_fake.py, PostgreSQL proofs in
+# tests/test_model_registry_transitions_pg.py)
 # ===========================================================================
 
 
@@ -393,442 +396,135 @@ class TestModelRegistryTransitionValid:
     """Tests for valid state transitions through the ModelRegistry."""
 
     def test_candidate_to_shadow(self):
-        """CANDIDATE -> SHADOW succeeds when gates pass."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
+        """CANDIDATE -> SHADOW succeeds when gates pass, and is logged."""
+        db = FakeRegistryDB([{"id": 1, "state": "CANDIDATE"}])
+        gates = StubGates()
+        reg = make_registry(db, gates)
 
-        # Model lookup: state='CANDIDATE', layer='REGIME', name='m1', version='v1'
-        conn.execute.return_value.fetchone.return_value = _row(
-            "CANDIDATE", "REGIME", "m1", "v1"
-        )
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-            reg.gate_checker.check_all_gates.return_value = {
-                "passed": True,
-                "details": ["all good"],
-            }
-
-        result = reg.transition(
-            model_id=1, new_state="SHADOW", operator_id="ops"
-        )
-
-        assert result is True
-        reg.gate_checker.check_all_gates.assert_called_once_with(1, "SHADOW")
+        assert reg.transition(model_id=1, new_state="SHADOW", operator_id="ops") is True
+        assert gates.calls == [(1, "SHADOW")]
+        assert [(e["from_state"], e["to_state"]) for e in db.log] == [("CANDIDATE", "SHADOW")]
 
     def test_shadow_to_staging(self):
         """SHADOW -> STAGING succeeds when gates pass."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
+        db = FakeRegistryDB([{"id": 2, "state": "SHADOW", "layer": "TACTICAL"}])
+        reg = make_registry(db)
 
-        conn.execute.return_value.fetchone.return_value = _row(
-            "SHADOW", "TACTICAL", "m2", "v2"
-        )
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-            reg.gate_checker.check_all_gates.return_value = {
-                "passed": True,
-                "details": [],
-            }
-
-        result = reg.transition(
-            model_id=2, new_state="STAGING", operator_id="ops"
-        )
-
-        assert result is True
+        assert reg.transition(model_id=2, new_state="STAGING", operator_id="ops") is True
+        assert db.state(2) == "STAGING"
 
     def test_staging_to_production_demotes_existing(self):
-        """STAGING -> PRODUCTION demotes the existing PRODUCTION model."""
-        engine = _mock_engine()
+        """STAGING -> PRODUCTION demotes the existing PRODUCTION model through the log."""
+        db = FakeRegistryDB([{"id": 77, "state": "PRODUCTION"}, {"id": 3, "state": "STAGING"}])
+        reg = make_registry(db)
 
-        # First call (connect context): model lookup
-        # Subsequent calls (begin context): existing prod lookup, then updates
-        # We need separate side effects for connect vs begin
-        model_row = _row("STAGING", "REGIME", "m3", "v3")
-        existing_prod_row = _row(77)
-
-        # The connect() context manager returns fetchone for model lookup
-        connect_conn = MagicMock()
-        connect_conn.execute.return_value.fetchone.return_value = model_row
-        engine.connect.return_value.__enter__ = MagicMock(return_value=connect_conn)
-
-        # The begin() context manager handles the writes
-        begin_conn = MagicMock()
-        begin_conn.execute.return_value.fetchone.return_value = existing_prod_row
-        engine.begin.return_value.__enter__ = MagicMock(return_value=begin_conn)
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-            reg.gate_checker.check_all_gates.return_value = {
-                "passed": True,
-                "details": [],
-            }
-
-        result = reg.transition(
-            model_id=3, new_state="PRODUCTION", operator_id="admin"
-        )
-
-        assert result is True
-        # Should have executed multiple statements: existing prod query, demote, promote
-        assert begin_conn.execute.call_count >= 2
+        assert reg.transition(model_id=3, new_state="PRODUCTION", operator_id="admin") is True
+        assert db.state(77) == "SHADOW"
+        assert db.state(3) == "PRODUCTION"
+        assert [(e["model_id"], e["path"]) for e in db.log] == [(77, "demotion"), (3, "transition")]
 
 
 class TestModelRegistryTransitionInvalid:
     """Tests for invalid state transitions."""
 
-    def test_candidate_to_production_raises(self):
-        """CANDIDATE -> PRODUCTION is not allowed and raises ValueError."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
-
-        conn.execute.return_value.fetchone.return_value = _row(
-            "CANDIDATE", "REGIME", "m1", "v1"
-        )
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-
+    @pytest.mark.parametrize("start,target", [
+        ("CANDIDATE", "PRODUCTION"),
+        ("CANDIDATE", "STAGING"),
+        ("SHADOW", "PRODUCTION"),
+        ("RETIRED", "CANDIDATE"),
+        ("RETIRED", "PRODUCTION"),
+        ("STAGING", "FLAGGED"),
+    ])
+    def test_invalid_edge_raises_and_writes_nothing(self, start, target):
+        db = FakeRegistryDB([{"id": 1, "state": start}])
         with pytest.raises(ValueError, match="Invalid transition"):
-            reg.transition(
-                model_id=1, new_state="PRODUCTION", operator_id="ops"
-            )
-
-    def test_candidate_to_staging_raises(self):
-        """CANDIDATE -> STAGING is not allowed (must go through SHADOW)."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
-
-        conn.execute.return_value.fetchone.return_value = _row(
-            "CANDIDATE", "REGIME", "m1", "v1"
-        )
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-
-        with pytest.raises(ValueError, match="Invalid transition"):
-            reg.transition(
-                model_id=1, new_state="STAGING", operator_id="ops"
-            )
-
-    def test_shadow_to_production_raises(self):
-        """SHADOW -> PRODUCTION is not allowed (must go through STAGING)."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
-
-        conn.execute.return_value.fetchone.return_value = _row(
-            "SHADOW", "REGIME", "m1", "v1"
-        )
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-
-        with pytest.raises(ValueError, match="Invalid transition"):
-            reg.transition(
-                model_id=1, new_state="PRODUCTION", operator_id="ops"
-            )
+            make_registry(db).transition(model_id=1, new_state=target, operator_id="ops")
+        assert db.state(1) == start
+        assert db.log == []
 
     def test_model_not_found_raises(self):
         """Transition on a nonexistent model raises ValueError."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
-
-        conn.execute.return_value.fetchone.return_value = None
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-
         with pytest.raises(ValueError, match="not found"):
-            reg.transition(
-                model_id=999, new_state="SHADOW", operator_id="ops"
-            )
+            make_registry(FakeRegistryDB()).transition(model_id=999, new_state="SHADOW", operator_id="ops")
 
     def test_gate_failure_raises(self):
         """Transition raises ValueError when gate check fails."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
-
-        conn.execute.return_value.fetchone.return_value = _row(
-            "CANDIDATE", "REGIME", "m1", "v1"
-        )
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-            reg.gate_checker.check_all_gates.return_value = {
-                "passed": False,
-                "details": ["validation_run_id is not set"],
-            }
-
+        db = FakeRegistryDB([{"id": 1, "state": "CANDIDATE"}])
         with pytest.raises(ValueError, match="Gate check failed"):
-            reg.transition(
-                model_id=1, new_state="SHADOW", operator_id="ops"
-            )
+            make_registry(db, StubGates(passed=False)).transition(model_id=1, new_state="SHADOW", operator_id="ops")
+        assert db.log == []
 
 
 class TestModelRegistryGetProductionModel:
     """Tests for the get_production_model method."""
 
     def test_returns_none_when_no_production_model(self):
-        """Returns None when no PRODUCTION model exists for the layer."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
-
-        conn.execute.return_value.fetchone.return_value = None
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-
-        result = reg.get_production_model("REGIME")
-
-        assert result is None
+        assert make_registry(FakeRegistryDB()).get_production_model("REGIME") is None
 
     def test_returns_model_dict_when_found(self):
-        """Returns a dict representation when a PRODUCTION model exists."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
-
-        mock_row = MagicMock()
-        mock_row._mapping = {
-            "id": 1,
-            "name": "regime-v3",
-            "version": "3.0",
-            "state": "PRODUCTION",
-            "layer": "REGIME",
-        }
-        conn.execute.return_value.fetchone.return_value = mock_row
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-
-        result = reg.get_production_model("REGIME")
-
+        db = FakeRegistryDB([{"id": 1, "state": "PRODUCTION", "name": "regime-v3"}])
+        result = make_registry(db).get_production_model("REGIME")
         assert result is not None
         assert result["name"] == "regime-v3"
         assert result["state"] == "PRODUCTION"
         assert result["layer"] == "REGIME"
+
+    def test_returns_none_while_the_layer_model_is_flagged(self):
+        """FLAGGED serves nothing, and the predecessor is not served in its place."""
+        db = FakeRegistryDB([{"id": 1, "state": "SHADOW"},
+                             {"id": 2, "state": "FLAGGED", "predecessor_id": 1}])
+        assert make_registry(db).get_production_model("REGIME") is None
 
 
 class TestModelRegistryFlagModel:
     """Tests for the flag_model method."""
 
     def test_flag_production_model_succeeds(self):
-        """Flagging a PRODUCTION model succeeds."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
+        db = FakeRegistryDB([{"id": 1, "state": "PRODUCTION"}])
+        assert make_registry(db).flag_model(model_id=1, reason="Performance degradation") is True
+        assert db.state(1) == "FLAGGED"
+        assert db.log[0]["path"] == "flag"
 
-        conn.execute.return_value.fetchone.return_value = _row("PRODUCTION")
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-
-        result = reg.flag_model(model_id=1, reason="Performance degradation")
-
-        assert result is True
-
-    def test_flag_non_production_model_raises(self):
-        """Flagging a model that is not in PRODUCTION raises ValueError."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
-
-        conn.execute.return_value.fetchone.return_value = _row("SHADOW")
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-
+    @pytest.mark.parametrize("state", ["SHADOW", "CANDIDATE", "FLAGGED", "RETIRED"])
+    def test_flag_non_production_model_raises(self, state):
+        db = FakeRegistryDB([{"id": 1, "state": state}])
         with pytest.raises(ValueError, match="Can only flag PRODUCTION"):
-            reg.flag_model(model_id=1, reason="Bad performance")
-
-    def test_flag_candidate_model_raises(self):
-        """Flagging a CANDIDATE model raises ValueError."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
-
-        conn.execute.return_value.fetchone.return_value = _row("CANDIDATE")
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-
-        with pytest.raises(ValueError, match="Can only flag PRODUCTION"):
-            reg.flag_model(model_id=1, reason="Drift detected")
+            make_registry(db).flag_model(model_id=1, reason="Bad performance")
+        assert db.log == []
 
     def test_flag_nonexistent_model_raises(self):
-        """Flagging a nonexistent model raises ValueError."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
-
-        conn.execute.return_value.fetchone.return_value = None
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-
         with pytest.raises(ValueError, match="not found"):
-            reg.flag_model(model_id=999, reason="Gone")
+            make_registry(FakeRegistryDB()).flag_model(model_id=999, reason="Gone")
 
 
 class TestModelRegistryRollback:
     """Tests for the rollback method."""
 
     def test_rollback_retires_current_and_promotes_predecessor(self):
-        """Rollback retires the current model and promotes its predecessor."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
+        """Rollback retires the current model and restores its predecessor, all logged."""
+        db = FakeRegistryDB([{"id": 10, "state": "SHADOW"},
+                             {"id": 5, "state": "FLAGGED", "predecessor_id": 10}])
+        reg = make_registry(db)
 
-        # rollback() reads predecessor_id, layer, state
-        conn.execute.return_value.fetchone.return_value = _row(
-            10, "REGIME", "FLAGGED"
-        )
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-
-        # Mock transition to avoid recursive DB calls
-        reg.transition = MagicMock(return_value=True)
-
-        result = reg.rollback(model_id=5, operator_id="admin")
-
-        assert result is True
-
-        # First transition call: retire the current model
-        retire_call = reg.transition.call_args_list[0]
-        assert retire_call == call(5, "RETIRED", "admin", reason="Rollback")
-
-        # Second transition call: promote the predecessor
-        promote_call = reg.transition.call_args_list[1]
-        assert promote_call == call(
-            10, "PRODUCTION", "admin", reason="Rollback promotion"
-        )
+        assert reg.rollback(model_id=5, operator_id="admin") is True
+        assert db.state(5) == "RETIRED"
+        assert db.state(10) == "PRODUCTION"
+        assert [(e["model_id"], e["from_state"], e["to_state"]) for e in db.log] == [
+            (5, "FLAGGED", "RETIRED"),
+            (10, "SHADOW", "STAGING"),
+            (10, "STAGING", "PRODUCTION"),
+        ]
+        assert {e["path"] for e in db.log} == {"rollback"}
+        assert {e["operator"] for e in db.log} == {"admin"}
 
     def test_rollback_no_predecessor_raises(self):
-        """Rollback raises ValueError when there is no predecessor."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
-
-        # predecessor_id=None
-        conn.execute.return_value.fetchone.return_value = _row(
-            None, "REGIME", "FLAGGED"
-        )
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-
+        db = FakeRegistryDB([{"id": 5, "state": "FLAGGED"}])
         with pytest.raises(ValueError, match="no predecessor"):
-            reg.rollback(model_id=5, operator_id="admin")
+            make_registry(db).rollback(model_id=5, operator_id="admin")
 
     def test_rollback_model_not_found_raises(self):
-        """Rollback raises ValueError when the model does not exist."""
-        engine = _mock_engine()
-        conn = engine._mock_conn
-
-        conn.execute.return_value.fetchone.return_value = None
-
-        from governance.registry import ModelRegistry
-
-        with patch.object(
-            ModelRegistry, "__init__", lambda self, db_engine: None
-        ):
-            reg = ModelRegistry.__new__(ModelRegistry)
-            reg.engine = engine
-            reg.gate_checker = MagicMock()
-
         with pytest.raises(ValueError, match="not found"):
-            reg.rollback(model_id=999, operator_id="admin")
-
+            make_registry(FakeRegistryDB()).rollback(model_id=999, operator_id="admin")
 
 # ===========================================================================
 # Valid transition map coverage
@@ -856,14 +552,21 @@ class TestValidTransitionMap:
 
         assert _VALID_TRANSITIONS["STAGING"] == {"PRODUCTION", "RETIRED"}
 
-    def test_production_can_go_to_flagged_or_retired(self):
-        """PRODUCTION can transition to FLAGGED or RETIRED."""
-        from governance.registry import _VALID_TRANSITIONS
+    def test_production_can_go_to_flagged_retired_or_demoted(self):
+        """PRODUCTION can transition to FLAGGED or RETIRED, or be demoted to SHADOW."""
+        from governance.registry import _RESTRICTED_EDGES, _VALID_TRANSITIONS
 
-        assert _VALID_TRANSITIONS["PRODUCTION"] == {"FLAGGED", "RETIRED"}
+        assert _VALID_TRANSITIONS["PRODUCTION"] == {"FLAGGED", "RETIRED", "SHADOW"}
+        assert _RESTRICTED_EDGES[("PRODUCTION", "SHADOW")] == "demotion"
 
     def test_flagged_can_go_to_retired_or_production(self):
         """FLAGGED can transition to RETIRED or back to PRODUCTION."""
         from governance.registry import _VALID_TRANSITIONS
 
         assert _VALID_TRANSITIONS["FLAGGED"] == {"RETIRED", "PRODUCTION"}
+
+    def test_retired_is_terminal(self):
+        """RETIRED has no outgoing edges."""
+        from governance.registry import _VALID_TRANSITIONS
+
+        assert _VALID_TRANSITIONS["RETIRED"] == set()

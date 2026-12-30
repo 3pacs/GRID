@@ -37,6 +37,7 @@ from ingestion.altdata.congressional import (
     _normalize_txn_type,
     resolve_disclosure_date,
 )
+from intelligence.actor_identity import is_placeholder_ticker
 
 # ── Amount range mapping (mirrors congressional.py / dollar_flows.py) ────
 
@@ -472,6 +473,8 @@ def sync_insider_trades(engine: Engine) -> int:
                 log.debug("flow_materializer: skipping malformed insider row ticker={t}", t=r[0])
                 continue
             ticker = r[0]
+            if is_placeholder_ticker(ticker):
+                continue
             trade_date = r[1]
             batch.append({
                 "ticker": ticker,
@@ -562,7 +565,7 @@ def build_congressional_rows(src_rows: Any) -> tuple[list[dict], dict[str, int]]
             except (ValueError, TypeError):
                 txn_date = None
         ticker = _normalize_ticker(ticker or "")
-        if txn_date is None or not ticker:
+        if txn_date is None or is_placeholder_ticker(ticker):
             skip("missing_trade_date_or_ticker")
             continue
 

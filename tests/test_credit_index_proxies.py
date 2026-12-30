@@ -10,20 +10,31 @@ from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
 from datetime import date
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from ingestion.altdata.credit_index_proxies import (
+    BASIS_UNAVAILABLE,
     CreditIndexBasis,
     CreditIndexProxiesPuller,
     CreditProxySnapshot,
+    MISLABELLED_SERIES,
     PROXY_CORRELATION_NOTES,
     PROXY_SERIES,
     compute_ig_hy_basis,
+    ig_hy_basis_unavailable,
     run_credit_index_proxies_puller,
 )
+from store.availability import is_unavailable
+
+REPO = Path(__file__).resolve().parents[1]
+
+EURO_GROUP = "cat_13_euro_at1"
+EURO_LEGACY_SID = "credit_proxy:cat_13_euro_at1:euro_ig_oas"
+EURO_BASIS_SID = "credit_proxy:cat_13_euro_at1:ig_hy_basis_bp"
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +227,9 @@ def _all_groups_response_map() -> dict[str, dict[str, Any]]:
     """Map every FRED id used by PROXY_SERIES to a small canned response.
 
     Each group emits two dates (2025-01-01 and 2025-01-02) so that the
-    IG-HY basis composite has matching legs to materialise.
+    IG-HY basis composite has matching legs to materialise. The Euro group
+    has both of its OAS series on both dates as well, so a test that finds
+    no Euro basis row is not passing for lack of data.
     """
     canned: dict[str, dict[str, Any]] = {}
     base_values = {
@@ -261,9 +274,10 @@ class TestRunCreditIndexProxiesPuller:
             snapshots = puller.pull()
             result = puller.save_to_db(snapshots)
 
-        # 10 series × 2 dates = 20 leg rows + 3 basis composite rows × 2 dates = 6
+        # 10 series × 2 dates = 20 leg rows + 2 basis composites × 2 dates = 4
+        # (cat_13_euro_at1 has no IG leg, so it has no basis rows)
         assert len(snapshots) == 20
-        assert result["inserted"] == 26
+        assert result["inserted"] == 24
         for group in PROXY_SERIES:
             assert result["groups"][group] > 0
 
@@ -280,10 +294,10 @@ class TestRunCreditIndexProxiesPuller:
             result = puller.save_to_db(snapshots)
 
         # cat_7_china_hy: 3 legs * 2 dates + 2 basis = 8
-        # cat_13_euro_at1: 3 legs * 2 dates + 2 basis = 8
+        # cat_13_euro_at1: 3 series * 2 dates, no basis = 6
         # cat_42_cdx_itraxx: 4 legs * 2 dates + 2 basis = 10
         assert result["groups"]["cat_7_china_hy"] == 8
-        assert result["groups"]["cat_13_euro_at1"] == 8
+        assert result["groups"]["cat_13_euro_at1"] == 6
         assert result["groups"]["cat_42_cdx_itraxx"] == 10
 
     def test_missing_api_key(self, stateful_mock_engine):
@@ -389,7 +403,7 @@ class TestRunCreditIndexProxiesPuller:
             sink.clear()
             second = puller.save_to_db(puller.pull())
 
-        assert first["inserted"] == 26
+        assert first["inserted"] == 24
         assert second["inserted"] == 0
         assert sink == []
 
@@ -413,8 +427,15 @@ class TestRunCreditIndexProxiesPuller:
             assert parts[1] in PROXY_SERIES
         # Composite basis SIDs are present for every group that has a pair
         assert "credit_proxy:cat_7_china_hy:ig_hy_basis_bp" in seen_sids
-        assert "credit_proxy:cat_13_euro_at1:ig_hy_basis_bp" in seen_sids
         assert "credit_proxy:cat_42_cdx_itraxx:ig_hy_basis_bp" in seen_sids
+        # The Euro group has no IG leg: no basis row, and its stored series
+        # keys are the ones already in raw_series (nothing is renamed).
+        assert EURO_BASIS_SID not in seen_sids
+        assert {
+            "credit_proxy:cat_13_euro_at1:euro_hy_oas",
+            "credit_proxy:cat_13_euro_at1:euro_hy_yield",
+            EURO_LEGACY_SID,
+        } <= seen_sids
 
     def test_proxy_targets_set_correctly(self, stateful_mock_engine):
         engine, _, _ = stateful_mock_engine
@@ -429,6 +450,11 @@ class TestRunCreditIndexProxiesPuller:
 
         targets_by_group = {}
         for s in snapshots:
+            if (s.group, s.series_label) in MISLABELLED_SERIES:
+                # Stands in for nothing: not tagged as a proxy for the group.
+                assert s.is_proxy is False
+                assert s.proxy_target is None
+                continue
             assert s.is_proxy is True
             targets_by_group.setdefault(s.group, set()).add(s.proxy_target)
         assert targets_by_group["cat_7_china_hy"] == {"iBoxx USD Asia HY"}
@@ -452,8 +478,10 @@ class TestRunCreditIndexProxiesPuller:
             summary = run_credit_index_proxies_puller(engine)
 
         assert summary["fetched"] == 20
-        assert summary["inserted"] == 26
+        assert summary["inserted"] == 24
         assert set(summary["groups"].keys()) == set(PROXY_SERIES.keys())
+        assert set(summary["basis_unavailable"]) == {EURO_GROUP}
+        assert is_unavailable(summary["basis_unavailable"][EURO_GROUP])
 
     def test_run_entrypoint_handles_missing_api_key(self, stateful_mock_engine):
         engine, _, _ = stateful_mock_engine
@@ -467,3 +495,187 @@ class TestRunCreditIndexProxiesPuller:
         assert summary["fetched"] == 0
         assert summary["inserted"] == 0
         assert summary["groups"] == {g: 0 for g in PROXY_SERIES}
+        # Unavailable is a fact about the series pulled, not about this run.
+        assert is_unavailable(summary["basis_unavailable"][EURO_GROUP])
+
+
+# ---------------------------------------------------------------------------
+# The Euro group: an honest label and an unavailable basis
+# ---------------------------------------------------------------------------
+
+
+class TestEuroLegacyKeyIsLabelledAsWhatItIs:
+    def test_stored_key_and_fred_id_are_unchanged(self):
+        # The key is part of raw_series.series_id for rows already stored.
+        assert PROXY_SERIES[EURO_GROUP]["euro_ig_oas"] == "BAMLEMRECRPIEMEAOAS"
+        assert (
+            CreditIndexProxiesPuller._series_id_for(EURO_GROUP, "euro_ig_oas")
+            == EURO_LEGACY_SID
+        )
+
+    def test_series_is_described_as_emea_emerging_markets(self):
+        entry = MISLABELLED_SERIES[(EURO_GROUP, "euro_ig_oas")]
+        assert entry["series_title"] == (
+            "ICE BofA EMEA Emerging Markets Corporate Plus Index "
+            "Option-Adjusted Spread"
+        )
+        assert entry["accurate_label"] == "emea_em_corp_plus_oas"
+        assert "not a Euro investment-grade index" in entry["label_note"]
+
+    def test_every_mislabelled_key_exists_in_proxy_series(self):
+        for group, label in MISLABELLED_SERIES:
+            assert label in PROXY_SERIES[group]
+
+    def test_new_rows_carry_the_accurate_description(self, stateful_mock_engine):
+        import json
+
+        engine, sink, _ = stateful_mock_engine
+        with patch(
+            "ingestion.altdata.credit_index_proxies.requests.get",
+            side_effect=_make_fred_get(_all_groups_response_map()),
+        ):
+            puller = CreditIndexProxiesPuller(api_key="dummy", db_engine=engine)
+            puller.save_to_db(puller.pull())
+
+        def payload_of(row: dict[str, Any]) -> dict[str, Any]:
+            return next(
+                json.loads(v)
+                for v in row.values()
+                if isinstance(v, str) and v.lstrip().startswith("{")
+            )
+
+        legacy_rows = [s for s in sink if s.get("sid") == EURO_LEGACY_SID]
+        assert len(legacy_rows) == 2
+        for row in legacy_rows:
+            payload = payload_of(row)
+            assert payload["fred_series"] == "BAMLEMRECRPIEMEAOAS"
+            assert payload["series_label"] == "euro_ig_oas"
+            assert payload["accurate_label"] == "emea_em_corp_plus_oas"
+            assert "EMEA Emerging Markets" in payload["series_title"]
+            assert payload["is_proxy"] is False
+            assert payload["proxy_target"] is None
+
+        # A correctly labelled series gets no correction fields.
+        hy_rows = [
+            s for s in sink
+            if s.get("sid") == "credit_proxy:cat_13_euro_at1:euro_hy_oas"
+        ]
+        assert len(hy_rows) == 2
+        for row in hy_rows:
+            payload = payload_of(row)
+            assert "accurate_label" not in payload
+            assert payload["is_proxy"] is True
+            assert payload["proxy_target"] == "iBoxx EUR CoCo"
+
+
+class TestEuroBasisIsUnavailable:
+    def test_payload_follows_the_availability_contract(self):
+        payload = ig_hy_basis_unavailable(EURO_GROUP)
+        assert payload is not None
+        assert is_unavailable(payload)
+        assert payload["available"] is False
+        assert payload["status"] == "unavailable"
+        assert payload["as_of"] is None
+        assert payload["ig_hy_basis_bp"] is None
+        assert payload["source"] == EURO_BASIS_SID
+        assert payload["reason"] == BASIS_UNAVAILABLE[EURO_GROUP]
+        assert "no Euro investment-grade OAS series is pulled" in payload["reason"]
+        # No number anywhere in the payload.
+        assert not any(
+            isinstance(v, (int, float)) and not isinstance(v, bool)
+            for v in payload.values()
+        )
+
+    def test_groups_with_a_pair_are_not_reported_unavailable(self):
+        assert ig_hy_basis_unavailable("cat_7_china_hy") is None
+        assert ig_hy_basis_unavailable("cat_42_cdx_itraxx") is None
+        assert set(BASIS_UNAVAILABLE) == {EURO_GROUP}
+
+    def test_legacy_key_is_never_an_ig_leg(self, stateful_mock_engine):
+        engine, _, _ = stateful_mock_engine
+        puller = CreditIndexProxiesPuller(api_key="dummy", db_engine=engine)
+        assert puller._ig_hy_label_pair(EURO_GROUP) is None
+        for group in PROXY_SERIES:
+            pair = puller._ig_hy_label_pair(group)
+            if pair is not None:
+                assert "euro_ig_oas" not in pair
+
+    def test_no_basis_row_even_when_both_euro_series_share_dates(
+        self, stateful_mock_engine
+    ):
+        engine, sink, _ = stateful_mock_engine
+        with patch(
+            "ingestion.altdata.credit_index_proxies.requests.get",
+            side_effect=_make_fred_get(_all_groups_response_map()),
+        ):
+            puller = CreditIndexProxiesPuller(api_key="dummy", db_engine=engine)
+            snapshots = puller.pull()
+            result = puller.save_to_db(snapshots)
+
+        # Both series were fetched for the same two dates ...
+        by_label: dict[str, set[date]] = {}
+        for s in snapshots:
+            if s.group == EURO_GROUP:
+                by_label.setdefault(s.series_label, set()).add(s.date)
+        assert by_label["euro_hy_oas"] == by_label["euro_ig_oas"]
+        assert len(by_label["euro_hy_oas"]) == 2
+        # ... and still nothing is written under the basis key.
+        assert [s for s in sink if s.get("sid") == EURO_BASIS_SID] == []
+        assert not any(
+            "euro_ig_oas" in str(v)
+            for s in sink
+            if str(s.get("sid", "")).endswith(":ig_hy_basis_bp")
+            for v in s.values()
+        )
+        assert set(result["basis_unavailable"]) == {EURO_GROUP}
+        assert is_unavailable(result["basis_unavailable"][EURO_GROUP])
+
+    def test_other_groups_still_compute_their_basis(self, stateful_mock_engine):
+        engine, sink, _ = stateful_mock_engine
+        with patch(
+            "ingestion.altdata.credit_index_proxies.requests.get",
+            side_effect=_make_fred_get(_all_groups_response_map()),
+        ):
+            puller = CreditIndexProxiesPuller(api_key="dummy", db_engine=engine)
+            puller.save_to_db(puller.pull())
+
+        us = [
+            s for s in sink
+            if s.get("sid") == "credit_proxy:cat_42_cdx_itraxx:ig_hy_basis_bp"
+        ]
+        assert sorted(round(s["val"], 2) for s in us) == [1.6, 1.6]
+
+
+class TestNothingReadsTheEuroLegacyKeysAsFeatures:
+    """Source guard: neither Euro key is mapped to a feature or read by name.
+
+    ``euro_ig_oas`` is not a Euro investment-grade series and the rows stored
+    under the Euro basis key before the correction were computed against it.
+    A reader or feature mapping for either would bring the mislabel back.
+    """
+
+    def test_entity_map_does_not_map_either_key(self):
+        from normalization.entity_map import NEW_MAPPINGS_V2, SEED_MAPPINGS
+
+        merged = {**SEED_MAPPINGS, **NEW_MAPPINGS_V2}
+        assert EURO_LEGACY_SID not in merged
+        assert EURO_BASIS_SID not in merged
+        assert "euro_ig_oas" not in merged.values()
+
+    def test_no_other_module_names_either_key(self):
+        needles = ("euro_ig_oas", "cat_13_euro_at1:ig_hy_basis_bp")
+        allowed = {
+            "ingestion/altdata/credit_index_proxies.py",
+        }
+        offenders: list[str] = []
+        skip_dirs = {".git", "node_modules", "tests", ".venv", "venv", "dist"}
+        for path in REPO.rglob("*.py"):
+            rel = path.relative_to(REPO)
+            if skip_dirs & set(rel.parts):
+                continue
+            if rel.as_posix() in allowed:
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            if any(n in text for n in needles):
+                offenders.append(rel.as_posix())
+        assert offenders == []

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 os.environ.setdefault("ENVIRONMENT", "development")
@@ -269,6 +270,36 @@ class TestPortfolioReadContract:
         assert response.json() == {"detail": "Portfolio watchlist data is unavailable"}
         mock_init.assert_not_called()
         mock_engine.return_value.begin.assert_not_called()
+
+    @pytest.mark.parametrize("bbb_1d, pct, reason", [
+        (-0.02, -0.005, None),
+        (None, None, "1 of 2 names have no 1-day change"),      # not measured is not 0%
+    ])
+    @patch("api.routers.watchlist_core._read_portfolio_options_pnl", return_value={})
+    @patch("api.routers.watchlist_core.get_db_engine")
+    def test_figures_grid_does_not_hold_are_null_with_a_reason(
+        self, mock_engine, _mock_options, bbb_1d, pct, reason,
+    ):
+        """GR0088: a $125,000 portfolio, 1 week x4 as 1 month, and a beta per asset class were invented."""
+        mock_conn = MagicMock()
+        mock_engine.return_value.connect.return_value.__enter__.return_value = mock_conn
+        mock_conn.execute.return_value.fetchall.return_value = [
+            ("AAA", "Alpha", "stock", None), ("BBB", "Beta", "crypto", None),
+        ]
+        prices = {
+            "AAA": {"price": 10.0, "pct_1d": 0.01, "pct_1w": 0.03},
+            "BBB": {"price": 20.0, "pct_1d": bbb_1d, "pct_1w": 0.05},
+        }
+        with patch("api.routers.watchlist_core._get_cached_prices", return_value=prices):
+            body = client.get("/api/v1/watchlist/portfolio", headers=_auth_header()).json()
+
+        for field in ("total_value", "total_pnl_1m"):
+            assert body[field] is None and body[f"{field}_reason"]
+        assert body["total_pnl_1d"] is None
+        assert body["risk_metrics"]["beta_weighted"] is None and body["risk_metrics"]["beta_weighted_reason"]
+        assert all("pnl_1d" not in p for p in body["positions"])
+        assert [p["change_1d"] for p in body["positions"]] == [0.01, bbb_1d]
+        assert (body["total_pnl_1d_pct"], body["total_pnl_1d_pct_reason"]) == (pct, reason)
 
     @patch("api.routers.watchlist_core._read_portfolio_options_pnl")
     @patch("api.routers.watchlist_core.get_db_engine")

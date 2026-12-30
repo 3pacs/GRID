@@ -287,6 +287,9 @@ def create_prediction(
     return record
 
 
+# Intentionally public (no require_auth): the public AstroGrid site calls this
+# route without credentials. Owner decision 2026-12-17. Changing its access
+# means changing ASTROGRID_PUBLIC_ROUTES in tests/test_astrogrid_route_access.py.
 @router.post("/guru/ask")
 def ask_guru(
     req: AstrogridGuruRequest,
@@ -315,6 +318,9 @@ def get_insights() -> dict[str, Any]:
     return public_insights(get_db_engine())
 
 
+# Intentionally public (no require_auth): the public AstroGrid site calls this
+# route without credentials. Owner decision 2026-12-17. Changing its access
+# means changing ASTROGRID_PUBLIC_ROUTES in tests/test_astrogrid_route_access.py.
 @router.get("/predictions/latest")
 def get_latest_predictions(
     limit: int = Query(default=20, ge=1, le=100),
@@ -331,6 +337,7 @@ def get_latest_predictions(
 def get_postmortems(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    _token: str = Depends(require_auth),
 ) -> dict[str, Any]:
     return {
         "postmortems": get_astrogrid_store().list_postmortems(limit=limit, offset=offset),

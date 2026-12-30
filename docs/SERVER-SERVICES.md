@@ -9,9 +9,9 @@ All services run on `grid-svr` (Tailscale: `100.75.185.36`, user: `grid`).
 1. **`verify`** (runs on GitHub-hosted `ubuntu-latest`): starts Postgres, runs
    `tests/test_api.py` and `tests/test_pit.py`.
 2. **`deploy`** (runs on the self-hosted `grid-svr` runner, only if `verify` passed or was
-   skipped): fetches `main` straight from GitHub and hard-resets
-   `/data/grid_v4/grid_release` to it, `pip install -r requirements.txt`, `cd pwa && npm ci
-   && npm run build`, then `alembic upgrade head`. It writes a systemd drop-in
+   skipped): builds the pushed commit in its own directory (`scripts/deploy_release_swap.sh`:
+   dependencies, `cd pwa && npm ci && npm run build`, `alembic upgrade head`) and points
+   `/data/grid_v4/grid_release` at it only when all of that succeeds. It writes a systemd drop-in
    (`/etc/systemd/system/grid-api.service.d/zz-release-worktree.conf`) pointing `grid-api`'s
    `WorkingDirectory` at `/data/grid_v4/grid_release` and restarts the service. It then
    verifies `/api/v1/system/health`, that the built PWA (`pwa_dist/assets/...`) is served,
@@ -27,10 +27,14 @@ debugging on the server).
 
 ## Deploy Path (grid-hermes)
 
-`grid-hermes` does **not** share the `grid-api` release tree, and
-`.github/workflows/deploy.yml` never touches it: that workflow hard-resets
-`/data/grid_v4/grid_release` and restarts `grid-api` only. So **merging to `main`
-does not deploy Hermes.**
+**A push to `main` deploys Hermes too.** After the API check passes,
+`.github/workflows/deploy.yml` points `grid-hermes` at `/data/grid_v4/grid_release`
+(the same `zz-release-worktree.conf` drop-in as `grid-api`), restarts it if it is active and
+enabled, and verifies the tree it runs. An operator's stop or disable is a hold and is left alone.
+
+**The rest of this section is history: how it worked before that step was added
+(#487 and #490 shipped without running; see the comment above "Restart grid-hermes" in
+the workflow).** Hermes then ran from its own checkout, and merging did not deploy it.
 
 Verified read-only on 2026-09-11 (ops-exec runs
 [34549441175](https://github.com/3pacs/GRID/actions/runs/34549441175) and
@@ -67,7 +71,7 @@ Hermes updates its own tree from inside its cycle via
 2. **A pulled tree is not a running tree.** The process imports its modules at
    start, so new code only takes effect on `systemctl restart grid-hermes`.
 
-**Getting a Hermes-side change live therefore takes an operator**, in this order:
+**Getting a Hermes-side change live therefore took an operator**, in this order:
 
 ```bash
 # 1. Reconcile the tree. This is an operator decision — the local commits and
@@ -84,6 +88,81 @@ sudo systemctl restart grid-hermes
 # 4. Confirm the cycle's resolution step is actually running.
 journalctl -u grid-hermes -f | grep -iE 'Resolution|Resolver'
 ```
+
+## Deploy Path (grid-scheduler)
+
+A merge to `main` does **not** move `grid-scheduler`. It runs from one fixed release
+directory (a `zz-release-worktree.conf` drop-in names it) and keeps running that release
+until an activation restarts it onto the live one.
+
+- **Manual, the only way today:** dispatch `.github/workflows/deploy.yml` with
+  `activate_scheduler=true` and `acknowledge_scheduler_interruption=true`. The restart
+  interrupts whatever the scheduler is running; the comments in that workflow say why it
+  is gated.
+- **Weekly, proof-only** (one automatic activation was approved by the owner on
+  2026-12-17): `.github/workflows/scheduler-weekly-activation.yml`, Sunday 02:00 UTC. It
+  builds and swaps nothing. Each run plans (a no-op when the scheduler's working directory
+  already is the live release), then checks the UTC window, the live release and commit,
+  the scheduler PID, the activation marker, the gate script and the idle proof, and writes
+  what a restart run would have done to the job summary. **It restarts nothing.**
+  It is **not** in the deploy concurrency group (`deploy-grid-release`): a run that joins
+  that group can displace a deploy waiting in it. It has a group of its own and cannot
+  hold deploys off, so it asks instead. When a deploy run is queued or in progress, the
+  deploy queue cannot be read, the activation marker is present, or the live link or its
+  commit changes between two reads, the run reports **"busy / no proof"** and succeeds.
+
+To see where the scheduler runs: `systemctl show grid-scheduler -p MainPID -p
+WorkingDirectory`, then `readlink /proc/<MainPID>/cwd` against
+`readlink -f /data/grid_v4/grid_release`. The weekly run's job summary says the same.
+
+### Why the weekly run does not restart yet
+
+Nothing the scheduler exposes proves that no job is running:
+
+| Signal | Why it is not proof |
+|---|---|
+| The service log (what the manual path prints before the acknowledgement) | It shows what already happened. A completion line does not show that nothing started after it. |
+| `pull_log` rows with status `RUNNING` | Only pullers run through `PullContext` write one. Worker-thread jobs write a single row at completion, the candle cleanup and the TPS refresh write none, a killed process leaves its `RUNNING` row behind, and another service writes to the same table under the same node name. |
+| `scheduler_last_run.json` | Dates of completed monthly and annual runs only. |
+| The clock | Start times are registered; durations are not. One job runs every 6 hours counted from process start, so it has no fixed time at all. |
+
+A schedule event is not such a signal either. So restarts stay off until a reviewed change
+does both of these in the workflow file: sets `ACTIVATION_MODE` to `restart`, and sets
+`IDLE_PROOF_SCRIPT` to a script that proves the scheduler's jobs are idle or drained (for
+example a signal the scheduler itself holds while any job runs and that cannot outlive
+the process). Either one alone restarts nothing. Both are constants pinned by
+`tests/test_scheduler_weekly_activation.py`; there is no repository variable to flip.
+A step in the workflow also fails any mode but proof-only, because the job is not
+serialized with deploys. The change that enables restarts owns three decisions: how a
+restart run is serialized with deploys, a reliable drain signal, and the time window.
+
+When restarts are on, a refusal before the first write is a failed run with zero changes,
+and nothing is retried. The script takes back only its own drop-in write, and only if the
+second check refuses before the restart is issued. After a restart nothing is undone.
+
+### grid-scheduler's registered jobs (UTC)
+
+From `ingestion/scheduler.py` (`start_scheduler`); the host clock is UTC. New York slots
+are shown for winter (UTC-5); in summer they are one hour earlier.
+
+| When | Job |
+|---|---|
+| Every day 05:15, 05:35 | yfinance morning slot, ETF flows (both act only after a US session) |
+| Every day 06:00, 06:30, 09:00 | monthly extended, annual and monthly BLS checks (each acts once per period) |
+| Every day 10:00, 11:00 | TPS refresh |
+| Every day 14:30 (09:30 New York), 16:00, 20:00, 22:00 | daily pulls; 20:00 also the Binance daily close |
+| Mon–Fri 20:00 | daily pull group |
+| Mon–Fri 23:15 | flow materialization (worker thread) |
+| Tue–Sat 01:05 (Mon–Fri 20:05 New York) | Tiingo prices (worker thread) |
+| Sun 02:00 | realtime-candle cleanup |
+| Sun 03:00 | weekly pull group (no catch-up if interrupted) |
+| Sun 10:00 | weekly SEC velocity |
+| Every 6 hours from process start | business-news analysis (no fixed time) |
+
+The longest stretches with no registered start: Sun 22:00 → Mon 05:15 (7 h 15), Tue–Sat
+01:05 → 05:15 (4 h 10; 5 h 10 in summer), Sat 22:00 → Sun 02:00 (4 h) and every day
+16:00 → 20:00 (4 h). A gap between start times is not an idle scheduler: it says nothing
+about how long the job before it runs.
 
 ## Resolver Catch-Up Runbook
 
@@ -123,11 +202,11 @@ the CLI prints a ready-to-paste retry line per failure. Because every insert is
 
 | # | Service | Port | Process | Location |
 |---|---------|------|---------|----------|
-| 1 | **PostgreSQL + TimescaleDB** | 5432 | Docker container `grid_db` | `~/grid_v4/grid_repo/grid/docker-compose.yml` |
+| 1 | **PostgreSQL 14** (no TimescaleDB) | 5432 | Host cluster `14/main`, database `griddb` | See [server-config.md](server-config.md), "Database". `docker-compose.yml` (`grid_db`, PostgreSQL 15 + TimescaleDB) is for local development |
 | 2 | **llama.cpp (Qwen3.8-27B, RTX 3090)** | 127.0.0.1:18081 | `grid-hermes-3090-oracle.service` (`llama-server`, CUDA) | `/data/fleet-software/llama.cpp/v0.4.0/build/bin/llama-server` (`100.75.185.36:8086` is `grid-oracle-forward-z4.socket`, a proxy to gridz4, not this GPU) |
 | 3 | **Crucix** | 3117 | Node.js app | `~/grid_v4/Crucix/` (has own `.env`) |
 | 4 | **GRID API (uvicorn)** | 8000 | `grid_venv-314/bin/python -m uvicorn api.main:app` | `/data/grid_v4/grid_release` (deployed tree — see [Deploy Pipeline](#deploy-pipeline-grid-api) below) |
-| 5 | **Hermes Operator** | — | `grid_venv-314/bin/python scripts/hermes_operator.py` | `/home/grid/grid_v4/grid_repo` → `/data/grid_v4/grid_repo` (see [Deploy Path (grid-hermes)](#deploy-path-grid-hermes)) |
+| 5 | **Hermes Operator** | — | `grid_venv-314/bin/python scripts/hermes_operator.py` | `/data/grid_v4/grid_release` (see [Deploy Path (grid-hermes)](#deploy-path-grid-hermes)) |
 | 6 | **Compute Coordinator** | 8100 | `uvicorn scripts.compute_coordinator:app` | `~/grid_v4/grid_repo/grid/` |
 | 7 | **Compute Worker** | — | `grid_venv-314/bin/python scripts/worker.py` | `~/grid_v4/grid_repo/grid/` |
 
@@ -393,8 +472,62 @@ Facts verified read-only on 2026-11-25 around 03:10Z. Each is a dated observatio
   `latest_snapshot.json` in the board dir.
 - **Version:** `e2-v1`, cost model `e2-costs-v1`. The E2 code last changed at `d00a24ab` (2026-10-01).
 - **Last success:** 2026-11-24 23:15Z (`Result=success`). Vault witness commits land twice daily.
-- **Known gap:** `e2-costs-v1` has no options class, which D0 §6.3 requires before D3 scoring of D2-H1. See
-  `docs/research/e2-options-cost-class-proposal-v0.md` (a proposal only; no version bump).
+- **Known gap:** `e2-costs-v1` has no options class, which D0 §6.3 requires before D3 can score D2 through E2. The
+  class is implemented as the sibling release `e2-v2` (`evals/e2v2/`, cost model `e2-costs-v2`; draft, merge
+  pending). It has no ledger writer and no `run` command. This job does not use it: it stays `e2-v1` with
+  `e2-costs-v1`. Pointing any scoreboard job at v2 is a scorer-version change and an owner proposal. See
+  `docs/research/e2-options-cost-class-proposal-v0.md`.
+
+## Forward D1 producers (host timers)
+
+GRID #1129, plan §6 items 4, 5 and 6. Templates in `deploy/systemd/`. Installing them is the owner's approval of each
+item: items 4 and 5 were installed on 2026-12-15 and 2026-12-16, and item 6 (the universe run) on 2026-12-16
+(17:50 New York time). Runbook, choices and open notes: `docs/research/d1-forward-timers-v0.md`.
+
+| Unit (`.service` + `.timer`) | Runs | When (New York time) |
+|---|---|---|
+| `grid-d1-edgar-poll` | `python -m ingestion.d1_forward.edgar_collector_v2 poll` | every 15 min, 06:00–19:30, Mon–Fri |
+| `grid-d1-edgar-closing-poll` | the same poll (the session's scheduled run) | 19:45, Mon–Fri |
+| `grid-d1-edgar-reconcile` | `edgar_collector_v2 reconcile --date <yesterday>` | 06:15, Tue–Sat |
+| `grid-d1-price-capture` | `python -m ingestion.d1_forward.price_capture daily --scheduled` | 18:10 and 19:20, sessions only |
+| `grid-d1-universe-snapshot` (item 6) | `python -m ingestion.d1_forward.universe_run snapshot --session <today>` | 19:52, sessions only, after the closing poll has ended |
+| `grid-d1-universe-decide` (item 6) | `universe_run decide --session <today> --qualified <the record's versions>` | 20:01, sessions only, after the snapshot |
+
+- **How they run.** `User=grid`, from `/data/grid_v4/grid_release`, on `grid_venv-314` (named in the units, so there is no `py314.conf` drop-in).
+- **Environment.** The repo `.env`, plus `/etc/grid/d1-forward.env` (`root:root 0600`) with `GRID_D1_RUN_DIR` and `GRID_D1_WRITER_PASSWORD`.
+- **Run records.** `/data/grid_v4/d1-forward` (`grid:grid 0700`).
+- **Gates.** Every run refuses on a dirty release tree, or on code whose hashes differ from `docs/research/d1-qualified-versions.json`.
+- **Stop.** `sudo systemctl disable --now <unit>.timer`.
+- **Morning check** (proposed, NOT installed): `grid-d1-morning-check`, 07:00 New York time on weekdays, checks the previous
+  session's D1 runs, reading only, and texts through `/home/grid/bin/push-anik` on red. Not a producer. Timers doc §11.
+
+## S&P 500 member list refresh (host timer)
+
+GRID #1311. Templates `deploy/systemd/grid-sp500-membership.{service,timer}.template`; NOT installed until the
+operator installs them (the service template's header has the lines). Rule and readers:
+`docs/reference/MARKET_STATE_RECORD.md`, "Member file".
+
+| Unit (`.service` + `.timer`) | Runs | When (UTC) |
+|---|---|---|
+| `grid-sp500-membership` | `scripts/build_sp500_membership.py --runtime` | 21:05 and 22:35, every day |
+
+- **What it does.** Two public downloads: the member-list change history and the current list of members. Only
+  when the current list equals the history's last member set does it append any new change and move
+  `checked_through` to today in the runtime file named by `GRID_SP500_MEMBERSHIP_PATH`. No database, no provider
+  key. It never writes the committed `config/sp500_membership.json`, and refuses a path in a release tree, the
+  releases directory or a checkout.
+- **How it runs.** `User=grid`, from `/data/grid_v4/grid_release`, on `grid_venv-314` (named in the unit, so there
+  is no `py314.conf` drop-in). `GRID_SP500_MEMBERSHIP_PATH` goes in the repo `.env`, which the market-state units
+  read too: the same line turns the refresh on and points breadth at its file.
+- **Reading the result.** `journalctl -u grid-sp500-membership.service -n 5`: one JSON line per run with `outcome`
+  (`written`, `already_current`, `source_unreachable`, `source_refused`, `unconfirmed`, `not_configured`,
+  `committed_unreadable`, `write_failed`). Exit 0 for the first two; 2, 3, 4 or 5 otherwise, and the runtime file
+  is then left as it was. `unconfirmed` (5) means the two sources name different members: the line lists the names
+  on each side, and the checked day stays where it was until a run finds them equal. Several such days in a row
+  mean one source has stopped being kept up; breadth then reads `stale`, which is the honest answer. The next
+  market-state record shows which file breadth read: `source_lineage.member_panel.membership.origin`.
+- **Stop.** `sudo systemctl disable --now grid-sp500-membership.timer`. Blank the setting to send breadth back to
+  the committed file.
 
 ## Cron Jobs
 

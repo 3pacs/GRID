@@ -48,7 +48,7 @@ Rules, each tested (`tests/test_desk_brief.py`):
 |---|---|---|
 | Market state | `griddb.market_state_daily` (market-state/1, #1191); post-close also `griddb.market_state_provisional` (#1312, display only) | latest row computed before the as-of, read-only transaction. The writer computes a session's record the next evening, so post-close normally shows the previous session and pre-open the one before. Only an older record is a data problem. Post-close adds the session's provisional record (below). |
 | Sectors | desk-state `desk-sector-state/1` (#1209): sqlite `desk_state` in `/data/agent-home/anikdang/desk-state-data/state.db`, opened `mode=ro` | the newest row computed before the as-of (`computed_at` must carry its offset; a hash or schema mismatch is not used): the row's own read sentence, each sector's group, phase, trend and trend against the market, the overnight rule's gate and the releases ahead, as written. The writer computes a close's row the next morning (about 06:45 UTC), so both briefs normally show the previous session; only an older row is a data problem. Folding it into the market-state record is #1417. The Fed/VIX observation dates and upcoming release dates must be real calendar dates in exact `YYYY-MM-DD` form. An observation after the row's `data_through` rejects that row; the reader reports the rejection and tries the next eligible row. Scheduled release dates may be after `data_through`; the row's claimed `computed_at` must still be at or before the brief cutoff. This checks the writer's stated clock, not independent announcement, ingestion, or availability of a release date. |
-| Event calendar | pinned XNYS and factory-events parts (`analysis/factory_session_calendar.py`, forward parts #1293) | `FactoryEvents.known(day, as_of)` for 5 sessions. A day no part answers is printed as unknown, never quiet. Beside it: the market-state record's FRED release list (GDP, PCE, ...), which has no known-at. |
+| Event calendar | pinned XNYS and factory-events parts (`analysis/factory_session_calendar.py`, forward parts #1293) | `FactoryEvents.known(day, as_of)` for 5 sessions. A day no part answers is printed as unknown, never quiet. Beside it: the market-state record's FRED release list (GDP, PCE, ...), which has no known-at; and, from a market-state/5 record, its rule-derived `flow_events` block (#1310). The block is computed at the record's session, which is earlier than the brief's. The flow-dates line names that session and lists dates from the brief's session to the record's session plus 14 days. The FOMC blackout state is re-derived for the brief's session from the meeting the record names (same rule; unknown once that meeting's window has passed). Any release list with no later date is listed as of the record, and is also a data problem. An older record reads "no flow_events block". From a market-state/7 record, the Treasury line gives the next borrowing-estimate and quarterly refunding days (day only; Treasury states no time). A kind with no date on or after the brief's session is a data problem; an older record has no Treasury line. |
 | Session in prices | desk-state `desk-evening/1` files | the evening text for the session (post-close) or the one before (pre-open) |
 | GEX lane records | gex-watch `/api/records` (gex-records/1) | every gex-signals trial, the factory slots' feature history, the shadow trader, GEX levels v1: counts and look status as published |
 | Shadow ledgers | `fly-shadow` (X2 and amendments 1-3), `bounce-shadow`, `forecast-record`, `overnight-shadow` sqlite, opened `mode=ro` | the session's row (status, reason) and the rows that count toward the registered look |
@@ -57,7 +57,40 @@ Rules, each tested (`tests/test_desk_brief.py`):
 | GEX site state | gex-watch `/api/state` | current GEX served or withheld, and why; a withheld reason other than the scheduled stop is a data problem |
 | Desk health | desk-state `desk-health/1` files | the latest health line and its problems |
 | Factory live slots | gex-signals `panel.json` `factory` block (panel-factory/1, read as live) and `signals.db` (`mode=ro`): `factory_fires`, `factory_feature_values` | slots registered of the family's k ("no slot registered (0 of 10)" while none is), feature history toward its 60 sessions, the session's feature values recorded and eligible; per slot: fired or the abstain reason at the clock, resolved fires of min_n. Only a slot in state `pass` whose `citable` is true is labelled citable. Collecting and look-owed slots read "unproven, n of N" (look_due: "the owner runs the one look"). A slot past its look and not citable reads its state in words ("passed, re-check owed", "passed, then lapsed", "failed its look"), never a plain pass. Any `panel-factory/N` version is read, keyed on `status`: `calendar_exhausted` reads "calendar ended <last_day>: nothing recorded since, nothing citable" and makes no slot citable; `no_tables`/`error` are data problems. Feature history is the block's own `z_history_have_min`, never a count of eligible values. |
-| Paper record | D4 #14: `/data/agent-home/anikdang/desk-paper-data/summary.json` (desk-paper-summary/1, written by the paper-record job in 3pacs/gex) | the summary only, never its ledger: per module the look status and counts, and `stats` where the registration allows; LOOK DUE reads "the owner runs the registered look once (not a pass)", NO LOOK reads "description, not evidence"; `errors` and a summary older than 36 h are data problems. Not supplied until the file exists. Format agreed with its owner on 2026-11-21 (side-session note `paper-record-read-format-20261121.md`). |
+| Paper record | D4 #14: `/data/agent-home/anikdang/desk-paper-data/summary.json` (desk-paper-summary/1, written by the paper-record job in 3pacs/gex) | the summary only, never its ledger: per module the look status and counts, and `stats` where the registration allows; LOOK DUE reads "the owner runs the registered look once (not a pass)", NO LOOK reads "description, not evidence"; `errors` and a summary older than 36 h are data problems. Post-close it ends with the desk loop's monthly measure (below). Not supplied until the file exists. Format agreed with its owner on 2026-11-21 (side-session note `paper-record-read-format-20261121.md`). |
+
+### The desk loop's monthly measure (post-close only)
+
+Milestone 15 names how the desk loop is measured, reported monthly: modules confirmed out of sample, their forward
+record in R after costs against the null, and modules retired, with every result logged as strengthened, weakened or
+unresolved for the thesis it tests. The post-close brief counts it from the paper record's summary, the file it
+already reads, and adds it to the end of that section (`desk_measure` in `analysis/desk_brief_sources.py`).
+
+| Line | Counted from the summary as |
+|---|---|
+| forward looks passed | a trade module whose registered look is SPENT with result PASS, whose source has not marked the pass as no longer citable, and whose record agrees with its source. This is the milestone's "confirmed out of sample" |
+| modules retired | a look SPENT with result FAIL, or a PASS its source says is no longer citable (it keeps its stored PASS) |
+| looks closed unresolved | a look SPENT with any other result, and any spent look whose record differs from its source: never passed or retired |
+| results logged in the month | PASS reads strengthened, FAIL weakened, anything else unresolved; a lapsed pass and a look that differs from its source read unresolved |
+
+- The first line gives each count for the session's month and, in brackets, to date. A look belongs to the UTC month
+  of its own clock. The month is the session's, so the last brief of a month still reports that month.
+- Counts and names only: no R appears in the measure's lines or facts for any module.
+  A module still collecting adds nothing to the measure, whatever its registration lets the summary display.
+- The module lines above the measure are written exactly as before; the measure only adds lines after them.
+- `tests/test_desk_brief.py` holds a synthetic parity fixture that is byte-identical to one in the paper record's
+  own tests (same hash, same expected counts), so the brief and the paper record's monthly readout cannot drift apart
+  unnoticed.
+- A queue-wide look (a module row with no trades) is named apart with how many candidates cleared and is never
+  counted as a module. One whose record differs from its source keeps its place in that list, reads unresolved
+  and says "source disputed; counts withheld" in place of the counts.
+- While no look is spent the line reads 0 throughout and says "no look has been spent".
+- It follows the section: a summary written after the brief's clock drops the measure with the rest.
+- Not in it: runs that never reached the paper record (a factory run with no live slot), and session coverage.
+- The lines avoid the words the optional wording may not use, so they do not cause the wording to be dropped.
+
+The installed briefs run from a pinned checkout. They show the measure from the first brief written by a pinned
+checkout that includes this change.
 
 ### Provisional market state (post-close only, display only, #1312)
 

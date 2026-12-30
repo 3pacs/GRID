@@ -1,0 +1,5 @@
+- 2026-12-18 claude, branch `claude/module-factory-queue-retire-vix-20261218`, base origin/main 526f1ba8 (the queue file and one test; no source change, nothing run, no ledger touched, no schedule): retire the third one-entry batch after its run.
+  - **Why:** `high-vix-momentum-into-close` v1 ran once as `mfq-high-vix-momentum-into-close-v1`; its declaration and result are on the ledger. The file still said `queued`.
+  - **Change:** `docs/research/module-factory-queue.json`: that entry is `retired` with the run it became, and stays in the file so its two modules stay in the search count. Its `macro_sha256` stays, as the record of the file it read. No entry is added and none is queued: the two remaining follow-ups stay `blocked` until their inputs qualify.
+  - **Tests:** the real file's second-batch test now expects the retired entry, its run id in the reason, and no queued entry.
+  - **Not done:** nothing was run. The file's hash is new, so no existing pin matches it; with no queued entry a run would be idle anyway.

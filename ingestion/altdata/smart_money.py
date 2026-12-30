@@ -34,6 +34,7 @@ from sqlalchemy.engine import Engine
 
 from ingestion.altdata import arctic_shift
 from ingestion.base import BasePuller, retry_on_failure
+from intelligence.actor_identity import is_placeholder_ticker
 
 # ── Configuration ────────────────────────────────────────────────────
 
@@ -349,7 +350,8 @@ class SmartMoneyPuller(BasePuller):
         in ``self._fetch_failures``.
 
         Raises:
-            arctic_shift.ArcticShiftError, requests.RequestException: every board failed.
+            arctic_shift.ArcticShiftError, requests.RequestException: every board
+                failed, or the boards that answered hold nothing recent.
         """
         until = datetime.now(timezone.utc)
         since = until - timedelta(hours=_POST_WINDOW_H)
@@ -379,6 +381,8 @@ class SmartMoneyPuller(BasePuller):
         self._fetch_failures = failures
         if subreddits and len(failures) == len(subreddits) and last_exc is not None:
             raise last_exc
+        arctic_shift.assert_fresh(max((p["created_utc"] for p in posts), default=None),
+                                  until=until)
         return posts
 
     def _parse_reddit_post(
@@ -694,7 +698,7 @@ class SmartMoneyPuller(BasePuller):
             obs_date: Observation date for the signal row.
         """
         ticker = str(signal.get("ticker") or "").strip()
-        if not ticker:
+        if is_placeholder_ticker(ticker):
             return
 
         direction = str(signal.get("direction", "NEUTRAL"))

@@ -79,7 +79,7 @@ For "truth overlay" on celestial map.
 3. If an endpoint is unavailable, [[AstroGrid]] degrades gracefully (show celestial data without market overlay)
 4. GRID may add fields to responses without breaking the contract
 5. GRID will NOT remove fields without 7-day deprecation notice in this doc
-6. Payload changes get logged in `.coordination.md`
+6. Payload changes get logged in the pull request's own file under `.coordination/` (rule in `AGENTS.md`; `.coordination.md` holds the entries up to 2026-12-17)
 
 ## Versioning
 

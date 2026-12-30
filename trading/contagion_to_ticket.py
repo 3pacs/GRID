@@ -58,9 +58,14 @@ from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 # ── Contagion-specific tunables ────────────────────────────────────────────
 
 MIN_ABS_MARGIN_IMPACT: float = 0.01
-# A margin impact is a fraction (-0.023 = -2.3%). Beyond +/-10 (1,000%) it is not a usable input: a
-# huge finite value made pick_expiry overflow and the whole route return 500 (#1583).
-MAX_ABS_MARGIN_IMPACT: float = 10.0
+# A margin impact is a fraction (-0.023 = -2.3%). The expiry is |margin| x DTE_SCALE_BY_IMPACT (180)
+# days out, so the bound is a horizon bound: at 1.0 (a 100% margin hit) a ticket is at most ~186 days
+# out (180, snapped to a Friday), inside listed-option horizons. Measured read-only on 2026-12-11
+# (#1583): the largest |margin_impact_pct| among all 2,496 stored contagion victims is 0.079 (227 at
+# or above the 0.01 floor; 99.9th percentile 0.078), so 1.0 leaves ~12x headroom. The old bound of 10
+# let a 9.9 margin pick an expiry ~1,780 days out; a huge finite value made pick_expiry overflow and
+# the route return 500.
+MAX_ABS_MARGIN_IMPACT: float = 1.0
 # Dealer-context levels read as prices: finite, else None (an infinite call wall must not pick the
 # strike, and a NaN level must not reach the journal's JSON).
 _DEALER_LEVEL_KEYS = ("gamma_wall", "put_wall", "call_wall", "flip_level", "spot")

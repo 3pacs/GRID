@@ -9,7 +9,8 @@ current service inventory. Read matching history when recovering a scoped task.
 ## Recover the current task
 
 - Inspect Git status, branch, base commit, applicable nested instructions,
-  `.coordination.md`, and recent relevant reports before editing.
+  the coordination entries (`.coordination/`, and `.coordination.md` for
+  history up to 2026-12-17), and recent relevant reports before editing.
 - Check overlapping PRs and the canonical vault's active claims before taking
   shared ownership. Use the current lane/claim workflow. Do not preempt another
   writer or treat a claim as deployment authorization.
@@ -80,6 +81,18 @@ evidence and live use. `store.observations.read_window_known_at`, with
 `as_of_ts` for an instant, is one receipt-aware reader; another store
 qualifies when it proves an equivalent receipt contract.
 
+## Research on the data
+
+Use approved datasets and sandboxed fixtures for read-only research and offline replays. Keep test artifacts in
+your own scratch workspace and follow the availability contract (`docs/reference/AVAILABILITY_CONTRACT.md`):
+label missing, delayed and modeled values; never present them as verified. Follow each registration's access
+and look rules. This guidance does not grant access or authorize production changes, data exports, provider
+calls or trade execution. Authorized operators use their private runbook for connection and evidence-handling
+details.
+
+- To find code and each subsystem's contract: the Reference Index in `CLAUDE.md` and `docs/MODULE_INVENTORY.md`.
+- Before testing a trading rule, look it up: `docs/reference/RESEARCH_FINDINGS.md`.
+
 ## Development and verification
 
 - Use the project's `.venv` and current dependency contracts. Python 3.14 setup
@@ -101,6 +114,12 @@ qualifies when it proves an equivalent receipt contract.
 - Merges to main need Codex's accept at the exact head, green CI, the merge
   coordinator's ACK and Anik's own typed word. Releases, shared-service
   restarts, migrations and activations are Anik's alone.
+- One automatic activation is approved (the owner, 2026-12-17): weekly, Sunday
+  02:00 UTC, `grid-scheduler` onto the live release, in
+  `.github/workflows/scheduler-weekly-activation.yml`. That workflow is
+  proof-only: it reports and restarts nothing until a reviewed change supplies
+  an idle proof and sets its mode to restart. Until then every activation still
+  needs the manual dispatch with the acknowledgement.
 - Verify the running service's actual checkout, revision and working directory.
   Use `docs/SERVER-SERVICES.md` and the current deployment workflow. Historical
   `grid_repo`, `astrogrid_dedup` or other tree names are not proof of live source.
@@ -108,9 +127,21 @@ qualifies when it proves an equivalent receipt contract.
   unrelated edits, stage explicit paths, and do not restart shared services or
   deploy outside task authorization and applicable gates.
 - Record material decisions, exact bases, verification and remaining work in
-  `.coordination.md` and the appropriate dated report. File through the available
-  fleet reporter and inspect its delivery receipt. Put open work in the canonical
-  task list. Keep this entry file concise; do not append session transcripts here.
-- `.coordination.md` entries append at the bottom, so PRs that each add one
-  conflict there when they merge in a batch. Rebase onto current main and keep
-  every entry when resolving; never drop another PR's entry.
+  the pull request's own coordination file (next item) and the appropriate dated
+  report. File through the available fleet reporter and inspect its delivery
+  receipt. Put open work in the canonical task list. Keep this entry file
+  concise; do not append session transcripts here.
+- Coordination entries are one file per pull request, so two pull requests
+  never edit the same file: `.coordination/<YYYY-MM-DD>-<branch-slug>.md`. The
+  date is the UTC date the entry is first written; it does not change later.
+  The slug is the branch name in lower case, with each run of characters other
+  than `a-z` and `0-9` replaced by one hyphen. The content keeps the shape
+  entries always had: date, agent, branch, base, what changed, what was
+  verified, what is left. Later work in the same pull request edits that file.
+  Never edit another pull request's file. Read the directory in file-name
+  order, or search it with `git grep`.
+- `.coordination.md` is frozen history (2026-12-17). Add no entry to it, and do
+  not rewrite or reorder its lines. A pull request that already appends there
+  moves that entry to its own file the next time its branch changes.
+  `tests/test_coordination_entries.py` fails on an entry dated after the freeze
+  in the old file and on a misnamed file in the directory.

@@ -40,6 +40,10 @@ MIN_MECHANISM_CHARS = 80
 #: Polygon's retention; the first fetched session only supplies a prior close). A history
 #: window starts 700 days back, so it gets ~13 sessions; a forward window ~16.
 PREWINDOW_DAYS = 24
+#: A window family (RS1, RS2, OE1) fires at most once a session and only on some sessions, so ~16
+#: sessions rarely hold 10 trades: it is measured on ~60 sessions before its window instead (plus its
+#: own warm-up, read as rule input only). Still sizes only; no direction, side or outcome is read.
+PREWINDOW_DAYS_WINDOW = 90
 PREWINDOW_MIN_TRADES = 10
 #: The pooled hit rate a directional rule would need to break even. Set after the first
 #: three stream looks (IM1 metals, energy, intl_equity, all FAIL): on their windows the
@@ -68,15 +72,24 @@ def breakeven_hits(proposal: dict, source, today: date) -> dict[str, dict]:
     """From the sessions before the window, per instrument and ``"pooled"``: trades, mean
     |move|, mean round-trip cost and the break-even hit rate. Unsigned sizes only."""
     family = FAMILIES[proposal["family"]]
+    window = getattr(family, "kind", "session") == "window"
     start = date.fromisoformat(proposal["window"]["start"])
-    first = max(start - timedelta(days=PREWINDOW_DAYS), today - timedelta(days=RETENTION_DAYS - 1))
+    floor = today - timedelta(days=RETENTION_DAYS - 1)
+    first = max(start - timedelta(days=PREWINDOW_DAYS_WINDOW if window else PREWINDOW_DAYS), floor)
+    read_from = max(first - timedelta(days=family.warmup_days), floor) if window else first
     per, all_moves, all_costs = {}, [], []
     for t in proposal["instruments"]:
-        bars = source.sessions(t, first, start)  # end exclusive: no window session
-        days = [d for d in sorted(bars) if d < start.isoformat()]
+        bars = source.sessions(t, read_from, start)  # end exclusive: no window session
+        all_days = [d for d in sorted(bars) if d < start.isoformat()]
+        days = [d for d in all_days if d >= first.isoformat()]
         moves, costs = [], []
         for prev, day in pairwise(days):
-            tr = family.session_trade(bars[prev], bars[day], t, day)
+            if window:
+                i = all_days.index(day)
+                back = all_days[max(0, i - family.lookback_sessions):i]
+                tr = family.window_trade([bars[d] for d in back], bars[day], t, day)
+            else:
+                tr = family.session_trade(bars[prev], bars[day], t, day)
             if tr is None:
                 continue
             moves.append(abs(tr["exit"] / tr["entry"] - 1.0))
@@ -237,9 +250,23 @@ def check(proposal: dict, state: StreamState, today: date) -> dict[str, str]:
         ok = (family.decision, family.entry) == ("reaction-day close", "next session open") \
             and hasattr(family, "decide") and hasattr(family, "event_trade")
         r["G9_no_lookahead"] = "ok" if ok else "entry is not after the decision"
+    elif getattr(family, "kind", "session") == "daily":
+        # decided at 15:30 ET from closes to the prior session and series pulled by then, entered in
+        # that day's closing auction; decide() refuses a close of the day or a later series value
+        ok = (family.decision, family.entry) == ("15:30 ET on the entry day, closes to the prior session",
+                                                 "closing auction of the decision day") \
+            and family.decision_et < "16:00" and hasattr(family, "decide") and hasattr(family, "collect")
+        r["G9_no_lookahead"] = "ok" if ok else "entry is not after the decision"
+    elif getattr(family, "kind", "session") == "window" and not hasattr(family, "entry_hm"):
+        # RS1/RS2 decide at a spike bar's close (a variable clock) and enter at the next bar's open;
+        # window_trade hands the rule only bars closed by then (assert_no_lookahead)
+        ok = (family.decision, family.entry) == ("close of the spike bar", "open of the next minute bar") \
+            and hasattr(family, "window_trade")
+        r["G9_no_lookahead"] = "ok" if ok else "entry is not after the decision"
     else:
         # the entry price is the close of the entry bar: it must not be earlier than the decision
-        ok = _plus1(family.entry_hm) >= family.decision_hm and hasattr(family, "session_trade")
+        ok = _plus1(family.entry_hm) >= family.decision_hm and (hasattr(family, "session_trade")
+                                                                 or hasattr(family, "window_trade"))
         r["G9_no_lookahead"] = "ok" if ok else "entry is priced before the decision"
 
     # G10 liquid list
@@ -251,7 +278,7 @@ def check(proposal: dict, state: StreamState, today: date) -> dict[str, str]:
     # family (EC1: daily bars, a multi-day hedged hold) has no session trade to price; its look
     # is judged net of its four cost floors and the short-leg carry.
     if (_feasibility_source is not None and proposal["stage"] == 1 and family is not None
-            and getattr(family, "kind", "session") == "session"
+            and getattr(family, "kind", "session") in ("session", "window")
             and all(v == "ok" for v in r.values())):
         r["G11_cost_feasible"] = _g11(proposal, _feasibility_source, today)
     return r

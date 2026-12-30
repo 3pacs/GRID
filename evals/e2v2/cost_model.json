@@ -1,0 +1,96 @@
+{
+  "version": "e2-costs-v2",
+  "builds_on": "e2-costs-v1: every class below except us_equity_option_0dte is copied from it unchanged (tests/test_e2v2_options_cost_class.py checks the parsed values are equal).",
+  "units": "basis points of notional, charged on EACH side of a round trip (entry and exit), for every class that has *_bps fields; us_equity_option_0dte states its own units (USD per share, per leg-side, and the contract multiplier)",
+  "formula": "net_return = side * (exit_price / entry_price - 1) - 2 * (half_spread_bps + commission_bps + slippage_bps) / 10000 for the bp classes; us_equity_option_0dte has no return formula (see its own net formulas)",
+  "principle": "Conservative by construction: every component is set at or above what a small account would pay at the touch on a normal day. A rule that only works under a cheaper model does not count as working.",
+  "classes": {
+    "us_equity_etf_large": {
+      "half_spread_bps": 0.5,
+      "commission_bps": 0.5,
+      "slippage_bps": 2.0,
+      "examples": ["SPY", "QQQ", "IWM", "DIA", "sector SPDRs"],
+      "basis": "SPY trades at a 1-cent spread on a ~$700 price (~0.14 bp, half ~0.07 bp); 0.5 bp is ~7x that. Commission 0.5 bp stands in for zero-commission broker fees plus SEC/FINRA TAF sell-side fees. Slippage 2 bp covers market-on-trigger fills off 5-minute bar closes and level touches, which a resting order would not get at the printed level."
+    },
+    "us_equity_large_cap": {
+      "half_spread_bps": 2.5,
+      "commission_bps": 0.5,
+      "slippage_bps": 5.0,
+      "examples": ["S&P 500 single names"],
+      "basis": "Typical large-cap quoted spreads are 1-5 bp; half-spread taken at the top of that range. Slippage 5 bp for close-to-close execution through MOC/near-close orders."
+    },
+    "us_equity_small_cap": {
+      "half_spread_bps": 15.0,
+      "commission_bps": 0.5,
+      "slippage_bps": 15.0,
+      "examples": ["Russell 2000 / sub-$2B names, including most VS1 sector-panel issuers"],
+      "basis": "Small caps routinely quote 10-50 bp spreads; 15 bp half-spread plus 15 bp impact is a deliberate penalty so thin-name edges must clear ~60 bp round trip."
+    },
+    "crypto_major_spot": {
+      "half_spread_bps": 10.0,
+      "commission_bps": 25.0,
+      "slippage_bps": 5.0,
+      "examples": ["BTC", "ETH spot on a retail venue"],
+      "basis": "Retail crypto venues charge 10-60 bp taker fees or an equivalent embedded spread markup; 25 bp commission plus a 10 bp half-spread is the conservative middle of that band for an account of GRID's size."
+    },
+    "not_tradable": null,
+    "us_equity_option_0dte": {
+      "kind": "option_cash",
+      "label": "MODELED_BBO",
+      "units": {
+        "quotes": "USD per share of the underlying (an option premium as quoted)",
+        "fee": "USD per share per leg-side; a leg-side is one leg opened or one leg closed",
+        "net": "net_cash_per_share in USD per share; net_cash_per_contract = net_cash_per_share x contract_multiplier, in USD",
+        "contract_multiplier": "shares per contract"
+      },
+      "contract_multiplier": 100,
+      "contracts_per_leg": 1,
+      "fee_per_share_per_leg_side": 0.0003,
+      "fee_per_contract_per_leg_side": 0.03,
+      "half_spread": 0,
+      "slippage": 0,
+      "fill_rule": {
+        "open_short": "bid",
+        "open_long": "ask",
+        "close_short": "ask",
+        "close_long": "bid",
+        "mid": "never: no judged result fills at the mid (D0 section 6.3)",
+        "size": "one contract per leg, full fill at the quoted price; displayed size and partial fills are not modelled (D0 section 6.3)",
+        "spread": "paid by the fill rule, so half_spread and slippage are 0"
+      },
+      "exits": {
+        "quoted_close": {
+          "fee_leg_sides": "2 per leg (open and close)",
+          "net_cash_per_share": "round(round(credit, 4) - close_cost - fee_leg_sides * fee_per_share_per_leg_side, 4)",
+          "basis": "fly-shadow/1 X1/X2 (registration fe8318a): 'Fees 0.0003 per share per leg, per side', '8 legs for X1/X2'; D0 section 6.3: D2-H2 keeps fe8318a's registered fills, fees and units"
+        },
+        "intrinsic_proxy": {
+          "fee_leg_sides": "1 per leg (open only; the proxy exit charges no fee)",
+          "net_cash_per_share": "round(round(credit, 4) - payoff - fee_leg_sides * fee_per_share_per_leg_side, 4)",
+          "payoff": "the structure's intrinsic value at the settle mark S, which can be 0; it is not settlement, exercise or assignment",
+          "judged": false,
+          "basis": "fly-shadow/1 X3 (4 legs); D0 section 6.3: for the live-exit hypothesis D2-H2 the proxy-graded result is reported, never judged"
+        }
+      },
+      "credit": "sum over legs in order, from 0.0: + bid for a short leg, - ask for a long leg; rounded to 4 dp once, before it is used (fly-shadow/1 order). A credit of 0 or less is a valid row",
+      "close_cost": "sum over legs in order, from 0.0: + ask for a short leg, - bid for a long leg (unrounded)",
+      "entry_refusal": "EXCLUDED_INPUT when any leg has no readable quote (missing_leg:<names>, checked first) or when a short bid or a long ask is <= 0 (nonpositive_quote)",
+      "missing_exit_quote": {
+        "default": "exclude",
+        "exclude": "EXCLUDED_INPUT (missing_exit_leg:<names>): D0 section 6.3 simultaneous availability",
+        "registered": {
+          "fly-shadow/1": {
+            "short_pad": 0.05,
+            "long_value": 0.0,
+            "rule": "a short leg with no exit quote is bought back at its intrinsic value at the exit line's spot + short_pad; a long leg with no exit quote is sold for long_value. Every substituted leg is listed in the result",
+            "basis": "registration fe8318a ('At an exit line, a short leg with no quote is bought back at intrinsic ... + 0.05; a wing with no quote is sold for 0.00'); D0 section 6.4: D2-H2 keeps fe8318a's own inclusion rule"
+          }
+        }
+      },
+      "conservatism": "This class does NOT meet the principle above: $0.03 per contract per leg-side is the registered research fee, below a retail broker's per-contract commission. It is kept because D0 section 6.3 binds D2-H2 to fe8318a's fees and units; whether E2 should also report a broker-fee sensitivity is an open owner question",
+      "risk": "for an iron fly, risk_per_share = wing - credit, recorded beside the net and never divided into it",
+      "exclusion": "an EXCLUDED_INPUT session counts in the exclusion count, never as a zero-P&L trade",
+      "basis": "D0 research contract revision 10, sections 6.3 and 6.4; proposal docs/research/e2-options-cost-class-proposal-v0.md. The fee 0.0003 per share per leg-side ($0.03 per contract) is fly-shadow/1's registered fee (fe8318a), the same number as edge6 (cb7b213, FEE = 0.0003). Parity is pinned on synthetic rows from the fly-shadow/1 grader and from edge6's price()"
+    }
+  }
+}

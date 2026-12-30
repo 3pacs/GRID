@@ -121,14 +121,24 @@ class TestFeatureAliasing:
         assert "hyg_full" not in REGIME_FEATURE_SOURCES["hy_spread"]
         assert "hyg" not in REGIME_FEATURE_SOURCES["hy_spread"]
 
+    def test_the_10y_concept_binds_to_the_fed_registry_row(self):
+        """yc_10y was never registered, so it bound to nothing and the 10y's
+        weight dropped out. treasury_10y is the row DGS10 feeds."""
+        assert REGIME_FEATURE_SOURCES["treasury_10y"] == ["treasury_10y"]
+        engine, _ = _engine_returning([(106, "treasury_10y", 9000, DATA_CLIFF)])
+        bindings = _resolve_regime_bindings(engine, {"treasury_10y": 0.03})
+        assert bindings["treasury_10y"]["feature_id"] == 106
+
     def test_weights_stay_keyed_by_concept(self):
         """outputs/regime_weights.json and the API sliders send concept names;
         renaming the weight keys to feature names would break both."""
         assert "vix" in DEFAULT_FEATURE_WEIGHTS
         assert "vix_spot" not in DEFAULT_FEATURE_WEIGHTS
 
-    def test_a_concept_without_an_entry_falls_back_to_its_own_name(self):
-        assert _candidate_names("not_a_concept") == ["not_a_concept"]
+    def test_a_concept_without_an_entry_binds_nothing(self):
+        """#1307: the declared list is the allowlist. An undeclared weight key (the API sliders and
+        regime_weights.json accept any) used to bind the registry row of the same name."""
+        assert _candidate_names("not_a_concept") == []
 
     def test_binds_the_first_candidate_that_is_fed(self):
         concept = "dollar_index"

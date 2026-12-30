@@ -1,9 +1,12 @@
 """Tests for actor news puller parsing helpers and enumeration."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from ingestion.altdata import actor_news_puller as news
 from ingestion.altdata.actor_news_puller import (
     NewsRow,
     extract_loyalty,
@@ -118,3 +121,44 @@ class TestEnumerate:
         # Should be sorted by weight desc
         weights = [a["weight"] for a in actors]
         assert weights == sorted(weights, reverse=True)
+
+
+class _SecResponse:
+    text = "{}"
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict:
+        return {"hits": {"hits": [{"_source": {
+            "adsh": "0000000001-27-000001", "ciks": ["0000000001"], "form": "8-K",
+            "display_names": ["Example Corp"], "file_date": "2027-01-04",
+        }}]}}
+
+
+class TestSecEdgarWindow:
+    @pytest.mark.parametrize("now, expected_end", [
+        (datetime(2026, 12, 29, 12, tzinfo=timezone.utc), "2026-12-29"),
+        (datetime(2027, 1, 5, 12, tzinfo=timezone.utc), "2027-01-05"),
+        (datetime(2028, 6, 1, 12, tzinfo=timezone.utc), "2028-06-01"),
+    ])
+    def test_search_ends_on_the_day_of_the_request(self, monkeypatch, now, expected_end):
+        """The end date was fixed at 2026-12-31, so every later filing was missed."""
+        class Now(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz)
+
+        urls: list[str] = []
+        monkeypatch.setattr(news, "datetime", Now)
+        puller = news.ActorNewsPuller(object())
+        monkeypatch.setattr(puller, "_throttle", lambda source: None)
+        monkeypatch.setattr(puller.session, "get", lambda url, timeout: urls.append(url) or _SecResponse())
+
+        rows = puller._fetch_sec_edgar("example", "Example Corp")
+
+        query = parse_qs(urlsplit(urls[0]).query)
+        assert query["enddt"] == [expected_end]
+        assert query["startdt"] == ["2025-01-01"]
+        assert query["q"] == ['"Example Corp"']
+        assert rows[0].published_at == datetime(2027, 1, 4, tzinfo=timezone.utc)

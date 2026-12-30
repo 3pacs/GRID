@@ -218,6 +218,15 @@ class TestForecastToPrediction:
         assert "forecast_horizon" in pred.flow_context
         assert pred.flow_context["forecast_horizon"] == 7
 
+    def test_the_raw_confidence_is_kept_from_before_any_curve(self, bullish_forecast: MagicMock, monkeypatch) -> None:
+        import intelligence.confidence_calibration as cc
+
+        plain = forecast_to_prediction(bullish_forecast, ticker="SPY", current_price=100.0)
+        monkeypatch.setattr(cc, "calibrate_confidence_default", lambda *_a: 0.2)
+        curved = forecast_to_prediction(bullish_forecast, ticker="SPY", current_price=100.0)
+        assert curved.confidence == 0.2
+        assert curved.flow_context["confidence_raw"] == pytest.approx(plain.confidence, abs=1e-3)
+
     def test_prediction_with_signals(self, bullish_forecast: MagicMock) -> None:
         signals = [
             Signal("test", "equity", 1.0, 1.5, "bullish", 1.0, 0),

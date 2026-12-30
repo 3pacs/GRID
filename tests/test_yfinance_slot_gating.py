@@ -700,6 +700,12 @@ def _flow_receipt_test_setup(monkeypatch, sync_all):
     return lock_conn, release, receipt
 
 
+# How long a test waits for a thread it has already released. The wait ends as soon
+# as the thread does, so only a stuck thread takes this long; a busy CI runner can
+# leave a thread unscheduled for more than a second.
+_THREAD_DEADLINE_S = 30
+
+
 def test_flow_timeout_rows_are_unknown_after_partial_commit_and_worker_continues(monkeypatch) -> None:
     committed = []  # synthetic separately committed table counts, not a database
     prefix_committed = threading.Event()
@@ -708,7 +714,7 @@ def test_flow_timeout_rows_are_unknown_after_partial_commit_and_worker_continues
     def sync_all(_engine):
         committed.append(3)
         prefix_committed.set()
-        if not continue_worker.wait(2):
+        if not continue_worker.wait(_THREAD_DEADLINE_S):
             raise RuntimeError("synthetic worker release deadline")
         committed.append(4)
         return {"first": 3, "second": 4, "status": "SUCCESS", "errors": []}
@@ -718,7 +724,7 @@ def test_flow_timeout_rows_are_unknown_after_partial_commit_and_worker_continues
 
     class _AfterPrefixThread(real_thread):
         def join(self, timeout=None):
-            assert prefix_committed.wait(1), "synthetic prefix did not run"
+            assert prefix_committed.wait(_THREAD_DEADLINE_S), "synthetic prefix did not run"
             return super().join(timeout)
 
     monkeypatch.setattr(sched.threading, "Thread", _AfterPrefixThread)
@@ -737,7 +743,7 @@ def test_flow_timeout_rows_are_unknown_after_partial_commit_and_worker_continues
         continue_worker.set()
         worker = sched._flow_materialize_worker
         if worker is not None:
-            worker.join(1)
+            worker.join(_THREAD_DEADLINE_S)
             assert not worker.is_alive()
 
     assert committed == [3, 4]

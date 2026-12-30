@@ -1,0 +1,67 @@
+# TEMPLATE — NOT INSTALLED BY ANY CODE PATH, CI JOB OR DEPLOY WORKFLOW. A proposal for plan §6 item 6 (GRID #1129):
+# installing it is the owner's approval. Runbook, timing and open notes: docs/research/d1-forward-timers-v0.md
+# (§5 item 6 and §10).
+#
+# Forward D1, producer 3 (d1-universe-run-v2), step 2: decide the session's events at D.
+# docs/research/d1-forward-producers-v0.md §4. It replays every input of the session's events at C = D (the 8-Ks,
+# the security_master snapshot, the company list, the window and day-0 bars, the filers' venue filings) with the
+# record's qualified producer versions, and writes one decision line per event to its run record. It stores no row.
+#
+# At D, with a margin. decide refuses to start before D (20:00 ET) by the DATABASE clock, because a receipt still to
+# come could carry a visible_by at or before D. 20:01 leaves a minute for clock skew. What it reads does not depend on
+# when it starts: every input is replayed at C = D, so a decide started late is still valid; it only also counts the
+# 8-Ks stored after D and before it as late events. After= the closing poll, the snapshot and the capture: it never
+# starts while one of them is still running (a slow 19:20 capture included), so a row stored after D is already in
+# the store and reads late at C = D, never missing. After= orders only: a failed or skipped one does not stop it.
+# The universe-run lock keeps two universe runs apart (the run's own lock would fail the second with Busy).
+#
+# --qualified is the record's producer versions, computed in the same shell from the same tree the gates checked.
+# Never --rerun: the session's decision log is its first decide run that ends OK (note 4 of #1700); the timer runs
+# once per session, and a run for a session that already has its log refuses (the unit then reads failed).
+# Only the timer starts it (RefuseManualStart=yes). A missed or failed decide is run by hand with an explicit
+# --session and without --rerun; its first OK run is the log (docs/research/d1-forward-timers-v0.md §7).
+#
+# Sessions only, and the record first. ExecCondition first runs qualified_versions (every recorded file has its
+# hash, and the record names d1-universe-run-v2): a refusal exits 255, so changed record code FAILS the run and never
+# skips it. Then it asks the repository's NYSE calendar (analysis.d1_selection.RegularCalendar, the run's own) whether
+# today, New York time, is a regular session: not a session is a clean skip (exit 1). Any error exits 255.
+#
+# The gates, as for every D1 unit. They run inside the run's own shell, after `cd` to the release tree's resolved
+# directory, so the gates and the producer read the same per-commit tree even if a deploy repoints the release
+# symlink meanwhile. Each is &&-chained; a refusal fails this run (exit 1) and writes nothing:
+#   1. the tree has no tracked change (git diff --quiet HEAD);
+#   2. every file of docs/research/d1-qualified-versions.json has its recorded sha256 (qualified_versions check);
+#   3. this producer's version is one the record qualifies (qualified_versions versions names it).
+# Any merge that touches a file of the record halts every D1 producer this way: treat the record's files as frozen
+# for the forward window.
+#
+# Exit status: 0 for OK; 2 for FAILED (read the run's run_end); 1 for a gate, a refusal (before D, already decided)
+# or a lock wait that ran out.
+# Stop the schedule: sudo systemctl disable --now grid-d1-universe-decide.timer   (a run already going is left to finish)
+# Stop a run now:    sudo systemctl stop grid-d1-universe-decide.service
+[Unit]
+Description=GRID forward D1 universe run: decide the session's events at D (d1-universe-run-v2)
+Documentation=file:///data/grid_v4/grid_release/docs/research/d1-forward-timers-v0.md
+After=network-online.target postgresql.service grid-d1-edgar-closing-poll.service grid-d1-universe-snapshot.service grid-d1-price-capture.service
+Wants=network-online.target
+RefuseManualStart=yes
+
+[Service]
+Type=oneshot
+User=grid
+Group=grid
+WorkingDirectory=/data/grid_v4/grid_release
+EnvironmentFile=/home/grid/grid_v4/grid_repo/.env
+EnvironmentFile=/etc/grid/d1-forward.env
+Environment=PYTHONUNBUFFERED=1
+Environment=GRID_PYTHON_RUNTIME=3.14
+UMask=0077
+ExecCondition=/data/grid_v4/grid_venv-314/bin/python -c 'import os, sys; sys.excepthook = lambda t, v, tb: (sys.stderr.write(f"decide condition failed: {t.__name__}: {v}\\n"), os._exit(255)); from ingestion.d1_forward import qualified_versions as Q; "d1-universe-run-v2" in Q.producer_versions(Q.load()) or (sys.stderr.write("refused: d1-universe-run-v2 is not in the record\\n"), os._exit(255)); from datetime import datetime; from zoneinfo import ZoneInfo; from analysis.d1_selection import RegularCalendar; sys.exit(0 if RegularCalendar().is_open(datetime.now(ZoneInfo("America/New_York")).date()) else 1)'
+ExecStart=/bin/sh -c 'R=$$(/usr/bin/readlink -f /data/grid_v4/grid_release) && cd "$$R" && export PYTHONPATH="$$R" \
+    && /usr/bin/git diff --quiet HEAD -- \
+    && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions check \
+    && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions versions | /usr/bin/grep -qw d1-universe-run-v2 \
+    && exec /usr/bin/flock -w 1800 /tmp/grid-d1-universe-run.lock /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.universe_run decide --session "$$(TZ=America/New_York /usr/bin/date -I)" --qualified "$$(/data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions versions)"'
+TimeoutStartSec=90min
+StandardOutput=journal
+StandardError=journal

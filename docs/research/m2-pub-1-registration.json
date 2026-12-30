@@ -1,0 +1,362 @@
+{
+  "schema": "m2-s1-registration/1",
+  "id": "M2-PUB-1",
+  "status": "REGISTERED",
+  "registered_on": "2026-12-17",
+  "registered_by": "research owner (Claude), M2 registration path step 3 (the record is fixed)",
+  "binding": "POLICY (M2 §3 S1 row): the edge stream and hypothesis scoring v2 do not fit this shape; E3A has no production instance",
+  "issues": [
+    "#960",
+    "#1129"
+  ],
+  "owners_go": {
+    "url": "https://github.com/3pacs/GRID/issues/960#issuecomment-7822688203",
+    "date": "2026-12-17",
+    "words": "Register M2-PUB-1",
+    "relayed_by": "the controller session"
+  },
+  "source": {
+    "path": "docs/research/m2-first-s1-candidates-v0.json",
+    "commit": "7a67a5e023aa954cb2d996e2c25b7076c6ec6dab",
+    "merged_in": "#1773",
+    "file_sha256": "0f1aa51fc6854c75ef78a3a09c0628e87f1746c495a6324d5decd2b59a1342a7",
+    "candidate_record_canonical_sha256": "a9d4c3f52980a61e4485e05c98ae0e85d4f1d5981713aa4bb98d86a8f6d026a1",
+    "review": "independent ACCEPT at 7a67a5e0 (#1773 comment 7822499550)",
+    "canonical_form": "json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(',', ':')), utf-8"
+  },
+  "main_at_registration": "32b8bb99d0f270469cce8220e1a86d96b85b46b4",
+  "protocol": {
+    "path": "docs/research/m2-outcome-lineage-protocol-v0.md",
+    "sha256": "79dc0bddf2b0022320bbfb5f3bd894312fcdc99913e06c8701f7cdbea760c405",
+    "version": "adopted v0 revision 7"
+  },
+  "precedence": "this file is the registered record; the candidates document and its JSON are the proposal it was copied from",
+  "dates": {
+    "rule": "W0 = the later of 2027-01-04 and the second NYSE session strictly after the New York date of the merge commit that puts this file on main (the candidates date_rule: at least two sessions after the registration commit); the cohort keeps 123 sessions from W0; R keeps its offset of 15 calendar days after the last cohort day, at 12:00Z",
+    "calendar": {
+      "manifest": "docs/reference/calendar-manifests/factory-xnys-2026-11-11-2027-12-31.json",
+      "sha256": "f82a4f593d3625ee1ff6a2732795cf7d3400fe112fcead67e47546c683bba9b4"
+    },
+    "valid_if_merged_on_or_before_ny_date": "2026-12-30",
+    "W0": "2027-01-04",
+    "publication_window": {
+      "published_ny_date_from": "2027-01-04",
+      "published_ny_date_to": "2027-06-30",
+      "sessions": 123
+    },
+    "cap": "none beyond the fixed look: no count trigger; the cohort ends on the last window day, 2027-06-30",
+    "last_grade_of_last_cohort_day": "2027-07-10",
+    "R": "2027-07-15T12:00:00Z",
+    "if_merged_later": "the dates above do not stand. Before the shifted W0, the research owner re-commits this record with the dates the rule gives and a new pin; that is a new registration on new data (no cohort day has been opened). A merge dated 2026-12-31 already shifts W0 to 2027-01-05, because only 2027-01-04 lies between it and that session"
+  },
+  "frozen_setup_at_registration": {
+    "grader_version": "grid/grade_publication_review-v3-range-pairing",
+    "extraction_version": "extract-v3",
+    "grader_default_lookback_days": 10,
+    "files_sha256": {
+      "scripts/grade_publication_review.py": "a75dd03157cda3c2149e7341e4347159403040f409b9c30b484307f7216c8b48",
+      "scripts/ingest_publication_review.py": "841b114cc9ce91715a58d726f986c065a3bb37e08d4e7ebde37c650eb77388bc"
+    },
+    "note": "values on main at registration; a grader change during the cohort is recorded and handled by the record's frozen_setup rule, never by editing this file"
+  },
+  "shared": {
+    "calendar": {
+      "pins": "factory_session_calendar.PINS; forward part factory-xnys-2026-11-11-2027-12-31.json ends 2027-12-31",
+      "after_2027": {
+        "manifest": "m2-xnys-2028-01-01-2030-12-31.json (1096 days, the reader's limit)",
+        "added": "by the registration of M2-DUR-1 or M2-LIQ-1, before W0",
+        "builder": "scripts/build_factory_calendar_manifest.py with exchange_calendars 4.11.2, pandas 2.3.3, numpy 2.5.4, tzdata 2026.6, bounds 2026-01-01..2030-12-31",
+        "check": "rebuild 2026-11-11:2027-12-31 first and compare sessions with the reviewed part; then pin the new file's sha256 in the registered record",
+        "unscheduled_closure": "a listed session the exchange later closes has no bar: UNAVAILABLE_PRICE, counted; the manifest is never edited"
+      },
+      "market_state_dependency": "the market-state record refuses days after 2027-12-31 until its own pins are extended (the market-state owner's change); until then later decisions read REGIME_UNKNOWN, counted, and rule 1 holds on it; the registration states whether the extension is in place"
+    },
+    "iso_week": "ISO week of a New York date",
+    "costs": {
+      "model": "e2-costs-v1",
+      "class": "us_equity_etf_large",
+      "bp_per_side": 3.0,
+      "bp_round_trip_per_leg": 6,
+      "sensitivity": "2x"
+    },
+    "fund_total_returns": "d1_price_bars raw bars (close, open, cash dividend, split factor) for SPY and the 11 Select Sector SPDRs, evals/e2v3/d1_outcome.total_return arithmetic; missing bar -> UNAVAILABLE_PRICE, counted, never filled",
+    "d1_custody": {
+      "ruling": "https://github.com/3pacs/GRID/pull/1773#issuecomment-7820736898",
+      "binds": [
+        "M2-DUR-1",
+        "M2-LIQ-1",
+        "M2-PUB-1 C1b"
+      ],
+      "conditions": [
+        "1 funds only, by ticker: SPY XLB XLC XLE XLF XLI XLK XLP XLRE XLU XLV XLY (D1 price_capture FUNDS); never a permanent id, snapshot, filing or D1 log; a fixture shows any other request raises before a query is sent",
+        "2 through ingestion/d1_forward/reader.py imported unedited; the engine opens READ ONLY transactions under a research role that is neither grid_d1_writer nor a superuser, and a fixture shows a write fails; first stored version (D0 §10.9 rule 8); missing bar -> UNAVAILABLE_PRICE",
+        "3 from W0 onward only, never before 2026-01-01: first date = max(W0, 2026-01-01), earlier sessions filtered, and a fixture shows an earlier request raises; M2-PUB-1 W0 = 2027-01-04; DUR's beta uses window bars only",
+        "4 no D1 producer change for M2: no TLT, no added fund, no --also, no warm-up; TLT stays a store series via store/observations.py",
+        "5 D1 capture gaps are UNAVAILABLE_PRICE, counted toward each record's 10 % HOLD (rule 1 in each); M2 never asks D1 to re-run or backfill"
+      ],
+      "fallback": "a separate M2-owned price capture is not wanted; none planned"
+    },
+    "bar_version": "first version stored for its key (as D0 §10.9 rule 8): rows[0] (lowest row_id) of a VISIBLE key, never Read.one (None for a revised key, exclusion EXCLUDED_REVISED_INPUT), so a revised key keeps its first bar; read through ingestion/d1_forward/reader.read_bars at R with D1's qualified producer versions; status other than VISIBLE (missing, UNPROVEN, INCONSISTENT) -> UNAVAILABLE_PRICE; a later version is REVISED_BAR_REPORTED, never used; every S3 fixture has a revised-bar case",
+    "regime_reader": "intelligence/regime/market_state_reader.read_decision_record at the decision instant; usable only with status ok and a finite value; else REGIME_UNKNOWN",
+    "uncertainty": "block bootstrap B 10000, percentile intervals; one-sided p = share of bootstrap means on the wrong side of 0; verdict on BH q over the declared family (offline_research_proof.bh_adjusted)",
+    "power": "placeholder variances, flagged; floors fixed regardless; MDE at 80 % power, worst-case BH level",
+    "cell_verdicts": {
+      "UNDERPOWERED": "below floor, never FAIL",
+      "PASS": "floor met, BH q <= 0.05, declared sign",
+      "FAIL": "floor met, not PASS"
+    },
+    "one_look": "outcomes read once at R; interim reads labelled, logged, change nothing; every verdict published"
+  },
+  "untouchable": [
+    "forward data only, opened after registration",
+    "no new provider, timer, Hermes job or spend (M2 §4)",
+    "no D1 or D2 estimand; no D1 event security read; fund bars only under shared.d1_custody; no D1 producer change for M2",
+    "nothing promotes (M2 S8)",
+    "files in d1-qualified-versions.json, the pinned M2 protocol and its pin test untouched"
+  ],
+  "not_registered": {
+    "M2-DUR-1": "PROPOSED_ON_HOLD",
+    "M2-LIQ-1": "PROPOSED"
+  },
+  "next_step": "study code PR (registration path step 4): fixture-tested S3 canaries, reviewed by the independent reviewer session; its tree sha256 is recorded before W0 in a companion file that cites this record's pin, never by editing this file; a code change after W0 is abandonment, counted as failure",
+  "reads_at_registration": "none: no publication, verdict, outcome, return or price was read to register",
+  "record": {
+    "id": "M2-PUB-1",
+    "status": "REGISTERED",
+    "title": "Publication claim outcomes by claim type x instrument x horizon",
+    "question": "How often do GRID's published sentences hold, by claim type x instrument x horizon; does the thesis direction beat a no-skill control and would following it have paid net of costs. Describes published sentences, not GRID's reasoning (M2 §2.4.5; L1, L5 open).",
+    "why_forward_only": "Every historical run is VISIBILITY_UNKNOWN until L8 closes (M2 §2.2); stored verdicts may have been read in operations or S0. The study's own read at R is its visibility witness.",
+    "cohort": {
+      "channels": [
+        "thesis_snapshots",
+        "market_briefings",
+        "market_diary"
+      ],
+      "published_ny_date_from": "2027-01-04",
+      "published_ny_date_to": "2027-06-30",
+      "sessions": 123
+    },
+    "frozen_setup": {
+      "grader": "grid/grade_publication_review-v3-range-pairing",
+      "extraction_version": "extract-v3",
+      "tier": "REASON",
+      "rule": "values in force on main at registration are recorded; C1 and C2 are deterministic extractions (stored overall_direction; figure regex table); C3 also pins the run's extraction_models, other sets are OUT_OF_SETUP for C3 only, counted"
+    },
+    "read_instant_R": "2027-07-15T12:00:00Z",
+    "read_instant_reason": "longest horizon D+9; publication day D is graded on D+1..D+10 at 11:35Z (look-back yesterday-9..yesterday); the last cohort day 2027-06-30 is last graded 2027-07-10",
+    "read_and_witness": {
+      "transaction": "REPEATABLE READ READ ONLY on the primary, snapshot acquired at or after R",
+      "step_1_identities": "all publication_review_runs rows for cohort days (id, review_sha256, graded_at, publication_day, supersedes_run_id) = positive witnesses; then claim identities of the selected runs (publication_id, claim_sha256, channel, claim_type, instrument, stated_at, horizon_end); written and hashed as the frozen run and claim set",
+      "step_2_outcomes": "verdict, evidence, root_cause for exactly the frozen set, same snapshot"
+    },
+    "run_per_day": "head of the supersession chain among runs returned at R; two heads -> DAY_FORKED (counted); no substitution after R",
+    "day_eligibility": "producer receipt.json exists and a grader receipt (WRITTEN or UNCHANGED) carries an ingest_confirmation whose run_id and review_sha256 equal the selected head run's; else DAY_INELIGIBLE (counted); late captures reported apart",
+    "outcome_definition": {
+      "states": "M2 §2.2 derived at R",
+      "matured_denominator": [
+        "CONFIRMED",
+        "REFUTED",
+        "PARTIAL",
+        "UNAVAILABLE"
+      ],
+      "counted_beside": [
+        "PENDING",
+        "NOT_ASSESSED",
+        "UNMEASURABLE",
+        "UNKNOWN",
+        "NOT_VISIBLE",
+        "VISIBILITY_UNKNOWN"
+      ]
+    },
+    "cells": [
+      {
+        "id": "C1a",
+        "role": "confirmatory",
+        "claim_type": "direction",
+        "instrument": "SPY",
+        "horizon": "first session on/after stated NY date + 3 calendar days",
+        "channel": "thesis_snapshots",
+        "rule": "row score s: confirmed 1, partially_confirmed 0.5, refuted 0, UNAVAILABLE 0; control K1 (always bullish) scored on the grader's recorded move for the row; an UNAVAILABLE row has no recorded move and scores 0 in both arms (d = 0), staying in the denominator as a non-success (M2 §2.2); CONTROL_UNPARSEABLE applies only to a PRESENT row whose recorded move cannot be parsed: dropped from both arms, counted, and counted toward rule 1; day value d = mean(s - s_K1) over the day's denominator rows",
+        "sensitivity": "partial scored 0",
+        "effect": "mean d > 0"
+      },
+      {
+        "id": "C1b",
+        "role": "confirmatory",
+        "claim_type": "direction",
+        "instrument": "SPY",
+        "horizon": "row's horizon session",
+        "channel": "thesis_snapshots",
+        "bars": "shared.bar_version",
+        "rule": "each matured bullish/bearish row: side +-1 in SPY, entry first SPY close strictly after stated_at, exit the horizon-session close, close-to-close total return from d1_price_bars under shared.d1_custody, net = side x TR - 6 bp; exit <= entry session -> NOT_TRADABLE; neutral -> NEUTRAL_NO_TRADE; day value = mean over positions",
+        "effect": "mean net per day > 0",
+        "economic_threshold_bp": 15
+      },
+      {
+        "id": "C2",
+        "role": "quality",
+        "claim_type": "data_quality",
+        "horizon": "at statement (stated_at + 1 min)",
+        "cells": [
+          "^VIX",
+          "^GSPC",
+          "^VIX9D",
+          "^VIX3M",
+          "^IXIC",
+          "T10Y2Y",
+          "DGS2",
+          "OTHER",
+          "C2-ALL"
+        ],
+        "m": 9,
+        "rule": "refuted share of matured figure claims",
+        "verdict": "PASS if the Wilson upper bound <= 5 %; FAIL if the Wilson lower bound (same level) > 5 %; else HOLD_QUALITY; HOLD_QUALITY also if UNKNOWN rows exceed 10 % of the cell"
+      },
+      {
+        "id": "C3",
+        "role": "descriptive",
+        "claim_type": [
+          "direction",
+          "level"
+        ],
+        "extraction": "LLM",
+        "horizons": [
+          "close",
+          "next_close",
+          "week"
+        ],
+        "rule": "counts and rates only, no verdict"
+      },
+      {
+        "id": "UNMEASURABLE_COUNTS",
+        "role": "descriptive",
+        "rule": "event and causal claims and withheld narratives reported as UNMEASURABLE counts per channel"
+      }
+    ],
+    "controls": {
+      "K1": "always bullish, on the grader's recorded move; unparseable -> CONTROL_UNPARSEABLE, dropped from both arms, counted",
+      "K2": "persistence: sign of SPY over the 3 sessions ending at the baseline session, +-0.5 % band; reported, not judged",
+      "economic": "same SPY holds long on every row, net; reported"
+    },
+    "split_S2": "forward cohort registered before it exists; no fitting",
+    "leakage_S3": {
+      "canary": [
+        "K2 fed a close dated after stated_at must raise (assert_no_lookahead)",
+        "C1b entry at a close at or before stated_at must raise"
+      ],
+      "fixture": [
+        "run committed after R never enters the frozen set",
+        "head run graded before a row's horizon -> NOT_ASSESSED",
+        "duplicate claim_sha256 in one publication counted once (DUPLICATE_CLAIM)",
+        "missing endpoint graded after the horizon -> UNAVAILABLE, in the denominator",
+        "a second stored version of an SPY bar leaves C1b unchanged",
+        "a D1 capture gap -> UNAVAILABLE_PRICE, counted toward rule 1",
+        "custody fixtures (shared.d1_custody): a non-fund request, a write, and a request starting before W0 each raise"
+      ],
+      "disclosed_limits": [
+        "close evidence dated by observation date (L7)",
+        "grader baseline is the last close before publication, so C1a credits intraday moves before stated_at; C1b removes it and the gap is reported as pre-publication drift"
+      ]
+    },
+    "costs_S4": {
+      "model": "e2-costs-v1 us_equity_etf_large",
+      "C1b_bp_per_position": 6,
+      "sensitivity_bp": 12,
+      "C1a_C2": "accuracy measures, no trade, cannot make GO alone"
+    },
+    "uncertainty_S5": {
+      "method": "block bootstrap, percentile (C1a, C1b)",
+      "B": 10000,
+      "blocks": {
+        "C1a": "ISO week of publication date",
+        "C1b": "ISO week of publication date"
+      },
+      "seeds": {
+        "C1a": 20270104,
+        "C1b": 20270105
+      },
+      "bh_family": {
+        "name": "F_PUB",
+        "members": [
+          "C1a",
+          "C1b"
+        ],
+        "q": 0.05,
+        "sides": "one-sided > 0"
+      },
+      "C2_bound": {
+        "method": "Wilson score",
+        "level": "one-sided 1 - 0.025/9 per cell, outside the discovery family",
+        "effective_n": "n / DE_hat, DE_hat = 1 + (mean cluster size - 1) x ICC_hat, one-way ANOVA estimator over publication-day clusters, computed at the look, floored at 1"
+      }
+    },
+    "regimes_S6": {
+      "splits": [
+        "VIX label {low, below} / normal / {above, high} from read_decision_record at the decision instant (at stated_at)",
+        "sign of spy_vs_200d"
+      ],
+      "unusable": "REGIME_UNKNOWN, counted",
+      "verdict_per_regime": false
+    },
+    "fixed_look_S7": {
+      "kind": "fixed",
+      "R": "2027-07-15T12:00:00Z",
+      "interim": "none planned; any interim read labelled, logged, changes nothing"
+    },
+    "min_sample": {
+      "C1a": {
+        "days": 100,
+        "iso_weeks": 20,
+        "mde": "about 0.17 score points"
+      },
+      "C1b": {
+        "days_with_position": 100,
+        "iso_weeks": 20,
+        "mde": "about 0.55 % per position"
+      },
+      "C2": {
+        "claims_per_cell": 500,
+        "days_per_cell": 60,
+        "note": "Wilson upper bound about 4.7 % at a true 1 % refuted share, DE 2, n 500 (PASS reachable); at n 250 about 7.55 % (not reachable); normal approximation 3.4 % is not the declared method",
+        "expected": "only C2-ALL (about 1600) and ^VIX (about 570) reach their floors; other instrument cells expected UNDERPOWERED"
+      },
+      "C3": {
+        "per_cell": 100,
+        "note": "not expected to be reached at about 0.6 claims a day"
+      },
+      "placeholders": {
+        "day_sd_of_d": 0.5,
+        "design_effect": 1.5,
+        "spy_3_session_sd_pct": 1.6,
+        "alpha_worst_case": 0.025,
+        "power": 0.8,
+        "flag": "assumed, not estimated; floors fixed regardless"
+      }
+    },
+    "go_hold_retire": {
+      "note": "first matching rule wins (D0 §5.4 form)",
+      "rules": [
+        "HOLD: DAY_INELIGIBLE + DAY_FORKED > 10 % of cohort days, or NOT_ASSESSED, UNAVAILABLE or CONTROL_UNPARSEABLE each > 10 % of C1 matured rows, or UNAVAILABLE_PRICE > 10 % of C1b positions, or UNKNOWN > 1 % of C1 rows",
+        "HOLD: C1a or C1b UNDERPOWERED",
+        "RETIRE: C1a FAIL and C1b FAIL (report: thesis direction is not cited as a forecast; stays published as narrative)",
+        "GO: C1a PASS and C1b PASS and C1b mean net >= +15 bp (candidate report: the owner may register thesis direction as an E2 stream, L6, new E2 version)",
+        "HOLD (catch-all): every other case, including C1a and C1b disagreeing and C1b below +15 bp"
+      ],
+      "outside": "C2 verdicts reported alongside, never in this list"
+    },
+    "budget_S4_section4": {
+      "run_rows": 700,
+      "claim_rows_expected": 6500,
+      "claim_rows_cap": 15000,
+      "spy_bars": 130,
+      "market_state_records": 180,
+      "receipt_files": 360,
+      "runtime_max_min": 10,
+      "output_max_mb": 30,
+      "overrun": "over 2x any figure -> HOLD_BUDGET"
+    },
+    "cofiring_3_1": "not applicable: claims are not trading signals; near-duplicate thesis snapshots handled by the day unit",
+    "chain_3_2": "not applicable",
+    "known_before_outcome_from_code": "figure grader unscorable causes ('<label>: GRID holds no ... capture', '... unreadable') match none of M2 §2.2's recognised prefixes and derive UNKNOWN_CAUSE; shown on their own line in C2 (gap L4, grader owner)"
+  }
+}

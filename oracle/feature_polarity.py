@@ -450,6 +450,14 @@ FEATURE_POLARITY: dict[str, int] = {
     "feargreed_cnn_value": 0,
     "feargreed_cnn_previous_close": 0,
     "crypto_fear_greed": 0,
+    # Perpetual funding and open interest: measured only, direction untested.
+    "btc_perp_funding_1d": 0,
+    "eth_perp_funding_1d": 0,
+    "sol_perp_funding_1d": 0,
+    "btc_perp_open_interest_usd": 0,
+    "eth_perp_open_interest_usd": 0,
+    "sol_perp_open_interest_usd": 0,
+    "sffed_news_sentiment": 0,  # news tone, shown as mood only; no forward test
     "polymarket_recession": -1,
     "polymarket_top_volume": 0,
     "polymarket_btc": 0,

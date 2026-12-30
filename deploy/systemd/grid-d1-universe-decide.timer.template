@@ -1,0 +1,17 @@
+# TEMPLATE — NOT INSTALLED. See grid-d1-universe-decide.service.template and docs/research/d1-forward-timers-v0.md.
+# 20:01:00 New York time, Monday to Friday: one minute after D (20:00 ET), because decide refuses before D by the
+# database clock. The service's ExecCondition skips a weekday that is not a session.
+# Persistent=false: the unit decides today's New York session. A boot catch-up after midnight would name the next
+# session and refuse (before its D); a missed decide is run by hand for its session (§7), and is still valid, since
+# decide replays at C = D whenever it runs.
+[Unit]
+Description=GRID forward D1 universe run: decide at 20:01 ET weekdays
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 20:01:00 America/New_York
+AccuracySec=1s
+Persistent=false
+Unit=grid-d1-universe-decide.service
+
+[Install]
+WantedBy=timers.target

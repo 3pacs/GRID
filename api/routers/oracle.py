@@ -6,7 +6,7 @@ from dataclasses import asdict
 from datetime import date, datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -14,6 +14,7 @@ from loguru import logger as log
 
 from api.auth import require_auth, require_role, viewer_is_admin
 from api.dependencies import get_db_engine
+from intelligence.admin_confidence import read_admin_cells
 from oracle.engine import EnsemblePredictor, OracleEngine
 from oracle.entry_price_policy import (
     PNL_BASIS_SPOT_LOOKUP_FAILED,
@@ -504,6 +505,34 @@ def trigger_evolve(
         raise HTTPException(status_code=500, detail=f"Evolution failed: {exc}") from exc
 
 
+# ── GET /admin-confidence ─────────────────────────────────────────────
+
+@router.get("/admin-confidence")
+def get_admin_confidence(
+    response: Response,
+    model: str | None = Query(None, min_length=1, max_length=200),
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    _token: str = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    """What the raw confidence has earned over every forecast, private-use included. Admin only.
+
+    A measurement for the owner: no forecast, gate or stored confidence reads
+    it (``intelligence/admin_confidence.py``). A cell below the minimum
+    coverage is unavailable, with the reason, never a number.
+    """
+    response.headers["Cache-Control"] = "no-store, private"
+    response.headers["X-GRID-Audience"] = "private"
+    try:
+        return read_admin_cells(get_db_engine(), model=model, limit=limit, offset=offset)
+    except Exception as exc:
+        log.warning("admin confidence cells unreadable: {e}", e=str(exc))
+        raise HTTPException(
+            status_code=503, detail="admin confidence cells are unreadable",
+            headers={"Cache-Control": "no-store, private"},
+        ) from exc
+
+
 # ── GET /scorecard ────────────────────────────────────────────────────
 
 @router.get("/scorecard")
@@ -526,6 +555,7 @@ def get_scorecard(
     admin = include_schwab_rows(include_schwab)
     try:
         records: list[tuple[Any, ...]] = []
+        rescored_by_model: dict[str, int] = {}
         if admin:
             with engine.connect() as conn:
                 records = [tuple(r) for r in conn.execute(text(
@@ -537,6 +567,7 @@ def get_scorecard(
             public = sorted(_fetch_model_rows(engine), key=lambda m: (-m["cumulative_pnl"], m["name"]))
             records = [(m["name"], None, m["predictions_made"], m["hits"], m["misses"], m["partials"],
                         m["cumulative_pnl"], None, None) for m in public]
+            rescored_by_model = {m["name"]: m.get("rescored", 0) for m in public}
 
         models = []
         totals = {"predictions": 0, "hits": 0, "misses": 0, "partials": 0, "pnl": 0.0}
@@ -559,6 +590,8 @@ def get_scorecard(
                 "sharpe": (round(float(sharpe), 3) if sharpe else 0.0) if admin else None,
                 "last_updated": (updated.isoformat() if hasattr(updated, "isoformat") else updated)
                 if admin else None,
+                # Scored rows read on an allowlisted rescore (#1583); the admin counters read none.
+                "rescored": 0 if admin else rescored_by_model.get(name, 0),
             })
 
             totals["predictions"] += total or 0
@@ -574,7 +607,8 @@ def get_scorecard(
         totals["pnl"] = round(totals["pnl"], 2)
 
         basis = ("oracle_models running counters (every scored row)" if admin
-                 else "oracle_predictions dedup_keep, public cohort")
+                 else "oracle_predictions dedup_keep, public cohort; allowlisted rescores read in place "
+                      "of stored verdicts (#1583, see models[].rescored)")
         return {"models": models, "totals": totals, "basis": basis}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Scorecard query failed: {exc}") from exc

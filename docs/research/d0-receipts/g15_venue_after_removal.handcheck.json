@@ -1,0 +1,384 @@
+{
+ "checked_by": "Claude session, hand-read of each cover's 12(b) table, 2026-12-11",
+ "code_revision": "8a495d6dd3df3d710c185012a55a43cbf7f5ca09",
+ "counts": {
+  "AGREE": 28,
+  "CONSERVATIVE": 2
+ },
+ "documents": [
+  {
+   "accession": "0001104659-19-026418",
+   "cik": "0000066740",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "also names the Chicago Stock Exchange, which the reader does not know; the common is on the NYSE, so LISTED is right",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001104659-19-027496",
+   "cik": "0000077360",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001104659-24-122113",
+   "cik": "0000101778",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000950170-24-104387",
+   "cik": "0000811240",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "8-K: cover says none",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000883948-23-000014",
+   "cik": "0000883948",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001157523-19-001556",
+   "cik": "0000931015",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-24-015453",
+   "cik": "0001050606",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "8-K: common class on an OTC venue only",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001275477-19-000074",
+   "cik": "0001275477",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "8-K: cover says none",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-21-347986",
+   "cik": "0001323648",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001437749-24-000820",
+   "cik": "0001368148",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "8-K: cover table empty",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001384072-19-000040",
+   "cik": "0001384072",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "8-K: cover says none",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001411342-19-000119",
+   "cik": "0001411342",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001104659-21-141653",
+   "cik": "0001419600",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-20-038710",
+   "cik": "0001461993",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "8-K: common class on an OTC venue only",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-19-136285",
+   "cik": "0001494904",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-22-266814",
+   "cik": "0001524223",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001144204-19-025011",
+   "cik": "0001563665",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "8-K: cover says none",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-20-024352",
+   "cik": "0001578620",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-22-250701",
+   "cik": "0001593034",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001493152-24-043229",
+   "cik": "0001642375",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001104659-25-090232",
+   "cik": "0001722964",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-21-013501",
+   "cik": "0001723089",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "a stray \"None\" before the table rows; the common row on the NYSE is read",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001104659-23-090580",
+   "cik": "0001772028",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "the 12(b) table is empty and the common is under 12(g); an empty table proves nothing",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "8-K: cover table empty",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-21-211067",
+   "cik": "0001809104",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001213900-22-078781",
+   "cik": "0001820160",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "SPAC \"Class A Common Stock included as part of the units\" not read as common (known, conservative)",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "8-K: no class read as common",
+   "verdict": "CONSERVATIVE"
+  },
+  {
+   "accession": "0001193125-24-144026",
+   "cik": "0001836176",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-22-301015",
+   "cik": "0001837067",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "SPAC \"Class A common stock included as part of the SCALE units\" not read as common (known, conservative)",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "8-K: no class read as common",
+   "verdict": "CONSERVATIVE"
+  },
+  {
+   "accession": "0001213900-25-089535",
+   "cik": "0001849737",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "8-K: cover says none",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001683168-24-007770",
+   "cik": "0001854583",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "8-K: cover table empty",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001140361-25-018514",
+   "cik": "0001860782",
+   "form": "8-K",
+   "group": "8-K first cover after a removal",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  }
+ ],
+ "sample": "after_removal_sample of g15_venue.result.json (seed 20261216, 30 of the first 8-K covers each company filed after a removal, any reading; drawn after the fifth review's fixes, excluding all earlier samples; the parser was not changed after this check)",
+ "schema": "g15-venue-handcheck/1",
+ "venue_evidence_sha256": "b5415938e415704e1753d551d8ad1923f50aebeb60a73a5cf57cca9f517555a5",
+ "verdicts": {
+  "AGREE": "the reading matches the cover's 12(b) table",
+  "CONSERVATIVE": "the reading leans toward refusal (here: a SPAC's common read as another class); never proof",
+  "WRONG": "the reading names an exchange the common is not listed on, or proves a company unlisted against its table"
+ }
+}

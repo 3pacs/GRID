@@ -129,4 +129,25 @@ describe('CrossReference view async data', () => {
         expect(screen.getByText('GDP vs Night Lights (China)')).toBeInTheDocument();
         expect(screen.queryByText(/planned/i)).not.toBeInTheDocument();
     });
+
+    it('opens the drill-down with both sources and the individual check', async () => {
+        // jsdom has no scrollIntoView; the view calls it 100 ms after a click.
+        window.HTMLElement.prototype.scrollIntoView = vi.fn();
+        api.getCrossReference.mockResolvedValue({ checks: [REAL_CHECK] });
+
+        const { container } = render(<CrossReference />);
+
+        await screen.findByText('Divergence Matrix');
+        fireEvent.click(container.querySelector('.crossref-flag-card'));
+
+        const official = (await screen.findByText('OFFICIAL STORY')).parentElement;
+        const physical = screen.getByText('PHYSICAL REALITY').parentElement;
+        expect(official).toHaveTextContent('NBS GDP');
+        expect(official).toHaveTextContent('5.20');
+        expect(physical).toHaveTextContent('VIIRS Night Lights');
+        expect(physical).toHaveTextContent('2.10');
+        expect(screen.getByText('INDIVIDUAL CHECKS (1)')).toBeInTheDocument();
+        // The payload carries single values, never a series, so no trend chart is drawn.
+        expect(screen.queryByText('DIVERGENCE X-RAY')).not.toBeInTheDocument();
+    });
 });

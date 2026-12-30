@@ -1,0 +1,17 @@
+# TEMPLATE — NOT INSTALLED. See grid-d1-edgar-closing-poll.service.template and docs/research/d1-forward-timers-v0.md.
+# 19:45:00 New York time, Monday to Friday. AccuracySec=1s keeps the start within a second of 19:45 (#1698 note 5),
+# well before D at 20:00.
+# Persistent=true: a closing trigger missed while the host was down fires at boot. Ruling (c) decides by the poll's
+# own start instant, not by which timer started it: a catch-up that starts before 20:00 is a real closing poll, and
+# one that starts later is an ordinary poll that cannot make the session OK. Either way the record says which.
+[Unit]
+Description=GRID forward D1 EDGAR collector: closing poll at 19:45 ET weekdays
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 19:45:00 America/New_York
+AccuracySec=1s
+Persistent=true
+Unit=grid-d1-edgar-closing-poll.service
+
+[Install]
+WantedBy=timers.target

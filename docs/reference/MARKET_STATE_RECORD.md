@@ -1,4 +1,4 @@
-# Market-state record (market-state/3)
+# Market-state record (market-state/8)
 
 One machine-readable row per session in `market_state_daily`: every state variable reported against its own trailing
 baseline, so each reads as "this far above or below its normal". Code: `intelligence/regime/market_state.py`
@@ -26,7 +26,7 @@ gives the age, unit, limit and basis. `stale` outranks both `ok` and `no_baselin
 
 | Inputs | Max age | Why |
 |---|---|---|
-| VIX, VIX/VIX3M, HY, IG, curve, fed funds, real fed funds, DIX, short volume | 2 sessions | posted the next business day: 1 session old, 2 when a federal holiday falls on a trading day |
+| VIX, VIX/VIX3M, HY, IG, curve, fed funds, real fed funds, DIX, short volume, variance risk premium, stock-bond correlation | 2 sessions | posted the next business day: 1 session old, 2 when a federal holiday falls on a trading day |
 | SPY trend, the three news readings | 1 session | read for the session itself; one missed session allowed |
 | dealer gamma, spot vs flip, `gamma_state` | 0 sessions | positioning changes every session with open interest and expiries |
 | weekly and monthly inputs | period + declared lag − 1 days | claims 12, net liquidity 9, labor 72, CPI and industrial production 80, sentiment 90 |
@@ -80,6 +80,8 @@ display only (owner's decision, bring-up plan rev 100).
   | `raw_series` (`read_window_known_at(as_of_ts=)`) | `pull_timestamp` at or before the cutoff, and nothing else. There is no modeled path: a modeled known-at date never admits a row GRID first pulled later. A release override still delays a row until its UTC day has ended. |
   | `fred_vintages` (`load(fetched_by=)`) | `fetched_at` at or before the cutoff. Each version's live interval is rebuilt from the versions known then: it ends the day before the next one, or is open. The stored `realtime_end` is never read, because a later refresh extends it in place. |
   | `dealer_gex_daily` | `created_at` at or before the cutoff; a row without one is not known |
+  | desk `desk_state` (market-state/6) | the row's `computed_at` at or before the cutoff; the desk writer's own clock, not proof of visibility (see "Sectors group") |
+  | S&P 500 member file (market-state/8) | not cut. The file keeps no history, so breadth under a cutoff uses the members the file lists now; the member closes are `raw_series` rows and are cut as above |
   | resolved `spy_full` | not read. `resolved_series` has no write clock (the resolver stamps `release_date` with the raw pull date), so SPY comes from `YF:SPY:close` by `pull_timestamp`. That is the record's own fallback basis, and `spy_basis` names it. |
 
   A read with no clock that can prove GRID held a row by the cutoff is not used. A later quarantine
@@ -123,8 +125,10 @@ display only (owner's decision, bring-up plan rev 100).
 ## As-of join and #1191's timing clause
 
 - **Join rule.** A consumer uses a row only once it was written. It joins on `computed_at` at or before the decision
-  time, never on the session the row describes. The desk brief's reader (`analysis/desk_brief_sources.market_state`)
-  is the only reader of `market_state_daily` outside the writer and the spells fold, and it joins this way.
+  time, never on the session the row describes. The statement lives once, in
+  `intelligence/regime/market_state_reader.py`. Two readers of `market_state_daily` outside the writer and the spells
+  fold bind it: the desk brief (`analysis/desk_brief_sources.market_state`) and the regime classifier
+  (`read_decision_record`, #1305; see "Classifier inputs" below).
   `tests/test_market_state_asof_join.py` holds #1191's 2026-11-16 acceptance tests:
   - a same-day decision before the close refuses that session's later row;
   - the next session's decision accepts a row written between the close and its open;
@@ -137,6 +141,64 @@ display only (owner's decision, bring-up plan rev 100).
   21:15Z, with every read cut at the close. The decision record keeps its next-evening schedule (23:15Z on D+1) and
   is not judged against the clause. The ruling changes what counts as evidence, not what decides. The provisional
   record stays display only, and every other part of #1191's done-when still applies to it.
+
+## Classifier inputs (#1305)
+
+The served regime classification (`/regime` and the `regime_analogs` precompute) takes its credit, volatility, trend
+and curve inputs from this record: `intelligence/regime/classifier.py`, `classify_regime(sv, market_state=...)`.
+It is the first consumer that decides something from `market_state_daily`.
+
+- **Row.** The newest session on or before the state vector's date whose version had been written by the decision
+  time (now), read through `read_decision_record`. A row more than 2 NYSE sessions behind that date is not used: its
+  `ok` statuses were judged against its own session. Two is what the write schedule gives every day (session D's
+  record is written on the evening of the next weekday), counted on the pinned XNYS calendar, so it holds across
+  weekends and holidays. One missed nightly run leaves the inputs missing until the writer catches up.
+- **Inputs.** `vix`, `vix_term`, `hy_spread`, `ig_spread`, `yield_curve`, `spy_vs_50d`, `spy_vs_200d`. An input is
+  used only when its status is `ok` and its value is a finite number. `stale`, `no_baseline`, `unavailable` and
+  absent inputs are missing. A missing input is never replaced by the state vector's version of it.
+- **Rules.** The z cut-offs sit on this record's own label bands (robust z of 1 and 2); the percentile cuts and
+  the score cuts that pick a label are carried over from the old rules. Inversion is the sign of the
+  10y−2y spread; steep is a positive spread at least 1 z above its trailing normal. Trend is SPY against both
+  averages on the day, and needs both distances. VIX above VIX3M counts toward stress.
+- **Payload.** `regime.input_basis` is `market_state_record+state_vector` when at least one record input was used,
+  and `state_vector (market-state inputs missing)` when none was. In both cases `regime.market_state` names the row's
+  date, `computed_at`, rule and, for each input, its source, status, observation date and whether it was used.
+- **Not changed.** Monetary policy, the unemployment and production parts of the cycle, RSI and data credibility
+  still read the state vector. `/regime/history` classifies stored state vectors alone
+  (`input_basis: state_vector`), about every fifth day.
+- **Tests.** `tests/test_regime_classifier_market_state.py`, with a fixture from the stored 2026-11-19 inputs.
+
+## Composite and transitions (#1306)
+
+- **Composite.** `regime.composite_label` is the four regime axes: risk appetite, monetary policy, economic cycle
+  and stress. Data credibility measures the pipeline, not the market, so it is reported beside the composite in
+  `regime.data_credibility` and is no longer part of the label. `regime.axes` still lists all five for display.
+- **Transition state.** `classify_regime(sv, market_state, read_rsi=False)`: the served rules without `spy_rsi`.
+  Every historical session and the current one are labelled this way, so the counts are on one basis. The served
+  composite still reads `spy_rsi`; `transitions.state_matches_composite` says when the two differ. On the 420
+  sessions since 2019 that have their own stored vector, reading `spy_rsi` changes the label on 55 (read-only
+  measurement, 2026-12-13).
+- **Daily history.** One label per NYSE session from 2019-01-02 (`daily_state_history`): the session's own record,
+  read through `read_decision_history` as it stood at the reader's clock, and the newest stored state vector on or
+  before the session, at most 7 calendar days old. From a carried vector the label takes only the policy and cycle
+  inputs. A session with no usable record or no vector within 7 days is left out and counted in
+  `transitions.history.dropped`. Measured 2026-12-13: 1,899 labelled sessions, 95 left out for want of a vector,
+  38 distinct states.
+- **Step.** One NYSE session (`TRANSITION_STEP_SESSIONS`), counted on session ordinals of the pinned XNYS calendar
+  by `intelligence/hmm_regime_transitions.count_step_transitions`. A weekend or holiday is one step. A missing
+  session is never bridged: the pair on each side of it is not counted (`history.pairs_skipped`).
+- **Counts.** `transitions.next` lists each following state with its count and probability; `from_count` is the
+  number behind them. Below 30 (`MIN_FROM_COUNT`) the status is `insufficient_history`, the probabilities are
+  withheld and only `next_counts` is shown. `regime.transition_probabilities` is filled only when the status is
+  `ok`. On 2026-12-13, 20 states had 30 or more counts, covering 1,669 of the 1,899 sessions.
+- **What the history is.** Every record before 2026-11-13 was written in 2026 as a backfill, and
+  `regime_state_vectors` keeps one row per date with no archive. The block therefore answers "what do we know now"
+  (`read_mode: now`): it describes what followed a state in today's reconstruction of those sessions. It is not a
+  record of what was known then and is not a grading read. `history.sessions_written_after_the_fact` counts the
+  backfilled sessions.
+- **Not shown.** Nothing here measures whether the labels or the probabilities forecast anything. The 30-count
+  floor and the 7-day carry were fixed from the stores' coverage before any count was read.
+- **Tests.** `tests/test_regime_transitions_daily.py`.
 
 ## Revisions (#1191, `market_state_revs_20261125`)
 
@@ -267,16 +329,283 @@ with them. Code: `intelligence/regime/spells.py`; tests `tests/test_market_state
 | news | news_uncertainty, equity_news_uncertainty | USEPUINDXD, WLEMUINDXD: 7-day mean of days t-9..t-3, as FRED showed them on t | daily fast |
 | news | news_first_print | USEPUINDXD: newest weekday first print, compared only with past first prints | daily fast |
 | events | today, next, within_14d | FRED release dates (CPI, PPI, NFP, GDP, PCE, retail sales) + Fed calendar (FOMC) | — |
+| flow_events (market-state/5) | today, next, within_14d, fomc_blackout, release_coverage | rule-derived on the pinned XNYS sessions (`intelligence/regime/flow_calendar.py`, flow-calendar/1); see "Flow dates" | — |
+| treasury_events (market-state/7) | today, next, ended | Treasury's published schedule, entered by hand in `config/treasury_refunding_schedule.json` (`intelligence/regime/treasury_calendar.py`, treasury-calendar/1); see "Treasury dates" | — |
+| sectors (market-state/6) | market curve; per sector trend, bend, phase, trend against the market, leading; leaders, laggards, sectors rising | the desk's `desk-sector-state/1` row, read as an input with its `computed_at` as knowledge time (`intelligence/regime/desk_sectors.py`, desk-sectors/1); see "Sectors group" | — |
 | news_shock | elevated_uncertainty / not_elevated | news_first_print z ≥ 2; calendar co-occurrence separate, attribution unverified | — |
 | rates | ust_2y_change_5d (market-state/3) | DGS2, change over 5 sessions | daily fast |
 | policy | fed_path_next_meeting, fed_path_change_5d (market-state/3) | Kalshi KXFED strike ladder for the next FOMC meeting (`intelligence/regime/policy_path.py`); change within one meeting's contract | daily fast |
 | policy | fed_priced_move_next_meeting (market-state/3) | fed_path_next_meeting − DFEDTARU, refused until FRED prints the target after a decision | daily fast |
 | policy_response | stress_front_end_eased / _partly_eased / _not_eased / no_stress / unknown | VIX z beside mean easing z of ust_2y_change_5d and fed_path_change_5d, one window of closes; descriptive | — |
+| volatility | variance_risk_premium (market-state/4) | CBOE:VIX² − 252 × mean squared SPY log return over the trailing 21 returns (22 closes) × 100², squared vol points; trailing, not a forecast | daily fast |
+| cross_asset | stock_bond_corr (market-state/4) | 60-session correlation of SPY and TLT daily returns, each return taken between consecutive dates on which both closes are stored; TLT = `YF:TLT:adj_close`, TIINGO only (yfinance's TLT rows hold another instrument's prices). The legs are on different price bases (SPY on the record's `spy_basis`, TLT on Tiingo's adjusted close), so dividends can enter one leg and not the other; on daily returns the gap is small but not zero | daily fast |
+| breadth | breadth (market-state/8) | share of S&P 500 members above their 50-session average (`features/true_breadth.py`), from the members' TIINGO `YF:<T>:adj_close` rows on the pinned XNYS sessions; see "Breadth" | daily fast |
 
 Pending (listed in every record as `pending`): release surprise (no consensus source yet), earnings surprise.
 
 A variable with some history but less than its baseline needs is `no_baseline`: value and observation date, no z or
 label. Dealer gamma reads that way until ~120 sessions of registered captures exist (around spring 2027).
+
+## Flow dates (flow-calendar/1, market-state/5, #1310)
+
+`flow_events` holds the dates that move positioning and flows. It is a separate key, so `events` keeps its meaning:
+`scheduled_day`, `next` and `within_14d` there still speak of macro releases only. Code:
+`intelligence/regime/flow_calendar.py` (pure), fed by `market_state.session_table()`.
+
+Every kind is derived from a rule and counted on the record's pinned XNYS sessions (`freshness_calendar`), never
+read from a published schedule. A date the session table cannot derive is left out and its kind is listed in
+`no_next`; it is never guessed.
+
+| Kind | Rule |
+|---|---|
+| `opex_monthly` | third Friday of the month; the session before when that Friday is closed (Good Friday, Juneteenth) |
+| `quad_witching` | the March, June, September and December `opex_monthly` days; the S&P quarterly rebalance takes effect after that close |
+| `vix_expiry` | Cboe's rule: the Wednesday 30 days before the third Friday of the following month; the session before that Wednesday when it or that Friday is closed |
+| `month_end`, `quarter_end` | the last session of the month; of March, June, September and December |
+| `market_holiday` | a weekday with no session |
+| `half_day` | a session shorter than 6.5 hours |
+
+| Field | Meaning |
+|---|---|
+| `today` | the kinds that fall on `as_of` |
+| `next` | per kind, its first later date and `days_away`, looked for to the end of the session table |
+| `no_next` | kinds with no later date inside the session table |
+| `within_14d` | every flow date in the next 14 days |
+| `fomc_blackout` | `in_blackout` (with `meeting`, `start`, `end`), `not_in_blackout` (with the next window's start) or `unknown` |
+| `release_coverage` | per release list in `config/econ_release_dates.json`, the last date it holds; `ended` names the lists with no date after `as_of`; status `ok`, `partial` or `stale` |
+
+- **Blackout basis.** The window runs from the second Saturday before a meeting to the day after the meeting ends
+  (the FOMC's external-communications policy, in this form since January 2017): a Thursday after a Wednesday
+  statement, a Friday after a Thursday one. GRID stores each meeting's statement day only, so the meeting is assumed
+  to start the day before it; every reading says so in `basis`. Meetings before 2017 get no window. The policy's
+  one-day-early start when the second Friday before a meeting is a federal holiday is not modelled; no stored
+  meeting from 2017 on meets it.
+- **Backfilled rows.** The session table is the calendar as known now. A forward record lists what was known that
+  day. A backfilled record can list a closure not yet announced on its date (2018-12-05, 2025-01-09).
+- **Why `release_coverage` exists.** `events.status` reads the latest date across all lists, so one long list hides
+  the others ending. On the file as it stood until 2026-12-18, the FOMC list ran to 2027-11-17 while the six FRED
+  lists ended in December 2026: from January 2027 `events.status` would have stayed `ok` with no CPI, PPI, payrolls,
+  GDP, PCE or retail-sales date ahead. `release_coverage` showed it sooner: it read `partial` from 2026-12-04, the
+  last payrolls date. The next item describes the file since then.
+- **The 2026-12-18 rebuild.** FRED still listed no 2027 date for any of the six lists, so the builder now also reads
+  two agency schedules: BEA's release-dates file for GDP and PCE, and the Census Bureau's advance retail table for
+  retail sales. It adds an agency date only when it is later than FRED's last date for that list, and only after
+  every agency date inside FRED's range is found in FRED. Those three lists now run to December 2027, and
+  `sources.<event>.agency_schedule` in the file records what was checked and added. CPI, PPI and payrolls still end
+  in December 2026: the BLS schedule pages refuse automated requests, so `release_coverage` reads `partial` with
+  those three in `ended` until FRED loads the BLS 2027 schedule or the dates are entered another way.
+- **Not included.** The Treasury refunding dates (their own block, next section), the auction schedule and official
+  release times of day: each needs a published source, not a rule.
+- Rows written before market-state/5 have no `flow_events`.
+
+## Breadth (market-state/8, #1311)
+
+`breadth` is the share of S&P 500 members whose close is above their own 50-session average, between 0 and 1. The
+arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies the prices and the sessions.
+
+- **Prices.** Every ticker that was a member on any day of the last 480 calendar days (252 sessions of baseline plus
+  the 50-session average) is read once: `YF:<T>:adj_close`, TIINGO only, through `read_window_known_at` with the
+  same next-business-day modeled lag as the record's other daily closes. A class share is stored with a dash
+  (`BRK.B` is `YF:BRK-B:adj_close`).
+- **Share basis (basis-break/1).** A stored member close is on the basis of the day it was first pulled
+  (`docs/reference/PRICE_PANEL_BASIS.md`, "First-pull semantics"). A later split is not in the earlier rows, and
+  rows backfilled in one pull share that pull's basis, so one ticker's closes can change basis inside a
+  50-session window.
+  - **Removed:** the first session after a recorded split (`YF:<T>:split_factor`, any source, pulled by the
+    record's cutoff). That leaves the ticker without a 50-session average, and so not observed, until 50 sessions
+    on one basis follow. The receipt lists each one (`sessions_removed`).
+  - **Kept and reported:** a close below 0.7 or above 1.4 times the ticker's previous stored close, with no
+    recorded split at that close or the one before or after it. It may be an unrecorded split or a real one-day
+    move, and a real fall is information, so the ticker stays in the series. The receipt lists each one with its
+    ratio (`unverified_jumps`) and gives the reported session's breadth with those tickers left unobserved as
+    well (`reported_session_with_jumps_also_removed`), so a reader sees how much rides on them.
+  - **Limits, also in the receipt:** if a kept jump is an unrecorded split, that one ticker is misread for up to
+    49 sessions (about 0.2 points of breadth); a split too small to be a jump and not recorded in time is not
+    seen at all; a recorded split inside rows that already share one basis (one backfill pull) is removed all the
+    same, because the rule cannot tell the two cases apart; dividends are not re-based, so the closes behave as
+    unadjusted closes around an ex-dividend date.
+- **Sessions.** The closes are put on the pinned XNYS sessions before anything rolls. A stored row dated a closed
+  day is dropped and counted (`off_session_rows_dropped`, which keeps the count and the newest five dates): a vendor can serve a carried bar on a holiday, and one
+  extra row would shift every later 50-row window by a day. A session a ticker has no close for stays empty, so
+  that ticker has no 50-session average until 50 full sessions follow and counts as not observed.
+- **Members.** Each day counts the members of that day, from the member file: the daily-refreshed runtime copy
+  when one is configured and sound, else the committed `config/sp500_membership.json` (see "Member file" below).
+  The file is read once per record: the bytes hashed in the receipt are the members used, even if the file is
+  replaced mid-read. A day past the file's last known day (the later of `covers_to` and `checked_through`) has no
+  members and no value. A daily timer moves that day once it is installed, on each day a fresh current list
+  agrees with the file; until then it moves only when someone runs the builder.
+- **Unknown, never guessed.** Below 95 % of members observed, the day has no value (478 of 503 passes, 477 does
+  not). The variable then shows the last day that had one, and reads `stale` once that is more than 2 sessions old.
+  In `source_lineage.member_panel`, `latest_session` gives the record's own session (member count, observed
+  count and reason) and `reported_session` gives the same for the session the variable reports.
+- **Timing.** The record for a session reads to the end of that UTC day. The members' closes for the session are
+  pulled after that, so the newest breadth in a decision record is normally the session before (1 session old).
+- **Receipt.** `source_lineage.member_panel` (`market-state-member-panel/1`) is one receipt for the whole panel:
+  tickers read, rows read on sessions, a sha256 over every one of those rows (series, date, value, source, pull
+  time, known-at time and basis; by ticker, then date; a close later removed as a basis break is still counted
+  and hashed), how many rows were pulled against modeled, the calendar, and the member
+  file's sha256, `covers_to` and `checked_through`. `membership.origin` says which file was read (`runtime`,
+  `committed`, or `explicit` for a path a caller passed), `membership.file` names it, `membership.runtime` gives
+  the setting, what became of the runtime file (`used`, `not_configured`, `absent`, `unreadable`, `refused`,
+  `not_an_extension`, `older`), the reason and its sha256 when it was read, and `membership.committed_sha256`
+  is the committed file of the release that ran. With origin `explicit` neither `membership.runtime` nor
+  `membership.committed_sha256` is there: no choice was made. `membership.checked` is the file's own note of how
+  `checked_through` was confirmed: a hand run names the change history only; the daily refresh also carries
+  `current_list` (page, revision, revision time, sha256, member count) and the history's sha256 and last row.
+  It is a fingerprint of what was selected, not custody.
+- **Unconfirmed estimate, in the receipt only.** When sessions run past the file's last known day,
+  `source_lineage.member_panel.unconfirmed_estimate` gives the newest such session's breadth with the last known
+  members carried forward, and says what it assumes (no index change since that day). It is null otherwise. The
+  `breadth` variable never takes it: those sessions stay without a value, and the variable goes `stale`.
+- **The member file is a current view.** It keeps only its newest state: it does not say what it listed on an
+  earlier day, and a change its source lists late rewrites days already read. The receipt says so (`view:
+  current`). A live read may use it. A read that grades a past decision cannot prove these were the members GRID
+  knew then, and must say so or withhold breadth.
+- **Cost, measured read-only on production on 2026-12-29:** 542 tickers and 175,500 rows used. Dates stored before
+  May 2026 hold about 63 identical copies each from repeated backfill pulls; later dates hold one row. About 35 to 50
+  seconds with the pages in memory and about 5 minutes cold. The read runs for every record computed: the nightly
+  one, the provisional one at the close, and each day of a `--from`/`--to` range.
+- **History.** The lookback fixes how much history a record sees: the first session that can have a value is the
+  50th session of the 480-day window, so each record holds about 280 values, which is above the 252-session
+  baseline. On production the record dated 2026-12-28 had 281, from 2025-11-12; 15 sessions were removed as
+  recorded splits and 10 jumps were kept and listed, all more than 50 sessions old, so the reported value was the
+  same with and without them. Rows written before market-state/8 have no `breadth`, and none is rewritten to
+  add it.
+
+### Member file
+
+Two files hold the member list (`sp500-membership/1`: a start set plus dated changes).
+
+| File | Where | Changed by |
+|---|---|---|
+| committed | `config/sp500_membership.json`, in every release tree | a merge |
+| runtime | the path in `GRID_SP500_MEMBERSHIP_PATH` (`config.py`, `.env.example`; set in the server's env file only), outside the release tree | the daily refresh |
+
+- **Why a second file.** A deploy replaces the release tree with the committed files. A refresh written inside a
+  release would be lost at the next deploy, and a service running another release would never see it. The runtime
+  file outlives deploys; the committed file stays the reviewed base it grows from.
+- **Which one breadth reads** (`ingestion/sp500_membership.py`, `select`). The runtime file, when all of this
+  holds: the setting names a file that is there and readable; it passes its checks (version, dates, tickers, each
+  change applies to the members before it, 490 to 520 members throughout, nothing dated after today in New York);
+  it extends the committed file (the same start set, and the committed changes, unaltered, as the first of its
+  own); and its last known day is not before the committed file's. Otherwise the committed file, and the receipt
+  says why. A problem with the runtime file never fails the record. The checks cover the file's shape and
+  arithmetic, not its truth: a wrong name the source listed passes.
+- **A newer committed file wins.** When a merge appends to the committed file or rewrites its history, the runtime
+  file no longer extends it (or is older), so the committed file is read until the next refresh, which then starts
+  again from the committed file. The checked day a reader sees can therefore step back at such a deploy, to the
+  committed file's.
+- **The refresh** (`python scripts/build_sp500_membership.py --runtime`). It starts from the file a reader would
+  use now, downloads the change history, and works out any change after `covers_to`. It then downloads the current
+  list (the "List of S&P 500 companies" page, one revision through the MediaWiki API) and compares it, symbol for
+  symbol, with the history's last member set. Only when the two are equal does it append, move `checked_through`
+  to today (New York), check the result, and replace the runtime file in one step. It never writes the committed
+  file, never rebuilds history, and always downloads, so `checked_through` is never set from a local file and
+  never moves back. One JSON line says what happened, with both reads (`history`: sha256, last row; `current_list`:
+  revision, revision time, sha256).
+- **Why two sources.** The history is a hand-kept list of changes. A copy that is reachable and unchanged says
+  only that its keeper has listed nothing new; taken alone it would move `checked_through` every day while the
+  index changed, and stale breadth would read as fresh. The current list is the check on that. When they differ
+  the run is `unconfirmed`: nothing is appended, no day moves, and no change is dated from the current list (a
+  snapshot says who is in, not since when). The names on each side are in the JSON line. The usual cause is one
+  source ahead of the other by a day or two; the next run that finds them equal confirms. Both are kept by hand
+  and can be late together, so agreement is corroboration, not S&P's word: `view: current` still applies.
+- **A hand run is not corroborated.** The default mode, which writes the committed file for a reviewed merge,
+  still confirms from the history alone; its `checked` note has no `current_list`, which is how a reader tells the
+  two apart.
+
+  | Exit | Meaning | Runtime file |
+  |---|---|---|
+  | 0 | current: `written`, or `already_current` (confirmed today already) | new, or as it was |
+  | 2 | `not_configured` (blank, relative, missing directory, or a path in a release tree, the releases directory or a checkout), a refused flag, `committed_unreadable`, or `write_failed` | as it was |
+  | 3 | `source_unreachable`: the history or the current list (`which` says) | as it was |
+  | 4 | `source_refused`: the history fails the builder's checks or disagrees with the stored members; the current list cannot be read whole (no table, a row without one symbol, a repeat, a count outside 490 to 520); the result fails the reader's checks; or the result's `checked_through` would be before the stored file's (a stored day after today: a wrong clock, or a file something else wrote) | as it was |
+  | 5 | `unconfirmed`: the current list is not the history's last member set | as it was |
+
+- **Schedule.** `deploy/systemd/grid-sp500-membership.{service,timer}.template`: every day at 21:05Z and 22:35Z,
+  after every XNYS close, before the 21:15Z provisional record and the 23:15Z decision record, and on the session's
+  own New York day. The second run is the retry; after a good first run it writes nothing. Templates only: the
+  operator installs them (`docs/SERVER-SERVICES.md`). A systemd unit rather than a scheduler job, because the
+  scheduler is one long-running process on its own release that changes only at an activation, while a unit runs
+  from the live release each time, ends with its own exit status, and can be stopped alone.
+- **After a failed or unconfirmed run** nothing changes: readers keep the file they had, with its older checked
+  day. A session past that day has no members, so breadth reports the last session that has a value and reads
+  `stale` once that is more than 2 sessions old; the receipt's `unconfirmed_estimate` shows what the carried
+  members would give. The unit ends non-zero, so the failure shows in `systemctl --failed` and the journal.
+- **Who reads which file.**
+
+  | Reader | File | Why |
+  |---|---|---|
+  | `breadth` in the record; `features.true_breadth.sp500_members_on()` | runtime, else committed | it reads a day past the checked day as unknown, so it is the reader that goes stale |
+  | DIX writer (`ingestion/altdata/finra_dix.py`) | committed | it uses the last known members on later days, so a stale file costs it nothing until the index changes; its rows are written once and never rewritten, and they record only `membership_covers_to`, not which file. Moving it needs that receipt first |
+  | Tiingo routine list and backfill (`ingestion/tiingo_pull.py`, `scripts/tiingo_vs1_v3_backfill.py`) | committed | the list decides which symbols are requested from the provider every night; widening it from a downloaded file without a review is a capture change, the owner's to approve |
+  | edge-stream universes (`alpha_research/edge_stream/`, sealed trees included) | neither at run time | the lists are frozen in code; the test that re-derives them reads the committed file |
+
+- **What that leaves.** A member the runtime file adds is counted by breadth from its join date, but gets a
+  nightly close only if another list already requests it, or once the committed file has it. Until then it counts
+  as not observed. Breadth needs 95 % of members observed, so about 25 such names fit before it reads unknown.
+  The committed file still needs its occasional hand refresh for that reason, and for the DIX writer.
+
+## Treasury dates (treasury-calendar/1, market-state/7, #1310)
+
+`treasury_events` holds the scheduled days of two quarterly Treasury releases: `treasury_borrowing_estimates` and,
+two days later, `treasury_quarterly_refunding`. They follow no rule, so they are entered by hand from Treasury's
+published schedule in `config/treasury_refunding_schedule.json`; each row names its page. Code:
+`intelligence/regime/treasury_calendar.py`.
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok`: both kinds have a later date; `partial`: one has; `stale`: none has; `unknown`: no date had been entered before `as_of`; `unavailable`: the file did not load |
+| `today` | the kinds due on `as_of` |
+| `next` | per kind, its first later date, `days_away`, the day it was entered and its page |
+| `ended` | kinds with no later date |
+
+- **Day only.** Treasury states no time of day for a coming release, so `release_time` is null. The usual time of an
+  earlier quarter is not filled in. A reader that needs an instant must treat the release as not yet out all day.
+- **Known from the day after entry.** `entered_on` is a day, so a date counts only in a record dated later. A
+  backfilled record for an earlier day reads `unknown`.
+- **Quarterly upkeep.** Treasury names the next quarter's days when it publishes the current ones. The first two rows
+  are 2027-02-01 and 2027-02-03; add the May rows on or after 2027-02-03. Until then the status reads `partial` or
+  `stale`, and the desk brief lists the missing kinds as a data problem.
+- Rows written before market-state/7 have no `treasury_events`.
+
+## Sectors group (desk-sectors/1, market-state/6, #1417)
+
+`sectors` folds the desk's sector layer into the record. The desk-state job (3pacs/gex `desk-state/desk_state.py`,
+#1209) writes one insert-only row per session close, schema `desk-sector-state/1`, into the `desk_state` table of its
+own SQLite file, the morning after the close. Owner's decision on #1417 (2026-12-22): the record reads that row as an
+input, with the row's `computed_at` as its knowledge time. GRID gets no point-in-time source for the sector
+constituents. Code: `intelligence/regime/desk_sectors.py`.
+
+| Part | Rule |
+|---|---|
+| File | `GRID_DESK_STATE_DB` (`config.py`, `.env.example`), set in the server's env file only. Opened read-only through a `mode=ro` URI. Blank, a missing file, a missing table or a failed read: the group is `unavailable` with the reason, and the record is still written |
+| Knowledge time | the row's `computed_at`. Decision record: strictly before the end of `as_of`'s UTC day. Provisional record: at or before `known_by` (the close). The same convention as the KXFED rows |
+| Which row | the row for `as_of` or for the XNYS session before it, the newest known by the cutoff (`max_age_sessions` 1, `age_sessions` 0 or 1). The writer stamps a close's row the next morning, so a record for D normally carries D−1's row, as VIX is D−1's close |
+| Late or old | a row computed after the cutoff is not read. When no row for D or D−1 is known, the group is `unavailable`; the reason names the newest known row (`newest_known_row`), which is never shown as current |
+| Checks | schema `desk-sector-state/1`; the stored SHA-256 matches the body; the body's schema, kind and `data_through` are the row's; `computed_at` carries an offset and is at or after that session's close in the pinned calendar; every kept leaf has its type (finite number, count, text, true/false or null); leaders and laggards name the row's sectors. A failed check is listed in `problems` and the row is not used |
+| Kept | `market` (members, trend_pct, bend_pct, phase: the equal-weight curve the sectors are measured against), `sectors` (group, members, trend_pct, bend_pct, phase, relative_trend_pct, leading), `leaders`, `laggards`, `sectors_rising`, `for_session`, `inputs` (membership and label hashes, sector assignment, unlabelled members, curve definition), plus the row's `data_through`, `kind`, `computed_at` and `record_sha256`. Copied as written; an unknown value stays null |
+| Dropped (`excluded`) | `fed_balance_sheet` (WALCL: the liquidity group is the authority), `vix` (CBOE:VIX: the volatility group is the authority), `events` (the same release file as `events`), `overnight_rule` (a trading rule's gate, #1215, not state), `read` (plain text that repeats the dropped parts), `market_level_record`. Every group lists them with the reason |
+
+- **Not a variable.** The group is a block beside `gamma_state` and `policy_response`. It has no baseline, z or label,
+  and `coverage` does not count it.
+- **Availability is the writer's word.** `computed_at` is the desk writer's clock at insert and sits outside the hashed
+  body. The table's insert-only triggers stop a later rewrite, nothing more. `source_lineage.unqualified_read_paths`
+  lists it.
+- **Coverage difference.** The desk table runs from 2010; the record from 2019. Under the `computed_at` rule the
+  desk's backfilled rows carry the clock of the backfill run (2026-11-15, per #1209), so they are known to no record
+  for a session before then: the desk's 2010–2018 history, and 2019 to the backfill, stay in the standalone table
+  only. Not checked against the production file; the parity run shows it. Records written before market-state/6 have no
+  `sectors` key, and none is rewritten to add it. The group fills forward from the first market-state/6 write with
+  the file configured.
+- **Readers.** None yet. The selector's close window and the desk brief keep reading the standalone row. They move
+  only after a side-by-side shows the same values on the same sessions (#1417 decision 4).
+- **Parity check.** `scripts/market_state_sectors_parity.py [--desk-db PATH] [--from D] [--to D]` reads the stored
+  records (READ ONLY on Postgres) and, for each whose group is `ok`, reads the standalone row it names again, checks
+  and folds it the same way, and compares every kept field and the row's clock and hash. One JSON object; exit 0
+  when every compared session agrees, 1 on any difference, 2 when there is no desk file. Sessions with no group or an
+  unavailable one are counted by reason.
+- **Tests.** `tests/test_market_state_sectors.py`.
 
 ## News and vintages
 
@@ -304,7 +633,7 @@ The newspaper uncertainty proxy does not establish a market-moving shock, its ca
 ## DIX and dealer gamma
 
 DIX_d = Σ ShortVolume×close / Σ TotalVolume×close over day d's S&P 500 members (`config/sp500_membership.json`, built
-from fja05680/sp500 by `scripts/build_sp500_membership.py`), FINRA's CNMS file and same-day Tiingo closes. Share
+from fja05680/sp500 by `scripts/build_sp500_membership.py`, which appends new changes, keeps the stored history and records as `checked_through` the last day it downloaded the source and found nothing newer; DIX reads this committed file, not the daily-refreshed runtime copy, see "Member file"), FINRA's CNMS file and same-day Tiingo closes. Share
 weights track SqueezeMetrics' published DIX at only 0.90 correlation; dollar weights at 0.997 over 2,083 days. Checked
 2026-11-05..11 against SqueezeMetrics to the third decimal. Backfill: `python -m ingestion.altdata.finra_dix --backfill
 2018-08-01 <yesterday>`; nightly: the smart-scheduler entry `finra_dix`.

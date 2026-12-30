@@ -18,6 +18,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
 from tests import ci_scheduling as _ci
+from tests import leftover_output as _leftover
 
 # Mirrors the DB_* defaults in config.Settings (config.py:46-50), so a plain
 # local `pytest` behaves exactly as it did before this was configurable.
@@ -29,6 +30,9 @@ from tests import ci_scheduling as _ci
 # has no effect. Wiring CI's Postgres through to the suite is deliberately left
 # out of this change — it would switch on ~91 integration tests that have never
 # run in CI, and that deserves its own red/green.
+# Since 2026-12-17 the files that skipped in every job run in the "PostgreSQL
+# tests" workflow instead (tests/postgres_ci.py and its manifest), one database
+# per file. The suite shards still skip them, as before.
 _DEFAULT_DB_URL = "postgresql://grid_user:changeme@localhost:5432/grid"
 
 
@@ -57,10 +61,13 @@ def _db_url() -> str:
 #     except the slow files in SPREAD_FILES, whose tests are spread one by one.
 #
 # The grouping is applied by a scheduler on the xdist controller, not by
-# `xdist_group` markers. Markers stopped working with pytest 9.2.0: xdist
-# 3.8.0 writes the group to `item._nodeid`, which pytest 9.2 no longer reads,
-# so from 2026-11-05 every `loadgroup` run silently scheduled as plain `load`
-# and the database tests ran on several workers at once. Explicit
+# `xdist_group` markers. Markers stopped working with pytest 9.2.0 under
+# xdist 3.8.0: it writes the group to `item._nodeid`, which pytest 9.2 no
+# longer reads, so from 2026-11-05 every `loadgroup` run silently scheduled as
+# plain `load` and the database tests ran on several workers at once. xdist
+# 3.9.0 (the floor since #1779) passes group names to the scheduler
+# separately, so upstream markers work again, but this scheduler ignores that
+# argument and keeps deriving the groups itself. Explicit
 # `xdist_group("postgres")` markers in test files still work: the source scan
 # looks for them. See tests/ci_scheduling.py for the details.
 
@@ -117,13 +124,45 @@ def pytest_collection_modifyitems(config, items):
         ))
 
 
+# Output from threads that outlive their test (tests/leftover_output.py).
+_leftover.install()
+
+
+def pytest_runtest_logstart(nodeid, location):
+    _leftover.current_test = nodeid
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    _leftover.current_test = _leftover.OUTSIDE
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_fixture_setup(fixturedef, request):
+    with _leftover.fixture_setup(fixturedef.scope, request.node.nodeid):
+        return (yield)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    _leftover.diverted.update(getattr(node, "workeroutput", {}).get("leftover_output", {}))
+
+
+def pytest_terminal_summary(terminalreporter):
+    if _leftover.diverted:
+        terminalreporter.section("output kept out of other tests")
+        for line in _leftover.summary_lines(_leftover.diverted):
+            terminalreporter.write_line(line)
+
+
 def pytest_runtest_logreport(report):
     if report.when == "setup" and os.environ.get(_ci.MANIFEST_ENV, "").strip():
         _EXECUTED.add(_ci.node_key(report.nodeid))
 
 
 def pytest_sessionfinish(session, exitstatus):
-    """Write the executed node ids of a sharded run (GRID_TEST_MANIFEST_DIR)."""
+    """Hand leftover output to the controller, and write a sharded run's executed node ids (GRID_TEST_MANIFEST_DIR)."""
+    if hasattr(session.config, "workeroutput"):
+        session.config.workeroutput["leftover_output"] = dict(_leftover.diverted)
     manifest_dir = os.environ.get(_ci.MANIFEST_ENV, "").strip()
     config = session.config
     if (
@@ -253,6 +292,23 @@ def _fresh_hermes_repair_ledger(monkeypatch):
     mod = sys.modules.get("scripts.hermes_repair_ledger")
     if mod is not None:
         monkeypatch.setattr(mod, "LEDGER", mod.RepairLedger(slow=mod._production_slow))
+
+
+@pytest.fixture(autouse=True)
+def _schwab_chains_clock_outside_the_busy_marks(monkeypatch):
+    """Give SchwabOptionsClient a wall clock outside the part where it holds a ``/chains`` request back.
+
+    The client waits out the first seconds of each minute (``ingestion/options_schwab.chains_busy_wait``) and then
+    asks that clock whether the request may still go. With the real clock a test would sleep, or record a sleep,
+    according to the second it happened to run in. Second 45 of 1970 is past both busy parts, before every latest
+    send time, and a moment for which no call ledger holds a file, so nothing is waited for, withheld or read. A test
+    of the pacing passes its own ``clock`` or sets ``_wall_clock``. Only when the module is already loaded.
+    """
+    import sys
+
+    mod = sys.modules.get("ingestion.options_schwab")
+    if mod is not None:
+        monkeypatch.setattr(mod, "_wall_clock", lambda: 45.0)
 
 
 @pytest.fixture(autouse=True)

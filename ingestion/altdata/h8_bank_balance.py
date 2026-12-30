@@ -49,7 +49,6 @@ same retry + rate-limit behavior for free.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any
@@ -58,7 +57,7 @@ import requests
 from loguru import logger as log
 from sqlalchemy import text
 
-from ingestion.base import BasePuller
+from ingestion.base import BasePuller, log_fred_series_failure
 
 
 # ── Core H.8 series we track ──────────────────────────────────────────────
@@ -75,7 +74,6 @@ H8_SERIES: dict[str, str] = {
 }
 
 FRED_BASE = "https://api.stlouisfed.org/fred/series/observations"
-_API_KEY_RE = re.compile(r"api_key=[^&\s]+")
 
 # Weekly cadence — request a 2-year window on every pull so we catch
 # any revisions. Idempotent via raw_series dedup.
@@ -142,10 +140,9 @@ class H8BankBalancePuller(BasePuller):
             payload = resp.json()
         except Exception as exc:  # noqa: BLE001
             # requests' HTTPError text embeds the full URL, api_key included;
-            # never let the key reach the journal.
-            log.warning(
-                "h8_bank_balance: fetch failed for {c}: {e}",
-                c=fred_code, e=_API_KEY_RE.sub("api_key=REDACTED", str(exc)),
+            # the helper redacts it before it reaches the journal.
+            log_fred_series_failure(
+                self.SOURCE_NAME, H8_SERIES.get(fred_code, fred_code), fred_code, exc,
             )
             return []
 

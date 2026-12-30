@@ -1,0 +1,56 @@
+{
+ "cases": [
+  {
+   "accession": "0001354457-18-000391",
+   "cik": "0001354457"
+  },
+  {
+   "accession": "0001628280-26-080453",
+   "cik": "0000901491"
+  },
+  {
+   "accession": "0001398344-26-022016",
+   "cik": "0001400897"
+  }
+ ],
+ "how": "polite read-only GETs through ingestion.edgar_acceptance_backfill.make_http_fetch (the repository's SEC identity, one request a second); bytes stored as served",
+ "observed": "2026-12-18 (UTC)",
+ "pages": [
+  {
+   "file": "0001354457-18-000391-index-headers.html",
+   "sha256": "a82bc22e64874ce94ca2b2cbb26ec4b8a0340498681ff815e57d42f1c55cf33d",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/1354457/000135445718000391/0001354457-18-000391-index-headers.html"
+  },
+  {
+   "file": "0001354457-18-000391.primary_doc.xml",
+   "sha256": "42cfa2e84509b5638872418087da30f0fd38fd0a6f79f962af78c94266c50799",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/1354457/000135445718000391/primary_doc.xml"
+  },
+  {
+   "file": "0001628280-26-080453-index-headers.html",
+   "sha256": "07aa6d17b81ff9b48f53b404bb17f6d943c79a590bf8ee971aea6a06d0ae6466",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/901491/000162828026080453/0001628280-26-080453-index-headers.html"
+  },
+  {
+   "file": "0001628280-26-080453.pzza-20261218.htm",
+   "sha256": "e39ab3c5077e0715149b80facb971dd068b63235334e35c8593f2fede3a1ab93",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/901491/000162828026080453/pzza-20261218.htm"
+  },
+  {
+   "file": "0001398344-26-022016-index-headers.html",
+   "sha256": "d666e83ff51b8030eedad95ad9f0467d522163d3d5a773365f6372186b4d3178",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/1400897/000139834426022016/0001398344-26-022016-index-headers.html"
+  },
+  {
+   "file": "0001398344-26-022016.fp0102124-1_8kixbrl.htm",
+   "sha256": "4b59dc4fe39e96e776c91f72d87a5c3e9718bb4106f0f508d8bd49ed9a329f30",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/1400897/000139834426022016/fp0102124-1_8kixbrl.htm"
+  }
+ ]
+}

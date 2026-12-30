@@ -219,6 +219,22 @@ const s = {
 
 // ── Ring Chart (SVG) ──────────────────────────────────────────────────────
 
+// How the scoreboard's scored rows were read (#1583): stored official verdicts, or an allowlisted
+// exploratory rescore for some of them. The numbers are never swapped silently.
+export function verdictBasisText(basis, scored) {
+    const rescored = Number(basis?.rescored) || 0;
+    if (!rescored) {
+        return { verdicts: `${scored} official verdicts`, outcomes: 'Gross official outcomes', note: null };
+    }
+    const stored = Number(basis?.stored) || Math.max(scored - rescored, 0);
+    const versions = (basis?.rescore_versions || []).join(', ') || 'an allowlisted rescore';
+    return {
+        verdicts: `${scored} verdicts: ${stored} official, ${rescored} rescored`,
+        outcomes: 'Gross outcomes (official, plus rescored rows)',
+        note: `${rescored} scored predictions read a rescore (${versions}) instead of their stored verdict, by the owner's ruling on #1583. Rescores are exploratory hindsight, not official verdicts.`,
+    };
+}
+
 function RingChart({ value, size = 80, strokeWidth = 6, color = colors.green }) {
     const radius = (size - strokeWidth) / 2;
     const circumference = 2 * Math.PI * radius;
@@ -713,6 +729,7 @@ export default function Predictions() {
     const accuracy = overall.accuracy || 0;
     const scored = overall.scored || 0;
     const meanReturn = overall.mean_signed_return_pct;
+    const basis = verdictBasisText(overall.verdict_basis, scored);
     const accColor = accuracy > 0.55 ? colors.green : accuracy > 0.45 ? colors.yellow : colors.red;
 
     return (
@@ -755,7 +772,7 @@ export default function Predictions() {
                 <div style={s.scoreCard}>
                     {scored > 0 ? <RingChart value={accuracy} color={accColor} /> : <div style={s.bigNumber}>—</div>}
                     <div style={{ ...s.bigLabel, marginTop: '4px' }}>WEIGHTED OUTCOME SCORE</div>
-                    <div style={s.subStat}>{scored} official verdicts; hit=1, partial=0.5, miss=0</div>
+                    <div style={s.subStat}>{basis.verdicts}; hit=1, partial=0.5, miss=0</div>
                     <div style={s.subStat}>Forecasts are not independent</div>
                 </div>
                 <div style={s.scoreCard}>
@@ -763,7 +780,7 @@ export default function Predictions() {
                         {meanReturn == null ? '—' : `${meanReturn > 0 ? '+' : ''}${meanReturn.toFixed(2)}%`}
                     </div>
                     <div style={s.bigLabel}>MEAN SIGNED FORECAST RETURN</div>
-                    <div style={s.subStat}>Gross official outcomes; costs excluded</div>
+                    <div style={s.subStat}>{basis.outcomes}; costs excluded</div>
                     <div style={s.subStat}>Not portfolio P&L or executed trades</div>
                 </div>
                 <div style={s.scoreCard}>
@@ -801,6 +818,7 @@ export default function Predictions() {
                 ))}
             </div>
 
+            {basis.note && <div style={s.subStat} data-testid="scoreboard-verdict-basis">{basis.note}</div>}
             <div style={s.subStat}>{overall.hits ?? '—'} hits / {overall.partials ?? '—'} partial / {overall.misses ?? '—'} misses. Awaiting score includes expiry dates through {overall.lifecycle_as_of || 'the current date'}; the session may not have closed yet.</div>
 
             {/* Evidence failures remain visible beside the historic headline. */}

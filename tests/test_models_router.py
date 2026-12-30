@@ -50,3 +50,43 @@ class TestGetAllPaginationEnvelope:
     def test_models_serialized_via_row_to_dict(self):
         result = self._call(total=1, rows=[{"id": 7, "created_at": None}], limit=100, offset=0)
         assert result["models"] == [{"id": 7, "created_at": None}]
+
+
+class TestTransitionErrors:
+    """A concurrent state change answers 409; any other refusal answers 422."""
+
+    def _transition(self, error: Exception):
+        import pytest
+        from fastapi import HTTPException
+
+        from api.routers.models import transition_model
+        from api.schemas.models import ModelTransitionRequest
+
+        registry = MagicMock()
+        registry.transition.side_effect = error
+        with patch("api.routers.models.get_model_registry", return_value=registry):
+            with pytest.raises(HTTPException) as exc:
+                transition_model(1, ModelTransitionRequest(new_state="SHADOW"), _token="test")
+        return exc.value.status_code
+
+    def test_conflict_is_409(self):
+        from governance.registry import TransitionConflict
+
+        assert self._transition(TransitionConflict("moved")) == 409
+
+    def test_refusal_is_422(self):
+        assert self._transition(ValueError("Invalid transition")) == 422
+
+    def test_rollback_conflict_is_409(self):
+        import pytest
+        from fastapi import HTTPException
+
+        from api.routers.models import rollback_model
+        from governance.registry import TransitionConflict
+
+        registry = MagicMock()
+        registry.rollback.side_effect = TransitionConflict("moved")
+        with patch("api.routers.models.get_model_registry", return_value=registry):
+            with pytest.raises(HTTPException) as exc:
+                rollback_model(1, _token="test")
+        assert exc.value.status_code == 409

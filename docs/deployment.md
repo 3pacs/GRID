@@ -140,7 +140,7 @@ Data sources with missing keys will be skipped. The system logs warnings at star
 
 ## Database Setup
 
-GRID requires [[PostgreSQL]] 15 with the [[TimescaleDB]] extension. SQLite and MySQL are not supported (the [[PIT Store|PIT query engine]] uses `DISTINCT ON`, `MAKE_INTERVAL`, array types, and partial indexes).
+GRID runs on [[PostgreSQL]] 14 (production) and 15 (the Docker setup below). The [[TimescaleDB]] extension is optional; production does not have it. SQLite and MySQL are not supported (the [[PIT Store|PIT query engine]] uses `DISTINCT ON`, `MAKE_INTERVAL`, array types, and partial indexes).
 
 ### Using Docker Compose (recommended)
 
@@ -433,9 +433,9 @@ Comprehensive dashboard data: database size, feature counts, model states, journ
 
 Sources: `api` (`/var/log/grid-api.log`), `hyperspace`, `system` (syslog).
 
-### Server-Log Git Sink
+### Server Error Log
 
-ERROR-level and above log messages are automatically written to `.server-logs/errors.jsonl` and committed via git. This provides a persistent audit trail of errors.
+ERROR-level and above log messages are automatically written to `.server-logs/errors.jsonl` on the machine that logged them. The file is kept out of git, and is rotated to `errors_<time>.jsonl` when it passes 50 MB.
 
 ---
 
@@ -447,7 +447,7 @@ These are documented in `ATTENTION.md` and should be addressed based on priority
 
 - **Request body size limit** (item 47) -- Handled by `RequestSizeLimitMiddleware` (default 10 MB). Also set `--limit-max-requests` on uvicorn.
 - **WebSocket idle eviction** (item 58) -- Idle clients are evicted after 5 minutes. The broadcast loop runs every 10 seconds.
-- **Graceful shutdown** (item 50) -- Shutdown handler flushes git sink, closes WebSocket connections, disposes database engine.
+- **Graceful shutdown** (item 50) -- Shutdown handler closes WebSocket connections, disposes database engine.
 
 ### High Priority
 

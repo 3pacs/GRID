@@ -14,38 +14,9 @@ from __future__ import annotations
 
 import json
 import logging
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
-
-
-# ---------------------------------------------------------------------------
-# Fix #1 — server_log.git_sink: pass user.name/email to every git call
-# ---------------------------------------------------------------------------
-
-
-class TestGitSinkAuthorIdentity:
-    """Without -c user.name/email, every commit fails on hosts that have
-    no global git identity (the production grid-svr account). That
-    cascade was responsible for ~70 ERROR rows in the May-2026 window.
-    """
-
-    @patch("server_log.git_sink.subprocess.run")
-    def test_git_call_includes_identity(self, mock_run, tmp_path):
-        from server_log.git_sink import _git
-
-        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
-        (tmp_path / ".git").mkdir()
-        _git(["commit", "-m", "x"], tmp_path)
-
-        argv = mock_run.call_args[0][0]
-        # -c user.name=...  -c user.email=...  must appear before the
-        # subcommand so they apply to the commit.
-        sub_idx = argv.index("commit")
-        prelude = argv[1:sub_idx]
-        assert "-c" in prelude
-        assert any(a.startswith("user.name=") for a in prelude)
-        assert any(a.startswith("user.email=") for a in prelude)
 
 
 # ---------------------------------------------------------------------------

@@ -129,7 +129,7 @@ LEGACY_READS_WITHOUT_RETRACTIONS: dict[str, int] = {
     "oracle/psi_model.py": 2,
     "orchestration/grid_worker.py": 3,
     "orchestration/llm_task_workers.py": 5,
-    "physics/verify.py": 4,
+    "physics/verify.py": 3,
     "store/astrogrid.py": 5,
     "trading/options_recommender.py": 1,
     # trading/signal_executor.py: 2 -> 0: _get_latest_prices now enforces PIT bounds

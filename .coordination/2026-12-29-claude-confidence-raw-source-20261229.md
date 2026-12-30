@@ -1,0 +1,7 @@
+- 2026-12-29 claude, branch `claude/confidence-raw-source-20261229`, base origin/main 2b046407. Source and tests; nothing live changes until it is merged and deployed.
+  - Why: the nightly `confidence_reliability_curves` rebuild groups forecasts by the stored confidence, which the table had already adjusted, while the engine looks a cell up by the raw value. The raw value was stored nowhere, so no honest curve could be built.
+  - Change: each forecast stores `confidence_raw`, `confidence_status` and `confidence_measured` in `flow_context`. New `intelligence/raw_confidence.py` judges raw cells nightly against the other calls of the same side, day and expiry, and reports thin cells as provisional. It is a diagnostic: the stored confidence, guard, tickets, ensemble and Brier scorecards are unchanged.
+  - Changed after Codex's review at 57664356: the first version stated unproven calls at 0.5 or lower. That would have skipped the guard's high-confidence checks and scored a label as a 50% forecast, so it is gone.
+  - Verified: unit tests, both scorecard replays, the guard, and the rebuild on a local PostgreSQL 16.
+  - Left: the operational curve still learns from its own output; replacing it is a separate reviewed change. Codex's accept, the coordinator's ACK and Anik's yes.
+  - After #1948, #1943 and #1947: main e95d76ed is merged in. #1948 and this branch each added one file to the PostgreSQL manifest, so its three stated counts are now 66 files in 65 databases. No product code changed in the merge.

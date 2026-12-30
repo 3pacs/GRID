@@ -20,12 +20,14 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 import math
-from typing import Any
+from typing import Any, Callable, Collection
 
 from loguru import logger as log
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
 
+from ingestion.altdata import quiverquant_transactions as tx
+from ingestion.altdata.quiverquant_identity import feed_source_id
 from intelligence.actor_identity import looks_like_identifier, PLACEHOLDER_TICKERS
 from intelligence.lever_pullers import AGGREGATE_SOURCE_TYPES
 
@@ -480,25 +482,112 @@ def enrich_signals_with_actors(
     return enriched
 
 
-def sync_actor_trust_to_signal_sources(engine: Engine) -> int:
-    """Push actor trust scores into signal_sources for the trust scorer.
+#: Limit on the read that finds the rows to write.
+_ACTOR_SYNC_READ_TIMEOUT_MS = 60_000
 
-    The trust_scorer reads from signal_sources.trust_score but never
-    checks the actors table. This bridges the gap by copying
-    actor trust scores back into signal_sources rows.
+#: Sources with a row that doesn't hold their actor's score. Names are matched
+#: without case, as before. Several actors can share a name; the most
+#: influential one counts, then the lowest id, so the choice doesn't change from
+#: one cycle to the next and rewrite the same rows.
+_ACTOR_SCORES_TO_SYNC_SQL = """
+    WITH stored AS MATERIALIZED (
+        SELECT source_type, source_id, trust_score
+        FROM signal_sources GROUP BY source_type, source_id, trust_score
+    ), named AS (
+        SELECT DISTINCT ON (LOWER(name)) LOWER(name) AS name, trust_score
+        FROM actors
+        WHERE trust_score IS NOT NULL
+          AND LOWER(name) IN (SELECT LOWER(source_id) FROM stored)
+        ORDER BY LOWER(name), influence_score DESC NULLS LAST, id
+    )
+    SELECT DISTINCT s.source_type, s.source_id, n.trust_score
+    FROM stored s JOIN named n ON n.name = LOWER(s.source_id)
+    WHERE CAST(n.trust_score AS DOUBLE PRECISION)
+          != CAST(COALESCE(s.trust_score, 0.5) AS DOUBLE PRECISION)
+    ORDER BY s.source_type, s.source_id
+"""
+
+
+def sync_actor_trust_to_signal_sources(
+    engine: Engine,
+    *,
+    scored_sources: Collection[tuple[str, str]],
+    should_continue: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Store the actor's trust score on the rows of sources that have no computed one.
+
+    ``scored_sources`` are the ``(source_type, feed id)`` keys that
+    ``trust_scorer.update_trust_scores`` keeps. Their rows are never written
+    here: the two writers used to overwrite each other on every cycle.
+
+    One short transaction reads a page of ``MAX_WRITE_ROWS`` rows and writes
+    those that differ, so a reader or another writer never waits long.
+    ``should_continue`` is checked before the first read and before each page.
+
+    Returns ``rows`` (changed and committed) and ``incomplete``: None, or why
+    the sync stopped early. What is left is found again next time. A database
+    error is a reason, not an exception, so the committed rows are not lost.
     """
-    with engine.connect() as conn:
-        result = conn.execute(text("""
-            UPDATE signal_sources ss
-            SET trust_score = a.trust_score
-            FROM actors a
-            WHERE LOWER(ss.source_id) = LOWER(a.name)
-              AND a.trust_score IS NOT NULL
-              AND a.trust_score != COALESCE(ss.trust_score, 0.5)
-        """))
-        updated = result.rowcount
-        conn.commit()
+    rows = 0
+    incomplete: str | None = None
+    todo: list[Any] = []
+    try:
+        if should_continue is not None and not should_continue():
+            return {"rows": 0, "incomplete": "no time left in this pass"}
+        with engine.connect() as conn:
+            conn.execute(text("SELECT set_config('statement_timeout', :ms, true)"),
+                         {"ms": str(_ACTOR_SYNC_READ_TIMEOUT_MS)})
+            found = conn.execute(text(_ACTOR_SCORES_TO_SYNC_SQL)).fetchall()
+        todo = [r for r in found if (r[0], feed_source_id(r[1])) not in scored_sources]
 
-    if updated > 0:
-        log.info("Synced {n} actor trust scores to signal_sources", n=updated)
-    return updated
+        for source_type, source_id, score in todo:
+            after_id = 0
+            while incomplete is None:
+                if should_continue is not None and not should_continue():
+                    incomplete = "no time left in this pass"
+                    break
+                ids, changed = _sync_page(engine, source_type, source_id, float(score), after_id)
+                rows += changed
+                if len(ids) < tx.MAX_WRITE_ROWS:
+                    break
+                after_id = ids[-1]
+            if incomplete is not None:
+                break
+    except tx.CommitAcknowledgedCleanupError as exc:
+        rows += int(getattr(exc, "actor_rows_committed", 0))
+        incomplete = "the connection failed after a commit"
+    except Exception as exc:  # noqa: BLE001 -- reported with what was committed
+        incomplete = f"{type(exc).__name__}: {str(exc)[:200]}"
+
+    if incomplete is None:
+        log.info("Actor trust sync: {n} rows of {s} sources without a computed trust", n=rows, s=len(todo))
+    else:
+        log.warning("Actor trust sync stopped after {n} rows, the rest next cycle: {r}", n=rows, r=incomplete)
+    return {"rows": rows, "incomplete": incomplete}
+
+
+def _sync_page(
+    engine: Engine, source_type: str, source_id: str, score: float, after_id: int,
+) -> tuple[list[int], int]:
+    """One page of a source's rows after ``after_id``: their ids, and how many changed."""
+    params = {"st": source_type, "si": source_id, "ts": score, "after_id": after_id,
+              "n": tx.MAX_WRITE_ROWS}
+    changed = 0
+    try:
+        with tx.write_transaction(engine) as (conn, check):
+            ids = [r[0] for r in conn.execute(text("""
+                SELECT id FROM signal_sources
+                WHERE id > :after_id AND source_type = :st AND source_id = :si
+                ORDER BY id LIMIT :n
+            """), params).fetchall()]
+            if ids:
+                check()
+                changed = int(conn.execute(text("""
+                    UPDATE signal_sources SET trust_score = :ts
+                    WHERE id IN :ids AND source_type = :st AND source_id = :si
+                      AND COALESCE(trust_score, 0.5) != CAST(:ts AS DOUBLE PRECISION)
+                """).bindparams(bindparam("ids", expanding=True)), {**params, "ids": ids}).rowcount)
+    except tx.CommitAcknowledgedCleanupError as exc:
+        exc.actor_rows_committed = changed
+        raise
+    return ids, changed

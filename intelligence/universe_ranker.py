@@ -52,6 +52,20 @@ price). ``has_ticket`` is therefore always False, the report's
 ``not_attempted_ranking_only``, and the narrative says the sweep ranks
 only. A ticket needs the single-ticker conviction route with an
 operator-supplied price.
+
+Decision records (GRID #1422)
+-----------------------------
+
+Every ``should_i_trade`` call writes one insert-only row in
+``gateway_decision_records``. Each ``TickerRanking`` carries that row's
+``decision_record_id`` (or ``decision_record_error`` when the write
+failed), so ``GET /conviction/top`` and the persisted ``top_k`` join to
+their records. The persisted ``verdict_counts`` holds
+``decision_record_ids``, ticker to id for every ticker of the sweep, so a
+stored sweep whose ``top_k`` is empty still joins to all its records.
+Callers are labelled: the weekly sweep ``universe_ranker``,
+``GET /conviction/top`` ``api_conviction_top``, this module's CLI
+``universe_ranker_cli``.
 """
 
 from __future__ import annotations
@@ -181,7 +195,7 @@ class TickerRanking:
     sector: str | None
     verdict: str
     aggregate_conviction: float
-    robustness_score: float
+    robustness_score: float | None  # None: the call was not stress-tested
     robustness_label: str | None
     composite_score: float
     has_ticket: bool
@@ -191,6 +205,11 @@ class TickerRanking:
     # lands no_trade is only diagnosable if this survives — see
     # ``verdict_counts``.
     stage_errors: tuple[str, ...] = ()
+    # The ``gateway_decision_records`` row for this ticker's decision (GRID
+    # #1422), or None with ``decision_record_error`` saying why. None with no
+    # error: the gateway was never reached (``error`` says why).
+    decision_record_id: int | None = None
+    decision_record_error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -198,12 +217,16 @@ class TickerRanking:
             "sector": self.sector,
             "verdict": self.verdict,
             "aggregate_conviction": round(self.aggregate_conviction, 4),
-            "robustness_score": round(self.robustness_score, 4),
+            "robustness_score": (
+                round(self.robustness_score, 4) if self.robustness_score is not None else None
+            ),
             "robustness_label": self.robustness_label,
             "composite_score": round(self.composite_score, 4),
             "has_ticket": self.has_ticket,
             "error": self.error,
             "stage_errors": list(self.stage_errors),
+            "decision_record_id": self.decision_record_id,
+            "decision_record_error": self.decision_record_error,
         }
 
 
@@ -283,7 +306,7 @@ class UniverseRankingReport:
 
 def composite_score(
     aggregate_conviction: float,
-    robustness_score: float,
+    robustness_score: float | None,
 ) -> float:
     """Robustness-weighted conviction.
 
@@ -291,7 +314,9 @@ def composite_score(
 
     A stress-robust conviction of 1.2 (1.2 × 1.0 = 1.2) beats a fragile
     1.4 (1.4 × 0.5 = 0.7). Robustness of 0 halves the conviction,
-    robustness of 1 preserves it. Result is clamped to
+    robustness of 1 preserves it. None (not stress-tested) leaves it as it
+    is, as the gateway does with the verdict: untested is not fragile.
+    Result is clamped to
     [COMPOSITE_SCORE_MIN, COMPOSITE_SCORE_MAX] so downstream Kelly
     sizing stays bounded.
     """
@@ -300,7 +325,7 @@ def composite_score(
     except (TypeError, ValueError):
         conviction = 0.0
     try:
-        robustness = float(robustness_score)
+        robustness = 1.0 if robustness_score is None else float(robustness_score)
     except (TypeError, ValueError):
         robustness = 0.0
 
@@ -383,6 +408,12 @@ def verdict_counts(rankings: Sequence[TickerRanking]) -> dict[str, Any]:
     # Persisted with the histogram, so a stored sweep says it never ticketed
     # by design rather than by error (GRID #1423).
     counts["ticket_stage"] = TICKET_STAGE_RANKING_ONLY
+    # Ticker -> gateway decision record id (None: not recorded), for every
+    # ticker of the sweep: the persisted row joins to its records even when
+    # ``top_k`` is empty (GRID #1422).
+    counts["decision_record_ids"] = {
+        r.ticker: r.decision_record_id for r in sorted(rankings, key=lambda r: r.ticker)
+    }
     return counts
 
 
@@ -521,6 +552,17 @@ def _extract_float(obj: Any, attr: str, default: float = 0.0) -> float:
         return default
 
 
+def _record_id(response: Any) -> int | None:
+    """The response's gateway decision record id (GRID #1422), or None."""
+    value = getattr(response, "decision_record_id", None)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _record_error(response: Any) -> str | None:
+    value = getattr(response, "decision_record_error", None)
+    return value if isinstance(value, str) else None
+
+
 def _run_one_ticker(
     engine: Engine,
     ticker: str,
@@ -591,7 +633,10 @@ def _run_one_ticker(
     ticket = getattr(response, "trade_ticket", None)
 
     aggregate_conviction = _extract_float(prov, "aggregate_conviction", 0.0)
-    robustness_score = _extract_float(stress, "robustness_score", 0.0)
+    robustness_score = (
+        _extract_float(stress, "robustness_score", 0.0)
+        if getattr(stress, "robustness_score", None) is not None else None
+    )
     robustness_label = getattr(stress, "robustness_label", None)
 
     score = composite_score(aggregate_conviction, robustness_score)
@@ -607,6 +652,8 @@ def _run_one_ticker(
         has_ticket=ticket is not None,
         error=None,
         stage_errors=tuple(sorted(getattr(response, "stage_errors", {}) or {})),
+        decision_record_id=_record_id(response),
+        decision_record_error=_record_error(response),
     )
 
 
@@ -700,8 +747,8 @@ def rank_universe(
     verdicts are persisted in ``universe_ranking_history``.
 
     ``caller`` labels each decision record (GRID #1422): the weekly sweep
-    keeps the default ``universe_ranker``; ``GET /conviction/top`` passes
-    its own label.
+    keeps the default ``universe_ranker``; ``GET /conviction/top`` and this
+    module's CLI pass their own labels.
 
     Sequential by default; ``parallel=True`` fans out over a
     ``ThreadPoolExecutor`` with at most ``MAX_PARALLEL_WORKERS`` workers
@@ -1141,20 +1188,24 @@ def main(argv: list[str] | None = None) -> int:
     else:
         universe = [t.strip().upper() for t in args.universe.split(",") if t.strip()]
 
+    from intelligence.gateway_decision_record import CALLER_UNIVERSE_RANKER_CLI
+
     report = rank_universe(
         engine,
         universe,
         account_size_usd=args.account_size,
         top_k=args.top_k,
         parallel=args.parallel,
+        caller=CALLER_UNIVERSE_RANKER_CLI,
     )
     print(report.narrative)
     for i, r in enumerate(report.top_k, start=1):
         print(
             f"  {i:2d}. {r.ticker:8s} verdict={r.verdict:6s} "
             f"conviction={r.aggregate_conviction:.2f} "
-            f"robust={r.robustness_score:.2f} "
-            f"score={r.composite_score:.2f}"
+            f"robust={'n/a' if r.robustness_score is None else format(r.robustness_score, '.2f')} "
+            f"score={r.composite_score:.2f} "
+            f"record={r.decision_record_id}"
         )
     return 0
 

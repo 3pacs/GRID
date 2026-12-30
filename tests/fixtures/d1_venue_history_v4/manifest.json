@@ -1,0 +1,139 @@
+{
+ "how": "polite read-only GETs through ingestion.edgar_acceptance_backfill.make_http_fetch (the repository's SEC identity, one request a second); bytes stored as served",
+ "neighbours": {
+  "0001193125-18-288459": "",
+  "0001193125-18-288462": "",
+  "0001193125-18-288464": "",
+  "0001193125-18-288465": "",
+  "0001354457-18-000391": "20181001165440",
+  "note": "the index-headers ACCEPTANCE-DATETIME value of other 2018-10-01 filings, read the same day (pages not stored)"
+ },
+ "observed": "2026-12-18 (UTC)",
+ "pages": [
+  {
+   "file": "0001193125-18-288458-index-headers.html",
+   "sha256": "5db0a6c989a3fc2466a3aaec7a2088d6e390aa96fc5107e4a9a7351ee5950456",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/733269/000119312518288458/0001193125-18-288458-index-headers.html"
+  },
+  {
+   "file": "0001193125-18-288458.hdr.sgml",
+   "sha256": "2f91c053703bff1cb46c82aa8852f6075553af797b240a0ecc2f3bc4dd324038",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/733269/000119312518288458/0001193125-18-288458.hdr.sgml"
+  },
+  {
+   "file": "0001193125-18-288458.d625191d8a12b.htm",
+   "sha256": "c637d190ffa1364f6df5797972f17e866540f84936dc00bce140d01949ec1e05",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/733269/000119312518288458/d625191d8a12b.htm"
+  },
+  {
+   "file": "0001193125-18-288461-index-headers.html",
+   "sha256": "43d7b68716f66aa05decacd392cb8e30e049573f0c66711516a813b1d654c23f",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/1582966/000119312518288461/0001193125-18-288461-index-headers.html"
+  },
+  {
+   "file": "0001193125-18-288461.hdr.sgml",
+   "sha256": "be186dfe5d6a47f54b212bb54c70027a7db7846eae6af98225861cd1028d220f",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/1582966/000119312518288461/0001193125-18-288461.hdr.sgml"
+  },
+  {
+   "file": "0001193125-18-288466-index-headers.html",
+   "sha256": "8300a5646088f06e52867dfe01b39ddf7a72ab3c9e58a919db7c725f2858b7db",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/1733998/000119312518288466/0001193125-18-288466-index-headers.html"
+  },
+  {
+   "file": "0001193125-18-288466.hdr.sgml",
+   "sha256": "973a400007541b0ab70a5f07712879d30e6aab26718ccf198e04d46b3b99b96b",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/1733998/000119312518288466/0001193125-18-288466.hdr.sgml"
+  },
+  {
+   "file": "0001193125-18-288550-index-headers.html",
+   "sha256": "d060924e1cd8dbd36757d65c9778c846d3a449c0d58d2ef960771962a134615a",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/1130310/000119312518288550/0001193125-18-288550-index-headers.html"
+  },
+  {
+   "file": "0001193125-18-288550.hdr.sgml",
+   "sha256": "b4019a2f8adfa3ac4531fc2b7b8ed6cebe438ae1fb4c87318fd04368801a4eaa",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/1130310/000119312518288550/0001193125-18-288550.hdr.sgml"
+  },
+  {
+   "file": "0001193125-18-288550.d616516d8a12b.htm",
+   "sha256": "a21038d8bb9f66493d2f284a70265c7c5688e9d74fa1fedb3ef91f9445fb9fc9",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/1130310/000119312518288550/d616516d8a12b.htm"
+  },
+  {
+   "file": "0001354457-18-000390-index-headers.html",
+   "sha256": "6b50d2931e1367e72aa81b13930dcd42a5b98d21434f85a7a26ffd2a96d368de",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/357020/000135445718000390/0001354457-18-000390-index-headers.html"
+  },
+  {
+   "file": "0001354457-18-000390.hdr.sgml",
+   "sha256": "6347676439540219c9f8c95d2fcc61911c8336a7eac4122287e077ed79c43b4a",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/357020/000135445718000390/0001354457-18-000390.hdr.sgml"
+  },
+  {
+   "file": "0001354457-18-000390.primary_doc.xml",
+   "sha256": "d9e2415a7fcfdc155fc5d9e4cc4104cc47be3d0953982482423ec893466849ec",
+   "status": 200,
+   "url": "https://www.sec.gov/Archives/edgar/data/357020/000135445718000390/primary_doc.xml"
+  }
+ ],
+ "submissions": {
+  "0001193125-18-288458": {
+   "acceptanceDateTime": "2018-10-01T10:05:04.000Z",
+   "cik": "0000733269",
+   "filingDate": "2018-10-01",
+   "form": "8-A12B",
+   "from": "https://data.sec.gov/submissions/CIK0000733269-submissions-001.json",
+   "from_sha256": "857e38efb666b00426fe5a4e1f9815924593318508d901bba61bb7e50163dcf8",
+   "primaryDocument": "d625191d8a12b.htm"
+  },
+  "0001193125-18-288461": {
+   "acceptanceDateTime": "2018-10-01T10:06:34.000Z",
+   "cik": "0001582966",
+   "filingDate": "2018-10-01",
+   "form": "15-12B",
+   "from": "https://data.sec.gov/submissions/CIK0001582966.json",
+   "from_sha256": "126d8c89711fe2a286e65d0be396e8b57653736d87494f69e4c1183b3052ab94",
+   "primaryDocument": "d627563d1512b.htm"
+  },
+  "0001193125-18-288466": {
+   "acceptanceDateTime": "2018-10-01T10:09:10.000Z",
+   "cik": "0001733998",
+   "filingDate": "2018-10-01",
+   "form": "8-K12B",
+   "from": "https://data.sec.gov/submissions/CIK0001733998.json",
+   "from_sha256": "5c6c02c3d09e662af559ab781d7037f60325e295563260233f66125669344e45",
+   "primaryDocument": "d625042d8k12b.htm"
+  },
+  "0001193125-18-288550": {
+   "acceptanceDateTime": "2018-10-01T11:17:57.000Z",
+   "cik": "0001130310",
+   "filingDate": "2018-10-01",
+   "form": "8-A12B",
+   "from": "https://data.sec.gov/submissions/CIK0001130310.json",
+   "from_sha256": "52f026a8ad1c6583dd7575a14786216e9e81ec0414f8767d3d9d1a514a5476bd",
+   "primaryDocument": "d616516d8a12b.htm"
+  },
+  "0001354457-18-000390": {
+   "acceptanceDateTime": "2018-10-01T13:23:42.000Z",
+   "cik": "0000357020",
+   "filingDate": "2018-10-01",
+   "form": "25-NSE",
+   "from": "https://data.sec.gov/submissions/CIK0000357020.json",
+   "from_sha256": "2b18d8bd9ce898ca312301918fb3fc4f0c5a15f9032ff5c0f7c7f80fd1e65c29",
+   "primaryDocument": "xslF25X02/primary_doc.xml"
+  }
+ }
+}

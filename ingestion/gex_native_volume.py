@@ -15,21 +15,14 @@ Payload (``grid.native-volume.v1``), regular session only, completed bars only:
 * ``cumulative_shares``: sum of today's completed exchange regular-session bar volumes.
   A bar counts as completed once ``RECEIPT_GUARD_S`` seconds past its end at
   receipt (the reader requires ``latest_receipt_at >= end + 5``).
-* ``bar_vwap_estimate``: the bars' HLC3, weighted by Schwab's quote ``totalVolume``
-  increments, never exact trade VWAP (``exact_trade_vwap`` False). The bars carry
-  only ~81-88 % of the day's volume and miss it unevenly (about two-thirds of the
-  last half hour, in lumps), so bar volume under-weights late minutes: measured
-  2026-11-13..17, the bar-weighted figure sat up to $0.28 from Polygon's
-  consolidated VWAP, all of it from weights and none from prices. Each run the
-  runner keeps the quote's day counter; the bars that first became complete in a
-  run form a block whose weight is the counter's rise since the previous run and
-  whose price is the bars' own volume-weighted HLC3. On 2026-11-17 that matched
-  Polygon within $0.004 at every checkpoint. A block with no earlier sample (the
-  day's first, or after a gap with a falling or missing counter) is weighted by
-  its bar volume instead (``WEIGHTING`` in the module).
+* ``bar_vwap_estimate``: sum(HLC3 x volume) / sum(volume) over those bars, never
+  exact trade VWAP (``exact_trade_vwap`` False). Bars only: the price of the
+  trades Schwab's bars carry. From 2026-11-19 the weights were the quote
+  counter's rises instead; see "Bars only" below for why that is proposed to end.
 * ``rvol``: ``cumulative_shares / baseline_median_shares`` exactly, where the
   baseline is the median cumulative through the same minute of the previous
-  ``BASELINE_SESSIONS`` expected exchange sessions in the same response.
+  ``BASELINE_SESSIONS`` expected exchange sessions in the same response (from
+  minute 211, those that ran that long: "Early close in the baseline").
   A missing session is never replaced by an older observed date.
 * ``as_of`` = ``served_at`` = the envelope's ``generated_at``; the receipt and
   event ages are derived from those strings, as the reader checks them.
@@ -50,9 +43,21 @@ duplicate minute, and every regular minute 09:30..last completed must be present
 today and in each of the exact prior ten sessions (else ``failed`` /
 ``coverage_failed``; the scope gate cannot see a single missing or doubled
 minute). The pinned offline XNYS manifest defines sessions, holidays, DST and
-early closes. Unknown calendar coverage fails closed. An early-close baseline
-that cannot supply the current elapsed window is unavailable, never rescaled
-or replaced. Signals never read this (``signal_confirmation`` False).
+early closes. Unknown calendar coverage fails closed. Signals never read this
+(``signal_confirmation`` False).
+
+Early close in the baseline (2026-12-29; the owner's decision of 2026-12-16 that
+the panel must not go blank for this). A 13:00 close has no minutes after 210, so
+from minute 211 it cannot be compared, and until this change the panel went
+unavailable every afternoon for the ten sessions after one. From minute 211 on,
+such a session is now left out and the next older session on the calendar takes
+its place, until there are ten that ran long enough. The calendar decides this,
+never the data: a session that should have bars and has none still refuses
+(``missing_baseline_session``), and nothing is rescaled. The payload then says
+``RVOL_BASIS_SKIPPED`` instead of ``RVOL_BASIS``, because the ten are no longer
+the exact prior ten. Up to minute 210, and with no early close among the prior
+ten, nothing changes. A reader that does not know that string refuses the
+payload, which is what the page showed before.
 
 Since the open (2026-11-19). The quote counter starts before the bars do:
 Schwab's extended-hours bars begin at 07:00 ET, while the counter at 09:31
@@ -70,9 +75,83 @@ a usable pre-open sample (missed run, older than ``PRE_OPEN_MAX_AGE_S``, or a
 counter that did not rise) the whole-day gate above applies, unchanged. The
 whole-day figure stays ``relative_difference`` (the operator log's ``diff=``);
 the since-open one is ``since_open_difference`` and ``gate_basis`` says which
-judged. The same sample is the base of the first block's VWAP weight, and
-in-session samples taken before the first bar can complete (the 09:30 run's,
-which already contains the opening cross) are not used for weighting.
+judged.
+
+Bars only (proposed 2026-12-16; the owner's decision the same day). On 12
+sessions (2026-11-12..25, 12-14, 12-15) Polygon's regular-session minute
+aggregates show 15-67 minutes a day whose own VWAP is outside that minute's
+high-low range, 2 to 25 dollars from the market. Those minutes hold 11-43 % of
+the day's shares; that is all shares in those minutes, not the isolated
+off-market prints. Such prints count toward volume and cannot set a high or low
+(Massive documents the rule with a 1.35 M-share SPY qualified contingent
+trade). Polygon's regular-session shares were within 1 % of the quote counter
+on 12-14 and 12-15, and 23 of the 25 minutes where the counter jumped past the
+bars had the shares in Polygon's volume. That the trades Schwab's bars omit are
+exactly the ineligible ones is not proved.
+Weighting the bars by the counter's rise therefore put shares that traded away
+from the market onto the minute's market price. Against a bars-only VWAP the
+quote-weighted figure sat 0.08-0.21 off at its worst on lighter days and
+0.42-0.78 off on heavy ones (11-19, 11-20, 12-14, 12-15); before 11-19 the two
+agreed within 0.02. The 2026-11-13..17 measurement that led to the weighting
+compared against Polygon HLC3 weighted by Polygon volume, which has the same
+construction. An all-trades VWAP (Polygon ``vw`` weighted by volume) is no
+yardstick either: it ended those days 0.07 to 2.66 from the bars-only figure.
+So the estimate is proposed to be the bars' own again. This changes the price
+basis only: it restores no bar, moves no call off its present source and
+completes no validation of the share counts. The runner still keeps the quote samples:
+the scope gate's pre-open base needs one, and the rest are evidence. Not
+established: that Schwab's bars are exactly the trades eligible to set high
+and low (an ordinary minute's bar is about 87 % of Polygon's volume; consistent,
+not proof). That needs trades with their sale conditions.
+
+Typical minute (2026-12-16; the owner: the panel must not shut off for this).
+Since the shares outside the bars are trades the bars leave out on purpose, a
+cumulative gap above ``SCOPE_GAP_MAX`` says how many such trades there were,
+not that the bars are short. It took the afternoons of 2026-11-20 and
+2026-12-15 off the page (the since-open gap reached 0.30) while every minute
+was present. What a short feed looks like is different: the ordinary minute's
+bar falls behind the counter. So above ``SCOPE_GAP_MAX`` the gate asks that
+instead, over the latest ``MINUTE_GAP_WINDOW_BLOCKS`` blocks (a block is the
+bars that became complete between two quote samples; its gap is
+(counter's rise - block's bar volume) / counter's rise):
+
+* the median block gap is inside ``SCOPE_GAP_MIN_SINCE_OPEN``..``SCOPE_GAP_MAX``
+  (a few jumps do not move a median; bars short in most minutes do), and
+* at most ``MINUTE_GAP_MAX_SHARE_ABOVE`` of the judged blocks are above
+  ``MINUTE_GAP_BLOCK_MAX`` (a third of the minutes mostly absent is refused even
+  when the other minutes reconcile).
+
+The window is the latest blocks by position; a block that cannot be judged (no
+earlier sample, or a counter that did not rise) stays in it and is not judged,
+so a stale good hour cannot stand in for the latest one. With fewer than
+``MINUTE_GAP_MIN_BLOCKS`` judged blocks the old answer stands
+(``bars_missing_volume``). There is no second cumulative bound: the owner's
+instruction is that the size of the excluded trades alone must not shut the
+panel. At or below ``SCOPE_GAP_MAX`` nothing changes, and the floor (bars at or
+above the counter) is untouched. The result is in ``info`` (``minute_gate``),
+never in the payload.
+
+Partial (review, 2026-12-16). A pass above ``SCOPE_GAP_MAX`` is not ``ready``.
+The payload then has status ``PARTIAL_STATUS`` and reason ``PARTIAL_REASON``
+with the same figures: bar shares, the bars-only estimate and bars-against-bars
+relative volume. ``ready`` keeps its old meaning (the cumulative gap inside the
+band), so nothing that trusts ``ready`` sees a wider set of minutes. A reader
+takes the pair only if it names it; the gex reader before its own partial
+change projects it as unavailable, which is what the page showed before. The
+figures are a partial count for a labelled private display, never a
+consolidated volume and never a signal input.
+
+Measured before the numbers were set (so they are not blind): on the runner's
+own minute log for 2026-12-14..16 the trailing-60 median never passed 0.18 and
+at most 20 % of an hour's blocks were above 0.50 (32 % were above 0.30, which is
+why the second rule does not use 0.30). Against Polygon's minute volume on nine
+sessions (2026-11-17..25, 12-14, 12-15) the median never passed 0.16.
+
+What this cannot do (review, 2026-12-16): the counter and the bars alone cannot
+tell trades the bars leave out from volume a short feed lost in the same
+minutes. A shortfall confined to under a third of an hour's minutes passes, and
+``cumulative_shares`` and ``rvol`` would then read low. Only an independent
+consolidated minute count settles that; none is wired in.
 """
 
 from __future__ import annotations
@@ -99,16 +178,27 @@ CALENDAR_VERSION = (f"manifest:{CALENDAR_SHA256}:exchange_calendars:4.11.2:panda
 # Must match gex-watch grid_native_volume (VWAP_BASIS, RVOL_BASIS, INTEGRITY_SCOPE,
 # and this producer's entry in its accepted producer set).
 PRODUCER = "GRID Schwab pricehistory snapshot"
-VWAP_BASIS = ("HLC3 of native one-minute bars weighted by Schwab quote totalVolume increments "
-              "(bar volume where no earlier sample); not trade VWAP")
-VWAP_BASIS_V1 = "Volume-weighted HLC3 of native one-minute OHLCV; not trade VWAP"   # before 2026-11-19
+VWAP_BASIS = "Volume-weighted HLC3 of native one-minute OHLCV; not trade VWAP"
+# In use from 2026-11-19 until the proposed bars-only change is rolled out; the reader accepts both strings.
+VWAP_BASIS_QUOTE_WEIGHTED = ("HLC3 of native one-minute bars weighted by Schwab quote totalVolume increments "
+                             "(bar volume where no earlier sample); not trade VWAP")
 RVOL_BASIS = "Cumulative shares / median same-elapsed shares of exact prior ten sessions"
+RVOL_BASIS_SKIPPED = ("Cumulative shares / median same-elapsed shares of the latest ten prior sessions that ran this long "
+                      "(early closes left out)")
 INTEGRITY_SCOPE = "content integrity only; trust requires verified local producer and owner-only custody"
 BASELINE_SESSIONS = 10
-HISTORY_CALENDAR_DAYS = 21          # >= 10 prior sessions plus holidays
+HISTORY_CALENDAR_DAYS = 21          # >= 10 prior sessions plus holidays and left-out early closes
 SCOPE_GAP_MIN = 0.05                # (quote totalVolume - bars) / totalVolume, see the module docstring
 SCOPE_GAP_MAX = 0.30
 SCOPE_GAP_MIN_SINCE_OPEN = 0.0      # since the bell there are no pre-07:00 shares in the counter, see "Since the open"
+MINUTE_GAP_WINDOW_BLOCKS = 60       # above SCOPE_GAP_MAX the per-block gap is judged at its median over this many latest blocks
+# Above SCOPE_GAP_MAX with the minute test passed: the same figures under their own status and reason, never "ready".
+# A reader that does not know this pair must refuse it (gex-watch grid_native_volume before the partial change does).
+PARTIAL_STATUS = "partial"
+PARTIAL_REASON = "cumulative_gap_above_scope_band"
+MINUTE_GAP_BLOCK_MAX = 0.50         # a block above this is mostly absent from the bars
+MINUTE_GAP_MAX_SHARE_ABOVE = 1 / 3  # at most this share of the judged blocks may be above MINUTE_GAP_BLOCK_MAX
+MINUTE_GAP_MIN_BLOCKS = 20          # fewer judged blocks cannot excuse a gap (the first twenty minutes, or sparse samples)
 PRE_OPEN_WINDOW_S = 90              # the runner's last run before the bell (timer at :08 -> 09:29:08) samples the quote
 PRE_OPEN_MAX_AGE_S = 120            # a pre-open sample counts only if taken this close before the bell
 BAR_SECONDS = 60
@@ -168,6 +258,19 @@ def calendar_window(now: float) -> tuple[SessionManifest, MarketSession | None, 
     return calendar, current, calendar.prior_sessions(current.key, BASELINE_SESSIONS)
 
 
+def comparable_sessions(calendar: SessionManifest, current: MarketSession, minutes: int) -> tuple[MarketSession, ...]:
+    """The latest ``BASELINE_SESSIONS`` sessions before ``current`` scheduled for at least ``minutes`` minutes, oldest first.
+
+    Chosen by the calendar alone. Raises when it does not reach back far enough. Pure."""
+    count = BASELINE_SESSIONS
+    while True:
+        prior = calendar.prior_sessions(current.key, count)
+        fits = tuple(s for s in prior if (s.closes - s.opens).total_seconds() >= minutes * BAR_SECONDS)
+        if len(fits) >= BASELINE_SESSIONS:
+            return fits[-BASELINE_SESSIONS:]
+        count += BASELINE_SESSIONS - len(fits)
+
+
 def pre_open_session(now: float) -> MarketSession | None:
     """Today's session when its bell is at most ``PRE_OPEN_WINDOW_S`` away (the runner's pre-open quote sample).
 
@@ -178,18 +281,63 @@ def pre_open_session(now: float) -> MarketSession | None:
     return session
 
 
-def split_samples(samples: list[tuple[float, int]], session: MarketSession) -> tuple[tuple[float, int] | None, list[tuple[float, int]]]:
-    """(the pre-open sample or None, the samples the VWAP weighting uses).
+def pre_open_quote(samples: list[tuple[float, int]], session: MarketSession) -> tuple[float, int] | None:
+    """The scope gate's since-open base: the latest valid (receipt time, quote totalVolume) sample taken in
+    [bell - ``PRE_OPEN_MAX_AGE_S``, bell), or None. Pure."""
+    opens = session.opens.timestamp()
+    pre = sorted(s for s in samples if type(s[1]) is int and s[1] > 0 and opens - PRE_OPEN_MAX_AGE_S <= s[0] < opens)
+    return pre[-1] if pre else None
 
-    The pre-open sample is the latest valid one in [bell - ``PRE_OPEN_MAX_AGE_S``, bell). Weighting uses it plus the
-    in-session samples taken once the first bar can be complete; earlier in-session ones would split the opening
-    minute (the 09:30 run's counter already holds the opening cross, which belongs to the 09:30 bar)."""
+
+def block_gaps(bars: list[tuple[float, float, float, float, int]], samples: list[tuple[float, int]],
+               session: MarketSession) -> list[float | None]:
+    """Per block, oldest first: (counter's rise since the previous sample - the block's bar volume) / that rise,
+    or None for a block that cannot be judged.
+
+    ``bars``: today's completed regular bars. ``samples``: today's (receipt time, quote totalVolume) pairs, this run's
+    included. A bar belongs to the first sample taken at least ``RECEIPT_GUARD_S`` after its end (the run in which it
+    first counted as complete); the bars of one sample are a block. The base of the first block is the pre-open
+    sample; in-session samples taken before the first bar can be complete are not used (the 09:30 run's counter
+    already holds the opening cross, which belongs to the 09:30 bar). A block with no earlier sample, or whose
+    counter did not rise, is None. Bars no sample has reached join no block. An ordinary block sits near the scope gap, a block holding trades the bars leave out is near
+    1, and a block whose bars exceed the rise is negative. Pure."""
     opens = session.opens.timestamp()
     valid = sorted(s for s in samples if type(s[1]) is int and s[1] > 0)
-    pre = [s for s in valid if opens - PRE_OPEN_MAX_AGE_S <= s[0] < opens]
-    first = opens + BAR_SECONDS + RECEIPT_GUARD_S
-    pre_sample = pre[-1] if pre else None
-    return pre_sample, ([pre_sample] if pre_sample else []) + [s for s in valid if s[0] >= first]
+    pre = pre_open_quote(valid, session)
+    used = ([pre] if pre else []) + [s for s in valid if s[0] >= opens + BAR_SECONDS + RECEIPT_GUARD_S]
+    blocks: list[list] = []                     # [sample index or None, the block's bar volume]
+    j = 0
+    for b in bars:
+        done = b[0] + BAR_SECONDS + RECEIPT_GUARD_S
+        while j < len(used) and used[j][0] < done:
+            j += 1
+        key = j if j < len(used) else None
+        if not blocks or blocks[-1][0] != key:
+            blocks.append([key, 0])
+        blocks[-1][1] += b[4]
+    out: list[float | None] = []
+    for key, vol in blocks:
+        if key is None:
+            continue
+        rise = used[key][1] - used[key - 1][1] if key >= 1 else 0
+        out.append((rise - vol) / rise if rise > 0 else None)
+    return out
+
+
+def minute_gate(gaps: list[float | None]) -> dict[str, Any]:
+    """Whether the ordinary minute still reconciles when the cumulative gap is above ``SCOPE_GAP_MAX`` (module
+    docstring, "Typical minute"). ``gaps``: ``block_gaps``. The window is the latest ``MINUTE_GAP_WINDOW_BLOCKS``
+    entries by position; the None ones are not judged. Passes when at least ``MINUTE_GAP_MIN_BLOCKS`` were judged,
+    their median is inside ``SCOPE_GAP_MIN_SINCE_OPEN``..``SCOPE_GAP_MAX``, and at most
+    ``MINUTE_GAP_MAX_SHARE_ABOVE`` of them are above ``MINUTE_GAP_BLOCK_MAX``. Pure."""
+    judged = [g for g in gaps[-MINUTE_GAP_WINDOW_BLOCKS:] if g is not None]
+    mid = float(median(judged)) if judged else None
+    above = sum(1 for g in judged if g > MINUTE_GAP_BLOCK_MAX)
+    passed = (len(judged) >= MINUTE_GAP_MIN_BLOCKS and SCOPE_GAP_MIN_SINCE_OPEN <= mid <= SCOPE_GAP_MAX
+              and above <= MINUTE_GAP_MAX_SHARE_ABOVE * len(judged))
+    return {"passed": passed, "block_gap_median": None if mid is None else round(mid, 6), "blocks_judged": len(judged),
+            "blocks_above_block_max": above, "window_blocks": MINUTE_GAP_WINDOW_BLOCKS,
+            "min_blocks": MINUTE_GAP_MIN_BLOCKS}
 
 
 def _session(ts: float) -> date:
@@ -216,56 +364,20 @@ def _payload(now: float, status: str, reason: str | None, **fields: Any) -> dict
     return base
 
 
-def quote_weighted_vwap(bars: list[tuple[float, float, float, float, int]], samples: list[tuple[float, int]]) -> tuple[float, dict[str, int]]:
-    """VWAP of ``bars`` (today's completed regular bars) with each block of bars weighted by the quote counter's rise.
-
-    ``samples``: (receipt time, quote totalVolume) of today's runs, oldest first, the current run last. A bar
-    belongs to the first sample taken at least ``RECEIPT_GUARD_S`` after its end (the run in which it first
-    counted as complete). A block's price is its bars' volume-weighted HLC3; its weight is the counter's rise
-    since the previous sample, or its bar volume when there is no earlier sample or the counter did not rise.
-    Pure."""
-    blocks: list[list] = []
-    j = 0
-    samples = sorted(s for s in samples if type(s[1]) is int and s[1] > 0)
-    for b in bars:
-        done = b[0] + BAR_SECONDS + RECEIPT_GUARD_S
-        while j < len(samples) and samples[j][0] < done:
-            j += 1
-        key = j if j < len(samples) else None
-        if not blocks or blocks[-1][0] != key:
-            blocks.append([key, []])
-        blocks[-1][1].append(b)
-    num = den = 0.0
-    used = {"quote_weighted_blocks": 0, "bar_weighted_blocks": 0}
-    for key, bs in blocks:
-        vol = sum(x[4] for x in bs)
-        price = (sum((x[1] + x[2] + x[3]) / 3.0 * x[4] for x in bs) / vol) if vol > 0 else sum((x[1] + x[2] + x[3]) / 3.0 for x in bs) / len(bs)
-        rise = samples[key][1] - samples[key - 1][1] if key is not None and key >= 1 else None
-        if rise is not None and rise > 0:
-            w = float(rise)
-            used["quote_weighted_blocks"] += 1
-        else:
-            w = float(vol)
-            used["bar_weighted_blocks"] += 1
-        num += price * w
-        den += w
-    return (num / den if den > 0 else float("nan")), used
-
-
 def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: float,
             receipt_at: float, quote_samples: list[tuple[float, int]] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Schwab body + quote + verified local calendar -> (payload, info).
 
-    ``quote_samples``: today's earlier (receipt time, quote totalVolume) pairs kept by the runner; this run's quote
-    is added to them. ``info`` carries the scope-gap reconciliation, the VWAP weighting used and the bars consulted
-    (for the envelope's provenance); none of it is part of the payload.
+    ``quote_samples``: today's earlier (receipt time, quote totalVolume) pairs kept by the runner; only the
+    pre-open one is used (the scope gate's since-open base). ``info`` carries the scope-gap reconciliation and
+    the bars consulted (for the envelope's provenance); none of it is part of the payload.
     """
     now, receipt_at = _micro(now), _micro(receipt_at)
     bars = _bars(history)
     info: dict[str, Any] = {"bars": bars, "reconciliation": None}
     today = _session(now)
     try:
-        _, current, expected = calendar_window(now)
+        calendar, current, expected = calendar_window(now)
     except (OSError, ValueError):
         return _payload(now, "unavailable", "calendar_unavailable"), info
     if current is None:
@@ -285,31 +397,30 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     end = today_reg[-1][0] + BAR_SECONDS
     through = _minute_of_session(today_reg[-1][0], current)
     # Coverage: every regular minute 09:30..last completed is present today, and
-    # in each of the exact prior ten sessions. A missing minute undercounts (or
+    # in each of the ten baseline sessions. A missing minute undercounts (or
     # skews the baseline) without moving the scope gap out of its band.
     if [b[0] for b in today_reg] != [current.opens.timestamp() + BAR_SECONDS * m for m in range(through + 1)]:
         return _payload(now, "coverage_failed", "missing_current_minute"), info
     cum = sum(b[4] for b in today_reg)
     if cum <= 0:
         return _payload(now, "unavailable", "zero_volume"), info
-    samples = list(quote_samples or [])
-    if type(quote_total_volume) is int and quote_total_volume > 0:
-        samples.append((receipt_at, quote_total_volume))
-    pre_open, weighting_samples = split_samples(samples, current)
-    vwap, weighting = quote_weighted_vwap(today_reg, weighting_samples)
-    info["vwap_weighting"] = weighting
-    if not math.isfinite(vwap):
+    vwap = sum((b[1] + b[2] + b[3]) / 3.0 * b[4] for b in today_reg) / cum       # bars only, see "Bars only"
+    if not math.isfinite(vwap):                 # each bar is finite, their weighted sum need not be: nothing is ready
         return _payload(now, "unavailable", "zero_volume"), info
+    pre_open = pre_open_quote(list(quote_samples or []), current)
 
     # Calendar-selected sessions, never the newest ten nonempty data dates.
-    # An early close is comparable only while every exact prior session can
-    # supply the same elapsed minute count. No scaling or older substitute.
-    sessions = [_session(s.opens.timestamp()) for s in expected]
-    short = {d.isoformat(): "early_close_insufficient_elapsed_minutes"
-             for d, s in zip(sessions, expected)
-             if (s.closes - s.opens).total_seconds() < (through + 1) * BAR_SECONDS}
-    if short:
+    # An early close that did not run this long is left out and the next older
+    # scheduled session is used ("Early close in the baseline"). No scaling.
+    try:
+        baseline = comparable_sessions(calendar, current, through + 1)
+    except ValueError:
+        short = {_session(s.opens.timestamp()).isoformat(): "early_close_insufficient_elapsed_minutes" for s in expected
+                 if (s.closes - s.opens).total_seconds() < (through + 1) * BAR_SECONDS}
         return _payload(now, "unavailable", "incomparable_baseline_session", baseline_errors=short), info
+    rvol_basis = RVOL_BASIS if baseline == tuple(expected) else RVOL_BASIS_SKIPPED
+    expected = baseline
+    sessions = [_session(s.opens.timestamp()) for s in expected]
     by_day = dict(zip(sessions, expected))
     minutes: dict[date, list[float]] = {}
     prior: dict[date, int] = {}
@@ -333,7 +444,7 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     fields = {
         "end_of_completed_window": _iso(end), "latest_receipt_at": _iso(receipt_at),
         "receipt_age_seconds": now - receipt_at, "event_age_seconds": now - end,
-        "completed_minutes": len(today_reg), "cumulative_shares": cum,
+        "completed_minutes": len(today_reg), "cumulative_shares": cum, "rvol_basis": rvol_basis,
         "bar_vwap_estimate": round(vwap, 4), "baseline_sessions": [s.isoformat() for s in sessions],
         "source_revisions": [f"{today.isoformat()}:{_minute_of_session(b[0], current)}" for b in today_reg],
     }
@@ -347,7 +458,8 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     day_bars = sum(b[4] for b in today_all)
     recon = {"quote_total_volume": quote_total_volume, "bars_total_volume": day_bars,
              "scope_gap_band": [SCOPE_GAP_MIN, SCOPE_GAP_MAX], "relative_difference": None,
-             "gate_basis": "whole_day", "pre_open_quote_total_volume": None, "since_open_difference": None}
+             "gate_basis": "whole_day", "pre_open_quote_total_volume": None, "since_open_difference": None,
+             "minute_gate": None}
     info["reconciliation"] = recon
     if type(quote_total_volume) is not int or quote_total_volume <= 0:
         return _payload(now, "unreconciled", "quote_total_volume_unavailable", **fields), info
@@ -363,7 +475,13 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     if gap < low:
         return _payload(now, "unreconciled", "bars_at_or_above_quote_total", **fields), info
     if gap > SCOPE_GAP_MAX:
-        return _payload(now, "unreconciled", "bars_missing_volume", **fields), info
+        # Many trades the bars leave out, or bars short in the ordinary minute? ("Typical minute")
+        samples = list(quote_samples or []) + [(receipt_at, quote_total_volume)]
+        recon["minute_gate"] = minute_gate(block_gaps(today_reg, samples, current))
+        if not recon["minute_gate"]["passed"]:
+            return _payload(now, "unreconciled", "bars_missing_volume", **fields), info
+        # Never ``ready``: a count this far under the counter is partial, whatever the minutes say ("Partial").
+        return _payload(now, PARTIAL_STATUS, PARTIAL_REASON, **fields), info
     return _payload(now, "ready", None, **fields), info
 
 

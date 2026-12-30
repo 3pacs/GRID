@@ -240,6 +240,39 @@ jobs:
           TESTING: "true"
         run: python -m pytest tests/test_13f_holdings_graph_pg.py -q -rA
 
+      # Forward-D1 stores and visibility receipts (GRID #1129): the alembic
+      # revision d1_forward_receipts_20261212 run through its own upgrade()
+      # in a throwaway schema, and its DDL (docs/research/
+      # d1-forward-receipts-ddl-v0.sql, byte for byte) built under every
+      # refusal; insert-only (also as replica), database-stamped stored_at,
+      # receipt refusals and the replay rule over stored rows. PostgreSQL 15
+      # here; PostgreSQL 14 in d1-receipts-pg14.yml. The tests fail instead
+      # of skipping when REQUIRE_D1_RECEIPTS_PG=1. The forward producers'
+      # PostgreSQL tests (tests/test_d1_forward_*_pg.py) write as
+      # grid_d1_writer on the same throwaway schema.
+      - name: D1 forward receipts PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          REQUIRE_D1_RECEIPTS_PG: "1"
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: python -m pytest tests/test_d1_visibility_receipts_pg.py tests/test_d1_forward_*_pg.py -q -rA
+
+      # M2-PUB-1 custody condition 2 (ruling 7820736898): the study's D1 reads
+      # run in a READ ONLY transaction, never as grid_d1_writer (even by SET
+      # ROLE or an INHERIT membership) and never as a superuser. And the
+      # study's read SQL runs on the migration-built publication-review
+      # schema. Fails instead of skipping when REQUIRE_M2_PG=1.
+      - name: M2 D1 custody PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          REQUIRE_M2_PG: "1"
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: python -m pytest tests/test_m2_d1_custody_pg.py tests/test_m2_pub_1_read_pg.py -q -rA
+
       # etf_flows single 13F writer (GRID #1492): a second real session
       # skips the 13F pass while the first holds the run advisory lock. And
       # the ETF flow write lock (GRID #1501): two real sessions store a date
@@ -435,9 +468,13 @@ jobs:
       # dollars, actor lookup by id in any case or by name) and that its
       # writers (scripts/enrich_connections.py,
       # intelligence/actors/trial_bridge.py) skip rows stored by an earlier
-      # completed run. The table has no unique key, so overlapping runs can
-      # still both insert. Fails instead of skipping when
-      # REQUIRE_WEALTH_FLOWS_PG=1.
+      # completed run. Also scripts/dedupe_wealth_flows.py (an operator
+      # step, never run by deploy): it keeps the lowest id of each flow, backs
+      # up what it deletes, refuses copies that differ or an unexpected
+      # object named like the index, keeps NULL apart from a literal
+      # sentinel, and adds the unique index uq_wealth_flows_natural_key, after
+      # which a copy an overlapping writer run stored fails to insert instead
+      # of duplicating. Fails instead of skipping when REQUIRE_WEALTH_FLOWS_PG=1.
       - name: Wealth flows reader and writers PostgreSQL contract
         env:
           GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
@@ -453,6 +490,8 @@ jobs:
       # fixture went stale unnoticed after the 2026-11-05 recovery clause.
       # Includes the smart:finra_dix guest-name cases (a DIX run is not a
       # FINRA_SHORT_VOLUME run, on either side of the query).
+      # The second file is the same check for the INSPECT_SOURCE diagnostic's
+      # failures query, behind the same opt-in and the same target binding.
       - name: Hermes failed-pull PostgreSQL contract
         env:
           GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
@@ -461,7 +500,7 @@ jobs:
           DB_PASSWORD: testpass
           GRID_JWT_SECRET: test-secret-ci
           TESTING: "true"
-        run: python -m pytest tests/test_hermes_latest_failure_diagnostic_pg.py -q -rA
+        run: python -m pytest tests/test_hermes_latest_failure_diagnostic_pg.py tests/test_hermes_inspect_source_latest_failure_pg.py -q -rA
 
       # astrogrid.backtest_run_invalidation (ag_backtest_invalid_20261110):
       # the migration marks only rotation_variant_* runs, the marks are
@@ -544,7 +583,7 @@ jobs:
           TESTING: "true"
         run: |
           set -o pipefail
-          python -m pytest tests/test_options_append_only_pg.py -q -rA | tee /tmp/grid-options-append-only-pg.txt
+          python -m pytest tests/test_options_append_only_pg.py tests/test_options_long_expiry_pg.py -q -rA | tee /tmp/grid-options-append-only-pg.txt
           if grep -q "SKIPPED" /tmp/grid-options-append-only-pg.txt; then
             echo "::error::Options append-only PostgreSQL contract was skipped"
             exit 1
@@ -568,6 +607,28 @@ jobs:
           python -m pytest tests/test_regime_history_revisions.py -q -rA | tee /tmp/grid-regime-history-pg.txt
           if grep -q "SKIPPED" /tmp/grid-regime-history-pg.txt; then
             echo "::error::regime_history revisions PostgreSQL contract was skipped"
+            exit 1
+          fi
+
+      # model_registry transitions (#1308, model_reg_transitions_20261222):
+      # proves on real PostgreSQL that the migration backfills one row per
+      # model, a raw state UPDATE is refused, the log is append-only, two
+      # concurrent promotions of one model have one winner, two in one layer
+      # leave one PRODUCTION model, rollback goes through logged edges and a
+      # refused gate undoes it, nothing serves while a model is FLAGGED, the
+      # upgrade without the TRIGGER privilege still builds the log, and
+      # downgrade refuses once a change is logged. A skip must fail.
+      - name: model_registry transitions PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: |
+          set -o pipefail
+          python -m pytest tests/test_model_registry_transitions_pg.py -q -rA | tee /tmp/grid-model-registry-pg.txt
+          if grep -q "SKIPPED" /tmp/grid-model-registry-pg.txt; then
+            echo "::error::model_registry transitions PostgreSQL contract was skipped"
             exit 1
           fi
 
@@ -643,8 +704,9 @@ jobs:
       # that still matches every running unit's process and tree, or without
       # migration authority, that a rollback restores only its own change set
       # and refuses any divergence (rolling back set 2 leaves set 1's vix_spot
-      # enabled), and that blockers and lock waits refuse before any write.
-      # A skip must fail.
+      # enabled), and that blockers and lock waits refuse before any write;
+      # and that scripts/operator_sql (the superuser's ownership fix) turns an
+      # app-owned log's refusals into a write. A skip must fail.
       - name: Eligibility apply tool PostgreSQL contract
         env:
           GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
@@ -654,7 +716,7 @@ jobs:
         run: |
           set -o pipefail
           python -m pytest tests/test_apply_eligibility_change_pg.py tests/test_apply_eligibility_change.py \
-            -q -rA | tee /tmp/grid-eligibility-apply-pg.txt
+            tests/test_eligibility_log_owner_sql_pg.py -q -rA | tee /tmp/grid-eligibility-apply-pg.txt
           if grep -q "SKIPPED" /tmp/grid-eligibility-apply-pg.txt; then
             echo "::error::Eligibility apply tool PostgreSQL contract was skipped"
             exit 1
@@ -673,6 +735,7 @@ jobs:
           python -m pytest -q -rA \
             tests/test_forecaster_identity_pg.py \
             tests/test_oracle_registry_ticker_scope.py \
+            tests/test_oracle_count_signals_once.py \
             tests/test_hermes_timeout_budgets.py::test_forward_pass_captures_before_inputs_and_durable_hourly_gate_survives_restart \
             tests/test_hermes_timeout_budgets.py::test_forward_capture_failure_never_generates_and_attempt_remains_durable \
             tests/test_hermes_timeout_budgets.py::test_forward_existing_worker_lock_defers_without_capture_or_attempt \
@@ -1788,6 +1851,17 @@ jobs:
       # notebook model rather than a bug in the code.
       - name: Ruff lint (blocking — names that do not exist at runtime)
         run: ruff check . --select F821,F822,F823,F402,F501,F502,F632 --exclude notebooks
+
+      # A pasted API key or token. Prints the file, the line and the value's
+      # length, never the value. The suite runs the same scan
+      # (tests/test_no_literal_secrets.py); here it answers in a minute.
+      - name: Literal secrets
+        run: python -m scripts.audit_literal_secrets
+
+      # GRANT footers in migrations/*.sql. Files that failed before this step
+      # existed are grandfathered in the script; anything new fails.
+      - name: Migration grants
+        run: python scripts/lint_migrations.py
 
       - name: Obsidian wikilink integrity
         run: python scripts/obsidian_backlinks.py --check

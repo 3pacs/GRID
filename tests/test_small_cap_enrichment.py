@@ -28,6 +28,9 @@ AS_OF = date(2026, 9, 10)
         (100e6, 0.0, None),           # cash-flow positive -> no runway concept
         (100e6, None, None),
         (None, 30e6, None),
+        (0.0, 30e6, 0.0),             # zero cash is known: nothing left, whatever the burn
+        (0, None, 0.0),
+        (0.0, 0.0, 0.0),
         (100e6, -5.0, None),
         (10.0, 1.0, 10.0),            # max(burn/3, 1) floor
         ("120000000", "30000000", 12.0),
@@ -179,6 +182,23 @@ def test_sec_fields_degrade_on_network_failure_or_unknown_cik(monkeypatch: pytes
 
     resp.status_code = 403
     assert p.sec_fields("SMLX") == {}
+
+
+@pytest.mark.parametrize(("balance", "cash"), [
+    ({"cashAndShortTermInvestments": 0}, 0.0),
+    ({"cashAndShortTermInvestments": 0, "cashAndCashEquivalents": 0}, 0.0),
+    ({"cashAndShortTermInvestments": 0, "cashAndCashEquivalents": 4e6}, 4e6),  # the total cannot be below its part
+    ({"cashAndShortTermInvestments": 9e6, "cashAndCashEquivalents": 4e6}, 9e6),
+    ({"cashAndCashEquivalents": 4e6}, 4e6),
+    ({}, None),
+])
+def test_a_reported_zero_cash_is_a_figure_not_a_gap(balance: dict[str, Any], cash: float | None) -> None:
+    p, _ = _puller(api_key="k")
+    p._fmp = MagicMock(**{
+        "pull_profile.return_value": None, "pull_quote.return_value": None, "pull_income_statement.return_value": [],
+        "pull_balance_sheet.return_value": [balance], "pull_cash_flow.return_value": [{"operatingCashFlow": -30e6}],
+    })
+    assert p.fmp_fields("SMLX")["cash"] == cash
 
 
 def test_enrich_ticker_uses_fmp_then_sec_for_gaps(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -541,3 +561,81 @@ def test_pull_all_ensures_prices_before_enriching_and_reports_them(monkeypatch: 
     monkeypatch.setattr(p, "ensure_prices", MagicMock(side_effect=RuntimeError("boom")))
     out = p.pull_all(["a"])
     assert out["prices"] == {"error": "boom"} and out["tickers_attempted"] == 1
+
+
+# ── what kept a name without a cash runway ────────────────────────────────
+
+
+def _written(monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]) -> dict[str, Any]:
+    p, engine = _puller()
+    monkeypatch.setattr(sce, "ensure_table", lambda e: None)
+    monkeypatch.setattr(p, "enrich_ticker", lambda t, as_of=None: sce.shape_enrichment_row(t, fields))
+    p.pull_all(["SMLX"])
+    return json.loads(engine.begin.return_value.__enter__.return_value.execute.call_args.args[1]["profile"])
+
+
+def test_a_failed_sec_call_does_not_erase_the_stored_runway(monkeypatch: pytest.MonkeyPatch) -> None:
+    # companyfacts failed, the submissions feed answered: only the sector is new.
+    written = _written(monkeypatch, {"sector": "Healthcare", "cash": None, "quarterly_burn": None, "cash_runway_months": None})
+    assert written["sector"] == "Healthcare"
+    assert not {"cash", "quarterly_burn", "cash_runway_months", "market_cap"} & set(written)
+    # The kept figures are not relabelled as learned by this run.
+    assert not {"market_cap_at", "cash_at", "cash_source", "quarterly_burn_at", "quarterly_burn_source"} & set(written)
+
+
+def test_a_learned_figure_carries_the_run_that_learned_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    written = _written(monkeypatch, {"market_cap": 5e8, "enrichment_source": "tiingo"})
+    assert written["market_cap_at"] == written["enriched_at"] and "cash_at" not in written
+    written = _written(monkeypatch, {"cash": 1e8, "enrichment_source": "sec_xbrl"})
+    assert written["cash_at"] == written["enriched_at"] and written["cash_source"] == "sec_xbrl"
+    assert not {"market_cap_at", "quarterly_burn_at", "quarterly_burn_source"} & set(written)
+    # New burn alone leaves the stored cash with its own date and source.
+    written = _written(monkeypatch, {"quarterly_burn": 2e7, "enrichment_source": "sec_xbrl"})
+    assert written["quarterly_burn_at"] == written["enriched_at"] and written["quarterly_burn_source"] == "sec_xbrl"
+    assert not {"cash_at", "cash_source"} & set(written)
+    # Both learned in one run, from different places: each names its own.
+    merged = sce.merge_sources({"cash": 1e8}, None, {"quarterly_burn": 2e7})
+    written = _written(monkeypatch, merged)
+    assert (written["cash_source"], written["quarterly_burn_source"]) == ("fmp", "sec_xbrl")
+
+
+def test_a_company_that_stopped_burning_cash_loses_its_old_runway(monkeypatch: pytest.MonkeyPatch) -> None:
+    written = _written(monkeypatch, {"cash": 1e8, "quarterly_burn": 0.0, "cash_runway_months": None})
+    assert written["quarterly_burn"] == 0.0 and written["cash_runway_months"] is None
+
+
+def test_the_per_run_cut_reaches_every_ticker(monkeypatch: pytest.MonkeyPatch) -> None:
+    p, _ = _puller()
+    now = datetime.now(timezone.utc)
+    done: dict[str, datetime] = {}
+    monkeypatch.setattr(sce, "MAX_TICKERS_PER_RUN", 2)
+    monkeypatch.setattr(p, "_distinct", lambda sql, params: {"AAAA", "BBBB", "CCCC", "ZZZZ"})
+    monkeypatch.setattr(p, "known_caps", lambda tickers, as_of: ({}, dict(done)))
+    assert p.universe(AS_OF) == ["AAAA", "BBBB"]
+    done.update(AAAA=now - timedelta(hours=24), BBBB=now - timedelta(hours=24))  # due again the next day
+    assert p.universe(AS_OF) == ["CCCC", "ZZZZ"]
+
+
+def test_operating_cash_flow_from_continuing_operations_gives_a_burn() -> None:
+    facts = {"facts": {"us-gaap": {"NetCashProvidedByUsedInOperatingActivitiesContinuingOperations": {"units": {"USD": [
+        _dur("2026-04-01", "2026-06-30", -27e6, "CY2026Q2"),
+    ]}}}}}
+    assert sce.parse_sec_companyfacts(facts)["quarterly_burn"] == 27e6
+
+
+def test_new_cash_alone_drops_the_runway_worked_out_from_the_old_cash(monkeypatch: pytest.MonkeyPatch) -> None:
+    written = _written(monkeypatch, {"cash": 1e6, "quarterly_burn": None, "cash_runway_months": None})
+    assert written["cash"] == 1e6 and "quarterly_burn" not in written
+    assert "cash_runway_months" in written and written["cash_runway_months"] is None
+
+
+def test_zero_cash_is_written_with_a_runway_of_zero_months(monkeypatch: pytest.MonkeyPatch) -> None:
+    written = _written(monkeypatch, sce.merge_sources({}, None, {"cash": 0.0, "quarterly_burn": 2e7}))
+    assert (written["cash"], written["cash_runway_months"], written["cash_source"]) == (0.0, 0.0, "sec_xbrl")
+    assert written["cash_at"] == written["enriched_at"]
+
+
+def test_the_universe_keeps_the_listed_ticker_na_and_drops_a_sentinel() -> None:
+    p, engine = _puller()
+    engine.connect.return_value.__enter__.return_value.execute.return_value.fetchall.return_value = [("NA",), ("NONE",), ("smlx",)]
+    assert p._distinct("SELECT 1", {}) == {"NA", "SMLX"}

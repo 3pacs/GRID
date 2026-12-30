@@ -7,6 +7,9 @@ without requiring live API access or database connectivity.
 
 from __future__ import annotations
 
+import json
+from unittest.mock import MagicMock
+
 
 
 class TestComtradePuller:
@@ -22,6 +25,61 @@ class TestComtradePuller:
         from ingestion.trade.comtrade import COMTRADE_QUERIES
         labels = [q["label"] for q in COMTRADE_QUERIES]
         assert "us_china_bilateral" in labels
+
+    # The puller asked for imports and exports and stored whichever record came
+    # last, without saying which, and stored 0 for a record without a value.
+
+    def _pull(self, monkeypatch, by_year, partner="156"):
+        from ingestion.trade import comtrade
+
+        stored, warnings = [], []
+        puller = object.__new__(comtrade.ComtradePuller)
+        puller.source_id, puller.engine = 7, MagicMock()
+        conn = puller.engine.begin.return_value.__enter__.return_value
+        conn.execute.side_effect = lambda sql, p: stored.append(
+            (p["sid"], p["od"].year, p["val"], json.loads(p["payload"]))
+        )
+        monkeypatch.setattr(comtrade.time, "sleep", lambda s: None)
+        monkeypatch.setattr(comtrade.log, "warning", lambda msg, **kw: warnings.append(msg.format(**kw)))
+        monkeypatch.setattr(puller, "_row_exists", lambda *a: False)
+        monkeypatch.setattr(puller, "_fetch_comtrade", lambda r, p, c, year: by_year[int(year)])
+        out = puller.pull_query("842", partner, "TOTAL", min(by_year), max(by_year))
+        assert out["status"] == "SUCCESS" and out["rows_inserted"] == len(stored)
+        return stored, warnings
+
+    def test_us_china_rows_say_imports_or_exports(self, monkeypatch):
+        m, x = {"flow_code": "M", "flow": "imports"}, {"flow_code": "X", "flow": "exports"}
+        stored, _ = self._pull(monkeypatch, {
+            2023: [{"flowCode": "M", "primaryValue": 448.0}, {"flowCode": "X", "primaryValue": 100.0}],
+            2024: [{"flowCode": "M", "primaryValue": 460.0}, {"flowCode": "X", "primaryValue": 150.0}],
+        })
+        assert [r for r in stored if r[0] == "us_china_imports"] == [
+            ("us_china_imports", 2023, 448.0, m), ("us_china_imports", 2024, 460.0, m)]
+        assert [r for r in stored if r[0] == "us_china_exports"] == [
+            ("us_china_exports", 2023, 100.0, x), ("us_china_exports", 2024, 150.0, x)]
+        # The old series keeps its rule for its readers, and now names the direction.
+        assert [r for r in stored if r[0].startswith("us_china_bilateral")] == [
+            ("us_china_bilateral", 2023, 100.0, x), ("us_china_bilateral", 2024, 150.0, x),
+            ("us_china_bilateral_yoy", 2024, 50.0, x)]
+
+    def test_a_record_without_a_value_is_skipped_and_logged(self, monkeypatch):
+        stored, warnings = self._pull(monkeypatch, {
+            2022: [{"flowCode": "X", "primaryValue": 100.0}],
+            2023: [{"flowCode": "M", "primaryValue": 448.0}, {"flowCode": "X", "primaryValue": None}],
+            2024: [{"flowCode": "X"}],
+            2025: [{"flowCode": "X", "primaryValue": 0}],
+        })
+        exports = [(r[1], r[2]) for r in stored if r[0] == "us_china_exports"]
+        assert exports == [(2022, 100.0), (2025, 0.0)]  # a reported zero is a value
+        # 2022 exports against 2023 imports is not a yearly change, nor is 2025 against 2023.
+        assert not [r for r in stored if r[0].endswith("_yoy")]
+        assert len(warnings) == 1 and "2 records" in warnings[0] and "2023/X, 2024/X" in warnings[0]
+
+    def test_us_exports_total_holds_exports(self, monkeypatch):
+        stored, _ = self._pull(monkeypatch, {
+            2024: [{"flowCode": "X", "primaryValue": 2065.0}, {"flowCode": "M", "primaryValue": 3359.0}],
+        }, partner="0")
+        assert [r[:3] for r in stored] == [("us_exports_total", 2024, 2065.0)]
 
 
 class TestAtlasECIPuller:

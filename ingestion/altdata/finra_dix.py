@@ -51,6 +51,8 @@ class Membership:
     def __init__(self, doc: dict[str, Any]) -> None:
         self.base_date = doc["base_date"]
         self.covers_to = doc["covers_to"]
+        #: Last day the builder confirmed the source lists no change after ``covers_to``; None in a file without it.
+        self.checked_through: str | None = doc.get("checked_through")
         self._dates, self._sets = [self.base_date], [frozenset(doc["base_members"])]
         cur = set(doc["base_members"])
         for ch in sorted(doc["changes"], key=lambda c: c["date"]):

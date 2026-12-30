@@ -564,6 +564,218 @@ jobs:
           chmod +x scripts/deploy_verify_release_tree.sh
           ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "${{ github.sha }}"
 
+      # grid-worker (scripts/worker.py, the compute worker that claims jobs from
+      # grid-coordinator) is a long-running daemon too, and nothing restarted it
+      # on deploy: on 2026-12-22 it was still running the 2026-11-27 release
+      # until the owner had it restarted by hand.
+      #
+      # Same policy as grid-goal-worker: never writes a drop-in, only an
+      # active, running, enabled unit already pointed at exactly $DEPLOY_PATH
+      # is eligible, and try-restart (never start) so an operator stop holds.
+      # Before the restart the worker is drained (DrainControl in
+      # scripts/worker.py): SIGUSR1 stops its claims, and the restart waits for
+      # a receipt from the running process saying no claimed job is left.
+      # A finished job is left until the coordinator, restarted above, has its
+      # result.
+      # grid-compute-reaper retries a job cut off by a stop, but it cannot undo
+      # a handler that committed before reporting completion (DATA_PULL,
+      # embedding batches), so the restart waits for completion instead. A
+      # worker without a receipt (one that predates the protocol, which SIGUSR1
+      # would kill) is never signalled; a drain that does not finish within
+      # GRID_WORKER_DRAIN_TIMEOUT_S is cancelled with SIGUSR2. Both leave the
+      # unit running on its old tree and report the restart as deferred. A
+      # deploy that dies mid-drain leaves it to the worker, which ends a drain
+      # itself after GRID_WORKER_DRAIN_MAX_S (1800 s).
+      # Restart=always with RestartSec=15 means a crash shows up as
+      # activating/auto-restart or a changed MainPID in the settle window.
+      - name: Restart grid-worker
+        id: grid_worker_restart
+        if: ${{ github.event_name == 'push' || inputs.do_restart == true }}
+        run: |
+          set -euo pipefail
+          unit=grid-worker
+          grid_worker_state() {
+            local raw key value active='' sub='' file='' wd='' seen=0
+            raw="$(systemctl show "$unit" --property=ActiveState --property=SubState --property=UnitFileState --property=WorkingDirectory)" || {
+              echo "::error::cannot read $unit state" >&2; return 1;
+            }
+            while IFS='=' read -r key value; do
+              case "$key" in
+                ActiveState) [ -z "$active" ] && [ -n "$value" ] || return 1; active="$value" ;;
+                SubState) [ -z "$sub" ] && [ -n "$value" ] || return 1; sub="$value" ;;
+                UnitFileState) [ -z "$file" ] && [ -n "$value" ] || return 1; file="$value" ;;
+                WorkingDirectory) [ -z "$wd" ] || return 1; wd="$value" ;;
+                *) echo "::error::malformed $unit state" >&2; return 1 ;;
+              esac
+              seen=$((seen + 1))
+            done <<< "$raw"
+            [ "$seen" -eq 4 ] || return 1
+            printf '%s|%s|%s|%s\n' "$active" "$sub" "$file" "$wd"
+          }
+          echo "verify=false" >> "$GITHUB_OUTPUT"
+          eligible="active|running|enabled|$DEPLOY_PATH"
+          state="$(grid_worker_state)"
+          if [ "$state" != "$eligible" ]; then
+            echo "$unit state preserved ($state); no restart"
+            exit 0
+          fi
+          status_file="${GRID_WORKER_STATUS_FILE:-/data/grid/run/worker-status.json}"
+          drain_timeout="${GRID_WORKER_DRAIN_TIMEOUT_S:-300}"
+          receipt() { python3 scripts/worker_drain_receipt.py check --file "$status_file" "$@"; }
+          # Signal the process that was checked, never "whatever is main now": same user, no sudo.
+          signal_worker() { "${GRID_WORKER_KILL:-/bin/kill}" -s "$1" "$pid"; }
+          pid="$(systemctl show -p MainPID --value "$unit")"
+          if ! why="$(receipt --pid "$pid")"; then
+            echo "::warning::$unit restart deferred, not drained: $why. Restart it by hand once it runs no job."
+            exit 0
+          fi
+          since="$(python3 scripts/worker_drain_receipt.py now)"
+          signal_worker USR1
+          drained=false
+          waited=0
+          while :; do
+            rc=0
+            why="$(receipt --pid "$pid" --since "$since")" || rc=$?
+            if [ "$rc" -eq 0 ]; then drained=true; break; fi
+            # 4: the process that was asked is gone or its receipt is; never wait on another.
+            if [ "$rc" -eq 4 ] || [ "$waited" -ge "$drain_timeout" ]; then break; fi
+            sleep 2
+            waited=$((waited + 2))
+          done
+          if [ "$drained" != true ]; then
+            # Resume only the process that was asked: a new one never saw the request.
+            if [ "$(systemctl show -p MainPID --value "$unit")" = "$pid" ]; then
+              signal_worker USR2 || true
+            fi
+            echo "::warning::$unit restart deferred after ${waited}s: $why. Claims resumed; unit left running."
+            exit 0
+          fi
+          echo "$unit drained after ${waited}s: $why"
+          # try-restart names the unit, not the drained process. If that process exited after
+          # its receipt, a replacement could be claiming again, so restart only while the
+          # drained process is still the running one. A replacement cannot appear between this
+          # check and try-restart: systemd waits RestartSec=15 before starting one.
+          now_pid="$(systemctl show -p MainPID --value "$unit")"
+          state="$(grid_worker_state)"
+          if [ "$now_pid" != "$pid" ] || [ "$state" != "$eligible" ] || ! why="$(receipt --pid "$pid" --since "$since")"; then
+            # The drained process, if it is still the main one, must not stay drained.
+            if [ "$now_pid" = "$pid" ]; then
+              signal_worker USR2 || true
+            fi
+            echo "::warning::$unit restart deferred: the drained process $pid is no longer the running one (main pid now ${now_pid:-none}, $state)."
+            exit 0
+          fi
+          sudo systemctl try-restart "$unit"
+          # Settle: must be running again and still running 10s later, so an
+          # import error that crash-loops under Restart=on-failure fails here.
+          for attempt in {1..15}; do
+            state="$(grid_worker_state)"
+            [ "$state" = "$eligible" ] && break
+            if [ "${state%%|*}" = "inactive" ]; then
+              echo "$unit stopped after try-restart ($state); tree unverified"
+              exit 0
+            fi
+            if [ "$attempt" -eq 15 ]; then
+              echo "::error::$unit not running after restart ($state)"
+              sudo systemctl status "$unit" --no-pager -l || true
+              journalctl -u "$unit" -n 60 --no-pager || true
+              exit 1
+            fi
+            sleep 2
+          done
+          pid_before="$(systemctl show -p MainPID --value "$unit")"
+          sleep 10
+          state="$(grid_worker_state)"
+          pid_after="$(systemctl show -p MainPID --value "$unit")"
+          if [ "$state" != "$eligible" ] && [ "${state%%|*}" = "inactive" ]; then
+            echo "$unit stopped after try-restart ($state); tree unverified"
+            exit 0
+          fi
+          if [ "$state" != "$eligible" ] || [ "$pid_before" != "$pid_after" ]; then
+            echo "::error::$unit did not stay up after restart ($state, pid $pid_before -> $pid_after)"
+            journalctl -u "$unit" -n 60 --no-pager || true
+            exit 1
+          fi
+          echo "verify=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify grid-worker runs the deployed tree
+        if: ${{ (github.event_name == 'push' || inputs.do_restart == true) && steps.grid_worker_restart.outputs.verify == 'true' }}
+        run: |
+          set -euo pipefail
+          pid="$(systemctl show -p MainPID --value grid-worker)"
+          chmod +x scripts/deploy_verify_release_tree.sh
+          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "${{ github.sha }}"
+
+      # astrogrid-api (uvicorn astrogrid_api.main:app, :8010) is the standalone
+      # AstroGrid site's API. It is one more long-running process that keeps
+      # whatever release it booted in: on 2026-12-17 it was still serving code
+      # from 2026-11-27.
+      #
+      # Same policy as grid-coordinator, step for step: never writes a drop-in
+      # (a unit pointed at another tree is left alone, not repointed), only an
+      # active, enabled unit already on exactly $DEPLOY_PATH is eligible, and
+      # try-restart, never start. The app holds no jobs: it answers requests
+      # from the database, so a restart is a few seconds of refused requests.
+      # It runs the OS's /usr/bin/python3, not the 3.14 venv
+      # (deploy/python314/cutover.sh leaves it out), so code it imports must
+      # stay importable there or this step fails the deploy.
+      - name: Restart astrogrid-api
+        id: astrogrid_api_restart
+        if: ${{ github.event_name == 'push' || inputs.do_restart == true }}
+        run: |
+          set -euo pipefail
+          astrogrid_api_state() {
+            local raw key value active='' unit='' wd='' seen=0
+            raw="$(systemctl show astrogrid-api --property=ActiveState --property=UnitFileState --property=WorkingDirectory)" || {
+              echo "::error::cannot read astrogrid-api state" >&2; return 1;
+            }
+            while IFS='=' read -r key value; do
+              case "$key" in
+                ActiveState) [ -z "$active" ] && [ -n "$value" ] || return 1; active="$value" ;;
+                UnitFileState) [ -z "$unit" ] && [ -n "$value" ] || return 1; unit="$value" ;;
+                WorkingDirectory) [ -z "$wd" ] || return 1; wd="$value" ;;
+                *) echo "::error::malformed astrogrid-api state" >&2; return 1 ;;
+              esac
+              seen=$((seen + 1))
+            done <<< "$raw"
+            [ "$seen" -eq 3 ] || return 1
+            printf '%s|%s|%s\n' "$active" "$unit" "$wd"
+          }
+          echo "verify=false" >> "$GITHUB_OUTPUT"
+          eligible="active|enabled|$DEPLOY_PATH"
+          state="$(astrogrid_api_state)"
+          if [ "$state" != "$eligible" ]; then
+            echo "astrogrid-api state preserved ($state); no restart"
+            exit 0
+          fi
+          sudo systemctl try-restart astrogrid-api
+          for attempt in {1..30}; do
+            if curl -fsS -m 5 http://localhost:8010/healthz >/dev/null; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo "::error::astrogrid-api /healthz failed after restart"
+              sudo systemctl status astrogrid-api --no-pager -l || true
+              journalctl -u astrogrid-api -n 60 --no-pager || true
+              exit 1
+            fi
+            sleep 2
+          done
+          state="$(astrogrid_api_state)"
+          if [ "$state" != "$eligible" ]; then
+            echo "astrogrid-api state changed after try-restart ($state); tree unverified"
+            exit 0
+          fi
+          echo "verify=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify astrogrid-api runs the deployed tree
+        if: ${{ (github.event_name == 'push' || inputs.do_restart == true) && steps.astrogrid_api_restart.outputs.verify == 'true' }}
+        run: |
+          set -euo pipefail
+          pid="$(systemctl show -p MainPID --value astrogrid-api)"
+          chmod +x scripts/deploy_verify_release_tree.sh
+          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "${{ github.sha }}"
+
       # grid-realtime has the exact same class of bug already fixed for
       # grid-hermes (#487/#490): its unit runs `ExecStart=/usr/bin/python3 -m
       # ingestion.realtime.ws_listener`, and `-m` resolves that module against
@@ -664,12 +876,20 @@ jobs:
         if: ${{ inputs.activate_realtime == true }}
         run: |
           set -euo pipefail
+          # Pin the exact release directory, not $DEPLOY_PATH: same rule as
+          # the grid-scheduler and grid-intelligence steps. No push deploy
+          # restarts grid-realtime, so a drop-in naming the mutable link is
+          # wrong from the next deploy on (measured 2026-12-24: the process
+          # ran bc34ab4a while its unit resolved to 35f989ee), and a
+          # Restart=always recovery would move it onto code nobody chose.
+          REALTIME_RELEASE="$(bash "$DEPLOY_PATH/scripts/resolve_pinned_release.sh" "$DEPLOY_PATH" "${{ github.sha }}")"
           sudo bash "$DEPLOY_PATH/scripts/realtime_dropin_backup.sh" \
             /etc/systemd/system/grid-realtime.service.d \
             /etc/systemd/system/grid-realtime.service.d/zz-release-worktree.conf \
-            "$DEPLOY_PATH" \
+            "$REALTIME_RELEASE" \
             grid-realtime | tee -a "$GITHUB_STEP_SUMMARY"
           sudo systemctl daemon-reload
+          test "$(systemctl show -p WorkingDirectory --value grid-realtime)" = "$REALTIME_RELEASE"
           sudo systemctl restart grid-realtime
 
       # Proves the NEW process actually booted from the release path --
@@ -741,9 +961,7 @@ jobs:
         if: ${{ inputs.activate_realtime == true }}
         run: |
           set -euo pipefail
-          for f in /data/grid_v4/grid_release/.env /home/grid/grid_v4/grid_repo/.env; do
-            if [ -f "$f" ]; then set -a; . "$f"; set +a; break; fi
-          done
+          . "$GITHUB_WORKSPACE/scripts/source_grid_env.sh"
           cd "$DEPLOY_PATH"
           # restart_ts is captured by the PREVIOUS step ("Verify grid-realtime
           # runs the deployed tree") as its very first action -- which only
@@ -843,6 +1061,20 @@ jobs:
       # log tail this workflow also prints below, or otherwise), never an
       # automatic pass. See scripts/scheduler_activation_gate.sh (tested in
       # tests/test_scheduler_activation_gate.py) for the actual decision.
+      #
+      # One automatic activation was approved by the owner on 2026-12-17:
+      # weekly, Sunday 02:00 UTC, onto the live release. It lives in a
+      # separate workflow, .github/workflows/scheduler-weekly-activation.yml
+      # (this one has no schedule trigger and builds a release on every run),
+      # and for now that workflow is proof-only: it reports what a restart
+      # run would do and restarts nothing, because nothing the scheduler
+      # exposes proves it is idle -- the same gap the paragraph above
+      # describes. So every activation still needs this manual dispatch with
+      # the acknowledgement, and nothing in this file changed: a push never
+      # activates the scheduler. The weekly workflow consults the same gate
+      # script and carries copies of the two verify steps and the record
+      # refresh below; tests/test_scheduler_weekly_activation.py fails when
+      # the copies drift, so change both together.
       - name: Report grid-scheduler activation status
         if: ${{ inputs.activate_scheduler != true }}
         run: |
@@ -850,6 +1082,7 @@ jobs:
             echo "grid-scheduler was NOT restarted this run (activate_scheduler was not set)."
             echo "It continues running its existing checkout, independent of the release tree this run deployed."
             echo "**Scheduler activation remains pending.** To activate: run this workflow via workflow_dispatch with activate_scheduler=true and acknowledge_scheduler_interruption=true."
+            echo "The weekly run (scheduler-weekly-activation.yml, Sunday 02:00 UTC) is proof-only: it reports how far behind the scheduler is and restarts nothing."
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Purely informational -- makes no claim about current idleness. Shown
@@ -987,9 +1220,7 @@ jobs:
         if: ${{ inputs.activate_scheduler == true && inputs.run_ticker_probe == true }}
         run: |
           set -euo pipefail
-          for f in /data/grid_v4/grid_release/.env /home/grid/grid_v4/grid_repo/.env /home/grid/grid_v4/grid_repo/grid/.env; do
-            if [ -f "$f" ]; then set -a; . "$f"; set +a; echo "(env sourced from $f)"; break; fi
-          done
+          . "$GITHUB_WORKSPACE/scripts/source_grid_env.sh"
           export GRID_DB_POOL_SIZE=3
           export GRID_DB_MAX_OVERFLOW=7
           cd "$DEPLOY_PATH"
@@ -1243,10 +1474,23 @@ jobs:
   dad-smoke:
     name: Dad Path Smoke (post-deploy, report-only)
     needs: [deploy]
-    # Report-only (strict: false) until the dad-path smoke test has a track record on
-    # real deploys — a failure here does not fail this workflow. Same gating as the
-    # restart step: only meaningful right after a deploy that actually restarted
-    # grid-api, and only if that deploy succeeded.
+    # Report-only (strict: false): a step graded "broken" does not fail this workflow, so
+    # a green deploy does not show that the dad path works. Read the smoke report for that.
+    # (A "blocked" step or a caught mutation does fail it, strict or not.)
+    # Record counted 2026-12-22 from the job logs of every deploy since 2026-09-23 (older
+    # logs are gone): 967 smoke runs, 940 with nothing broken, 27 with something broken.
+    #   - 22 of the 27 were two long spells: /health over its 5 s limit (7 deploys in a
+    #     row, 2026-10-14), then AAPL and TSLA quotes graded broken (15, 10-16 to 10-19).
+    #   - 5 were one-offs (2026-09-24, 09-25, 10-01, and two on 11-22): one or two requests
+    #     broken, clean again on the next deploy. The logs do not say why, so they may be
+    #     false alarms, and strict would have failed those five deploys.
+    # Nothing has been broken in the 402 runs since 2026-11-22 (30 days), but the one-offs
+    # have stopped before, for 447 runs over 52 days (2026-10-01 to 11-22).
+    # Set strict: true on or after 2027-01-14 if no run since 2026-11-22 has had a broken
+    # step (53 days, longer than that gap). If one has, read its dad-smoke-result artifact
+    # (kept 14 days) for the cause, and fix that first.
+    # Same gating as the restart step: only meaningful right after a deploy that actually
+    # restarted grid-api, and only if that deploy succeeded.
     # Always non-mutating: dad-smoke.yml hardcodes --mode non-mutating on the
     # script invocation (scripts/smoke_dad_path.py) and exposes no input to
     # change it. --mode=mutating is not wired into any workflow in this

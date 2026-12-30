@@ -32,6 +32,10 @@ cannot commit before it started (``ingested_at`` is the transaction start; a rev
 pre-commit statement clock), so when no such write exists the chosen receipt's states are exactly what a
 reader at ``as_of`` saw. Lenient mode answers from the chosen receipt anyway: stale, never look-ahead.
 
+Receipts qualify only rows visible before a forward decision. For inputs retrieved after the fact, clock 4 is
+a status line on the input in the D0 manifest, not a receipt and not a gap (owner ruling 2026-12-11 on #1129;
+``analysis.d0_manifest.clock4_status_line_errors``).
+
 This module is pure: no I/O, no database, no clock reads.
 """
 

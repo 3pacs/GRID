@@ -40,6 +40,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from intelligence.raw_confidence import RAW_KEY, confidence_context
 from store.options_provenance import (
     ORACLE_PRIVATE_USE_KEY,
     ORACLE_PRIVATE_USE_SCHWAB,
@@ -1402,6 +1403,7 @@ class OracleEngine:
         """
         try:
             from oracle.model_factory import ModelFactory
+            from oracle.vote_size import signed_vote_size
             factory = ModelFactory(self.engine)
             raw = factory.get_signals_for_model(
                 model.name, datetime.now(timezone.utc), ticker=ticker,
@@ -1412,7 +1414,7 @@ class OracleEngine:
             signals = []
             for s in raw:
                 direction = s.get("direction", "neutral")
-                z = float(s.get("z_score") or s.get("value") or 0)
+                z = signed_vote_size(s)
                 conf = float(s.get("confidence", 0.5))
                 name = s.get("source_module", "unknown")
                 family = name.split(":")[1] if ":" in name else name
@@ -2088,6 +2090,10 @@ class OracleEngine:
                             # of an empirical lookup against
                             # confidence_reliability_curves.
                             adjusted = pred.confidence * journal_mult
+                            confidence_ctx = confidence_context(
+                                max(0.0, min(0.95, pred.flow_context.get(RAW_KEY, pred.confidence) * journal_mult)),
+                                getattr(pred, "model_name", "") or "", self.engine,
+                            )
                             try:
                                 from intelligence.confidence_calibration import (
                                     calibrate_confidence,
@@ -2107,7 +2113,7 @@ class OracleEngine:
                                 model_weights={
                                     m.name: m.weight for m in self.models
                                 },
-                                flow_context={**pred.flow_context, **flow_ctx},
+                                flow_context={**pred.flow_context, **flow_ctx, **confidence_ctx},
                             )
                             ticker_predictions.append(pred)
                             _exit(NO_VOTE_CANDIDATE)
@@ -2154,54 +2160,9 @@ class OracleEngine:
                     _exit(f"{NO_VOTE_TOO_FEW_SIGNALS}/{origin}")
                     continue
 
-                # ── Per-signal weight overrides ──────────────────────
-                # Multipliers from intelligence.signal_weight_overrides
-                # derived from the trade_postmortems corpus. This is
-                # where the DEFERRED set (alpha_research:vix_exposure,
-                # alpha_research:credit_cycle, news_intel, ...) actually
-                # bites — these signals live in signals.items[] (here)
-                # and don't reach signal_provenance's evidence loop.
-                # Per 2026-05-13 advisory:
-                #   alpha_research:vix_exposure  ×1.40 (1826r/0w)
-                #   alpha_research:credit_cycle  ×0.20 (0r/1826w, suspected sign-inverted)
-                #   news_intel                    ×0.60 (102r/204w)
-                # Master switch GRID_SIGNAL_OVERRIDES_ENABLED (default ON).
-                try:
-                    from intelligence.signal_weight_overrides import (
-                        SIGNAL_WEIGHT_OVERRIDES,
-                        DEFERRED_SIGNAL_OVERRIDES,
-                        SIGNAL_OVERRIDES_ENABLED,
-                        SIGNAL_OVERRIDE_MIN,
-                        SIGNAL_OVERRIDE_MAX,
-                    )
-                    if SIGNAL_OVERRIDES_ENABLED:
-                        # Merge bare-name + full-name overrides — bare
-                        # for asset families (equity/vol/...), full for
-                        # the deferred research signals (alpha_research:*,
-                        # news_intel).
-                        _merged_overrides = {
-                            **SIGNAL_WEIGHT_OVERRIDES,
-                            **DEFERRED_SIGNAL_OVERRIDES,
-                        }
-                        for i, sig in enumerate(signals):
-                            mult = _merged_overrides.get(sig.name)
-                            if mult is None:
-                                # Try the bare family name too (signals
-                                # sometimes carry just "vol" instead of
-                                # "feature:vol").
-                                mult = _merged_overrides.get(
-                                    getattr(sig, "family", "")
-                                )
-                            if mult is None:
-                                continue
-                            mult = max(
-                                SIGNAL_OVERRIDE_MIN,
-                                min(SIGNAL_OVERRIDE_MAX, float(mult)),
-                            )
-                            signals[i] = replace(sig, weight=sig.weight * mult)
-                except Exception as exc:  # noqa: BLE001
-                    log.debug("signal_weight_overrides skipped: {e}", e=str(exc))
-
+                # Each signal votes with the weight it was gathered with. No
+                # hand-set per-family multiplier sits between gathering and the
+                # vote (removed 2026-12-29; docs/reference/CONVICTION_STACK.md).
                 # Compute net direction using abs(z * weight) symmetrically on both sides.
                 directional_signals = [
                     s for s in signals
@@ -2342,6 +2303,8 @@ class OracleEngine:
                     base_score * coherence * model.weight * convergence_boost * journal_mult
                 )
                 raw_capped = max(0.5, min(0.95, raw_confidence))
+                # Recorded beside the operational confidence below, never used for it.
+                confidence_ctx = confidence_context(raw_capped, model.name, self.engine)
 
                 # Per-model reliability curve (intelligence.confidence_calibration):
                 # falls back to raw_capped when the model has no curve data (cold start).
@@ -2411,7 +2374,7 @@ class OracleEngine:
                     model_name=model.name,
                     model_version=model.version,
                     model_weights={m.name: m.weight for m in self.models},
-                    flow_context={**flow_ctx, "actor_evidence": actor_evidence},
+                    flow_context={**flow_ctx, **confidence_ctx, "actor_evidence": actor_evidence},
                     horizon_days=effective_horizon,
                 )
 
@@ -3255,14 +3218,10 @@ class EnsemblePredictor:
 
     @staticmethod
     def _vote_p_up(direction: str, confidence: float) -> float:
-        """Map a head's (direction, confidence) into signed P(up) in [0, 1]."""
-        c = max(0.0, min(1.0, float(confidence)))
-        d = (direction or "").strip().lower()
-        if d == "bullish":
-            return c
-        if d == "bearish":
-            return 1.0 - c
-        return 0.5
+        """P(up) for one head's vote (``oracle.vote_probability.vote_p_up``)."""
+        from oracle.vote_probability import vote_p_up
+
+        return vote_p_up(direction, confidence)
 
     @staticmethod
     def _damp_edge(confidence: float, multiplier: float) -> float:

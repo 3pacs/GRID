@@ -1,0 +1,16 @@
+# TEMPLATE — NOT INSTALLED. See grid-d1-morning-check.service.template and docs/research/d1-forward-timers-v0.md (§11).
+# 07:00:00 New York time, Monday to Friday: after the 06:15 reconcile (Tuesday to Saturday; the service waits for a
+# reconcile still running). It checks the previous weekday (Friday, on a Monday); a holiday is "not a session", exit 0.
+# Persistent=true: a check missed while the host was down runs at boot. It reads only, so a late run changes nothing
+# but when the red arrives.
+[Unit]
+Description=GRID forward D1 morning check at 07:00 ET weekdays
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 07:00:00 America/New_York
+AccuracySec=1min
+Persistent=true
+Unit=grid-d1-morning-check.service
+
+[Install]
+WantedBy=timers.target

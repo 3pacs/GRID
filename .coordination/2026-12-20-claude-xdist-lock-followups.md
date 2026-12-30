@@ -1,0 +1,1 @@
+- 2026-12-20 claude (milestone driver), branch `claude/xdist-lock-followups-20261220`, base origin/main ac48885c (CI workflow line and a comment; no source or test logic change; nothing run on any server): #1779 review notes. The Python 3.14 job installs pytest, pytest-cov and pytest-xdist under the 3.14 lock, and the `tests/conftest.py` scheduler comment now covers xdist 3.9.0.

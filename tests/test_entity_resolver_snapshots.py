@@ -49,12 +49,11 @@ from intelligence.entity_resolver import (
     SNAPSHOT_NAME_SCAN_SQL,
     SNAPSHOT_SEARCH_SQL,
     EntityResolver,
-    _is_schema_fault,
-    _log_query_failure,
     canonical_key,
     normalize_name,
 )
 from store.snapshots import ANALYTICAL_SNAPSHOTS_DDL
+from utils.query_failure import is_schema_fault, log_query_failure
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -1136,7 +1135,7 @@ class _FakeDBAPIError(Exception):
 @pytest.mark.parametrize("sqlstate", ["42703", "42883", "42P10"])
 def test_sqlstate_schema_faults_are_recognised(sqlstate):
     exc = _FakeDBAPIError("boom", _FakeOrig(sqlstate))
-    assert _is_schema_fault(exc) is True
+    assert is_schema_fault(exc) is True
 
 
 @pytest.mark.unit
@@ -1151,7 +1150,7 @@ def test_sqlstate_schema_faults_are_recognised(sqlstate):
 )
 def test_missing_column_messages_are_schema_faults(message):
     """Covers drivers that expose no SQLSTATE, and the PL/pgSQL trigger form."""
-    assert _is_schema_fault(_FakeDBAPIError(message)) is True
+    assert is_schema_fault(_FakeDBAPIError(message)) is True
 
 
 @pytest.mark.unit
@@ -1166,7 +1165,7 @@ def test_missing_column_messages_are_schema_faults(message):
 )
 def test_transient_and_missing_table_are_not_schema_faults(message):
     """An absent optional corpus is a runtime state, not a bug in the SQL."""
-    assert _is_schema_fault(_FakeDBAPIError(message)) is False
+    assert is_schema_fault(_FakeDBAPIError(message)) is False
 
 
 @pytest.fixture
@@ -1191,7 +1190,7 @@ def loguru_records():
 @pytest.mark.unit
 def test_schema_fault_logs_at_error(loguru_records):
     """The fault that hid for months must reach errors.jsonl."""
-    _log_query_failure(
+    log_query_failure(
         "analytical_snapshots name scan",
         _FakeDBAPIError('column "actor" does not exist'),
     )
@@ -1202,7 +1201,7 @@ def test_schema_fault_logs_at_error(loguru_records):
 @pytest.mark.unit
 def test_transient_failure_stays_a_warning(loguru_records):
     """errors.jsonl keeps its signal (CLAUDE.md, "Log levels")."""
-    _log_query_failure(
+    log_query_failure(
         "analytical_snapshots name scan",
         _FakeDBAPIError("could not connect to server: Connection refused"),
     )
@@ -1212,7 +1211,7 @@ def test_transient_failure_stays_a_warning(loguru_records):
 @pytest.mark.unit
 def test_missing_optional_table_stays_a_warning(loguru_records):
     """A corpus that was never loaded must not read as a code bug."""
-    _log_query_failure(
+    log_query_failure(
         "wealth_flows entity search",
         _FakeDBAPIError('relation "wealth_flows" does not exist'),
     )
@@ -1237,6 +1236,6 @@ def test_a_broken_snapshot_query_is_classified_as_a_schema_fault(
     with pytest.raises(Exception) as caught:
         _search(resolver, "David Perdue")
 
-    assert _is_schema_fault(caught.value) is True
-    _log_query_failure("analytical_snapshots entity search", caught.value)
+    assert is_schema_fault(caught.value) is True
+    log_query_failure("analytical_snapshots entity search", caught.value)
     assert [level for level, _ in loguru_records] == ["ERROR"], loguru_records

@@ -1,0 +1,5 @@
+- 2026-12-24 claude, branch `claude/trade-trust-containment-20261224`, base origin/main 7dbaca9e. Follow-up to #1895 and #1897, which merged while Codex's manual source holds were open (agent-handoffs `GRID/2026-12-24-pr1895-losing-trade-trust-review.md` and `...-pr1897-journal-id-guard-review.md`). Source and tests; nothing run on any server.
+  - Trust: a losing options trade now labels its signals `backed_loss:` / `opposed_loss:`, not `wrong:` / `right:`. Only a loss gets them. The handler writes no trust at all, because #1895's `wrong:` events can be redelivered; the writer stays for a verified grade. Explicit directions only; a name on both sides is left out.
+  - The table, the view and any rows #1895 wrote stay. Treat those rows as unqualified.
+  - Journal guard: the migration adds a missing index on its own and warns when the trigger is missing or disabled. Databases already at the revision don't run it again; the live one replaced the function at 07:15Z with no owner warning in the deploy log.
+  - Both new PostgreSQL test files are in `tests/postgres_ci_manifest.json`, so CI runs them.

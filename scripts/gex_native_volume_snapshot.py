@@ -4,7 +4,8 @@
 One Schwab ``/quotes`` and one ``/pricehistory`` call per run, read-only. Each
 regular-session run also appends (receipt time, quote totalVolume) to a private
 per-session file beside the snapshot (``quote-samples-<session>.jsonl``, 0600),
-which the VWAP weighting reads back (see ``ingestion.gex_native_volume``). The
+of which the scope gate reads back the pre-open one (see ``ingestion.gex_native_volume``;
+the VWAP has been the bars' own again since 2026-12-16, and the samples stay as evidence). The
 last run before the bell (within ``PRE_OPEN_WINDOW_S``) makes one ``/quotes``
 call only and appends that reading as the pre-open sample; it writes no snapshot.
 The snapshot is written atomically (mkstemp + fsync + os.replace) into a
@@ -163,6 +164,12 @@ def main(argv: list[str] | None = None) -> int:
             if info.get("pre_open_sample"):
                 line += " pre_open_sample=kept"
             print(json.dumps(env, indent=1) if args.print else line, flush=True)
+            gate = r.get("minute_gate")
+            if gate:                                    # stderr; a pass above the band is a "partial" line, never "ready"
+                gap = r.get("since_open_difference") if r.get("gate_basis") == "since_open" else r.get("relative_difference")
+                print(f"{env['generated_at']} minute_gate {'passed' if gate['passed'] else 'refused'} "
+                      f"basis={r.get('gate_basis')} gap={gap} block_median={gate['block_gap_median']} "
+                      f"blocks={gate['blocks_judged']} above={gate['blocks_above_block_max']}", file=sys.stderr, flush=True)
             rc = 0
         except SchwabError as exc:
             print(f"schwab error: {type(exc).__name__}", file=sys.stderr, flush=True)

@@ -12,6 +12,7 @@ import pytest
 from scripts.audit_literal_secrets import (
     find_literal_secrets,
     looks_like_secret,
+    main,
     scan_repo,
 )
 
@@ -46,6 +47,16 @@ def test_detects_key_shaped_literals(line: str) -> None:
     assert findings[0].line_no == 1
     assert FAKE_KEY not in str(findings[0]), "findings must be redacted"
     assert MINIO_LIKE_KEY not in str(findings[0]), "findings must be redacted"
+
+
+@pytest.mark.unit
+def test_cli_reports_the_place_and_no_part_of_the_value(tmp_path, capsys) -> None:
+    pasted = tmp_path / "pasted.py"
+    pasted.write_text(f'x = 1\nAPI_KEY = "{FAKE_KEY}"\n', encoding="utf-8")
+    assert main([str(pasted)]) == 1
+    out = capsys.readouterr()
+    assert "pasted.py:2" in out.out and f"({len(FAKE_KEY)} chars)" in out.out
+    assert not any(FAKE_KEY[i:i + 4] in out.out + out.err for i in range(len(FAKE_KEY) - 3))
 
 
 @pytest.mark.unit

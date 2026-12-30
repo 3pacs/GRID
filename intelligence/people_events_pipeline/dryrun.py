@@ -94,7 +94,8 @@ def form4_overlap(events: pd.DataFrame) -> dict[str, Any]:
 def run_dry_run(*, form345: pd.DataFrame | None, signal_sources: pd.DataFrame | None,
                 holdings: pd.DataFrame | None, identifiers: pd.DataFrame | None,
                 stored: pd.DataFrame | None, observed_at: datetime,
-                db_context: dict[str, Any] | None = None) -> dict[str, Any]:
+                db_context: dict[str, Any] | None = None,
+                holdings_corrections: pd.DataFrame | None = None) -> dict[str, Any]:
     """Build candidates from every input, merge, resolve, plan; return the report dict."""
     observed_at = observed_at.astimezone(timezone.utc)
     timings: dict[str, float] = {}
@@ -115,7 +116,7 @@ def run_dry_run(*, form345: pd.DataFrame | None, signal_sources: pd.DataFrame | 
         skips.update(s)
         parts.append(live)
     if holdings is not None and not holdings.empty:
-        th, s = A.thirteen_f_changes(holdings)
+        th, s = A.thirteen_f_changes(holdings, holdings_corrections)
         skips.update(s)
         parts.append(th)
     timings["adapt_db_sources_s"] = round(_time.perf_counter() - t0, 3)

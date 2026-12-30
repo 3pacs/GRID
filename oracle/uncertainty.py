@@ -38,6 +38,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from oracle.vote_probability import vote_p_up
+
 # Student-t two-sided critical values for the 90% / 95% / 99% CIs. Used
 # when the ensemble has <30 heads (small-sample regime). For larger
 # ensembles we fall back to the standard normal.
@@ -137,8 +139,9 @@ def _vote_confidence_values(votes: Sequence[dict[str, Any]]) -> list[float]:
 def _vote_signed_probabilities(votes: Sequence[dict[str, Any]]) -> list[float]:
     """Extract per-head signed P(up) values in [0, 1].
 
-    Bullish confidence ``c`` maps to ``c``; bearish maps to ``1 - c``;
-    neutral/unknown maps to ``0.5``. Votes without a ``direction`` key are
+    Directional votes map through ``oracle.vote_probability.vote_p_up``, the
+    ensemble's own mapping: a low confidence is no edge, never a vote for the
+    other side. Neutral/unknown maps to ``0.5``. Votes without a ``direction`` key are
     treated as same-side (bullish) for backward compatibility with legacy
     unit-test payloads.
     """
@@ -158,13 +161,7 @@ def _vote_signed_probabilities(votes: Sequence[dict[str, Any]]) -> list[float]:
         if raw_dir is None or str(raw_dir).strip() == "":
             out.append(cf)
         else:
-            d = str(raw_dir).strip().lower()
-            if d == "bullish":
-                out.append(cf)
-            elif d == "bearish":
-                out.append(1.0 - cf)
-            else:
-                out.append(0.5)
+            out.append(vote_p_up(raw_dir, cf))
     return out
 
 
@@ -194,8 +191,8 @@ def compute_confidence_interval(
 ) -> ConfidenceInterval:
     """Return a confidence interval for the ensemble's max-side probability.
 
-    Disagreement across heads is measured on signed ``p_up`` (bullish ``c`` →
-    ``c``, bearish ``c`` → ``1 - c``, neutral → ``0.5``) so opposing heads
+    Disagreement across heads is measured on signed ``p_up``
+    (``oracle.vote_probability.vote_p_up``) so opposing heads
     widen the interval rather than collapsing variance to zero. A Wilson score
     minimum-width floor (at ``n_eff = max(1, n)``) ensures small or uniform
     ensembles never report a zero-width interval.

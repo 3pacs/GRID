@@ -41,7 +41,7 @@ import requests
 from loguru import logger as log
 from sqlalchemy import text
 
-from ingestion.base import BasePuller
+from ingestion.base import BasePuller, log_fred_series_failure
 
 
 FREIGHT_SERIES: dict[str, str] = {
@@ -99,9 +99,8 @@ class FreightPuller(BasePuller):
             resp.raise_for_status()
             payload = resp.json()
         except Exception as exc:  # noqa: BLE001
-            log.warning(
-                "freight_cass_ata fetch failed {c}: {e}",
-                c=fred_code, e=str(exc),
+            log_fred_series_failure(
+                self.SOURCE_NAME, FREIGHT_SERIES.get(fred_code, fred_code), fred_code, exc,
             )
             return []
 

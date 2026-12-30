@@ -1,19 +1,21 @@
 # GRID Deploy — canonical reference
 
-**Every backend file change must be deployed via `scripts/deploy.py`.** Ad-hoc `scp` calls are forbidden going forward — they have caused drift between the two server trees at least six times this session and were the root cause of TOP ASAP FIX #1.
+**A merge to `main` is the deploy.** `.github/workflows/deploy.yml` runs on every push to `main`. `scripts/deploy.py`, described below, only copies files into two older checkouts and does not change what `grid-api` or `grid-hermes` serve. Ad-hoc `scp` calls are forbidden either way.
 
-## The two trees
+## How `main` reaches the services
 
-`grid-svr` (Tailscale `100.75.185.36`) hosts the backend from two distinct paths:
+1. `verify` runs the critical tests on a GitHub-hosted runner.
+2. `deploy` builds the pushed commit in its own directory (`scripts/deploy_release_swap.sh`): dependencies, PWA build, `alembic upgrade head`. Only when all of it succeeds does `/data/grid_v4/grid_release` point at the new release; a failed build leaves the previous one live.
+3. It restarts services onto that path and checks that each one runs the deployed commit (`scripts/deploy_verify_release_tree.sh`).
 
-| Path | Services | Purpose |
+| Path | What it is | Services |
 |---|---|---|
-| `/home/grid/grid_v4/grid_repo` (symlink → `/data/grid_v4/grid_repo`) | `grid-hermes`, `grid-extractor`, `grid-intelligence`, `grid-realtime`, `grid-spider`, `grid-backlinker`, `grid-breaking-news` | Ingestors + schedulers |
-| `/data/grid_v4/astrogrid_dedup` | `grid-api` | FastAPI service the public URL hits |
+| `/data/grid_v4/grid_release` | The live release, repointed by `deploy.yml` | `grid-api` and `grid-hermes` on every push to `main`; `grid-coordinator`, `grid-goal-worker`, `grid-worker` and `astrogrid-api` too, when already active and running from it |
+| `/data/grid_v4/grid_release.releases/<commit>` | One exact release, which a later deploy does not move | `grid-scheduler`, `grid-intelligence` and `grid-realtime`, each moved only by manual dispatch with `activate_*` and its acknowledgement |
+| `/data/grid_v4/grid_repo` (also reached as `/home/grid/grid_v4/grid_repo`) | A separate checkout that `deploy.yml` never writes to | Units in `server_setup/` name it as their base `WorkingDirectory`; a `zz-release-worktree.conf` drop-in moves a service onto the release |
+| `/data/grid_v4/astrogrid_dedup` | An older checkout, formerly the `grid-api` tree. Not a symlink to or from `grid_repo` | `astrogrid-api` and `astrogrid-learning` in `server_setup/` (base paths; on the server, a drop-in moves both onto the release) |
 
-Both are on the same filesystem (`/data/sdc1`) and owned by `grid:grid`. Neither is a Python venv — the venv is at `~/grid_v4/venv` (shared).
-
-**Why two trees:** historical — the repo was forked into a second path during the V5 astrogrid dedup work and the two have drifted. Unifying is task #82 wave-2 (the present deploy.py is wave-1, stop the bleeding).
+A base unit file is not proof of where a service runs. Check the running process: `systemctl show <unit> -p MainPID -p WorkingDirectory`, then `readlink /proc/<MainPID>/cwd`. See `docs/SERVER-SERVICES.md`.
 
 ## Systemd unit drift verifier
 
@@ -30,11 +32,16 @@ python3 scripts/verify_systemd_units.py --fix-direction repo-to-live
 python3 scripts/verify_systemd_units.py --fix-direction live-to-repo
 ```
 
-**Canonical paths for ingestor/scheduler units** (everything except `grid-api`): `WorkingDirectory=/home/grid/grid_v4/grid_repo` and `EnvironmentFile=/home/grid/grid_v4/grid_repo/.env`. The earlier `…/grid_repo/grid/` paths in four units were typos — `grid_repo/grid/` exists but contains only a vestigial `migrations/` subdir, not the canonical scripts. `grid-hermes`, `grid-coordinator`, `grid-worker` were already corrected in live by hand; `grid-assimilator` still drifts in live and needs a `daemon-reload + restart` to pick up the repo paths.
+**Canonical base paths for the `grid-*` units**: `WorkingDirectory=/home/grid/grid_v4/grid_repo` and `EnvironmentFile=/home/grid/grid_v4/grid_repo/.env`. The earlier `…/grid_repo/grid/` paths in four units were typos — `grid_repo/grid/` exists but contains only a vestigial `migrations/` subdir, not the canonical scripts. `grid-hermes`, `grid-coordinator`, `grid-worker` were already corrected in live by hand; `grid-assimilator` still drifts in live and needs a `daemon-reload + restart` to pick up the repo paths.
 
-**`grid-api` exception:** intentionally lives on `/data/grid_v4/astrogrid_dedup` per the two-tree split documented above. The verifier does not flag this.
+**Drop-ins:** the base path is not the live path for a service that `deploy.yml` manages. A drop-in sets its `WorkingDirectory`, in one of two ways:
+
+- **The live link**, `/data/grid_v4/grid_release`: the services that a push to `main` restarts. `deploy.yml` writes `zz-release-worktree.conf` for `grid-api` and `grid-hermes`. An operator wrote it for `grid-coordinator` and `grid-worker`, and `zz-release-tree.conf` for `grid-goal-worker` and `astrogrid-api`; the deploy only restarts those four, and only while they already name the link. `grid-worker` is drained first: the deploy sends it `SIGUSR1`, which stops its claims, and restarts it only once its status file (`/data/grid/run/worker-status.json`, see `DrainControl` in `scripts/worker.py`) says no claimed job is still running. A job that has finished counts as running until the coordinator has its result, or says the job is no longer this worker's (`report_result`). This matters because the deploy restarts the coordinator first. The file names the worker by pid, boot id and process start time, and the restart goes ahead only while that drained process is still the unit's main process. The deploy signals that pid itself (`/bin/kill`, same user). A drain the deploy never ends (its runner died) ends in the worker after `GRID_WORKER_DRAIN_MAX_S` (1800 s). A worker with no such file (one started before the drain protocol existed), or one still running a job after `GRID_WORKER_DRAIN_TIMEOUT_S` (300 s), is resumed with `SIGUSR2` and left on its old tree; the deploy logs the restart as deferred. A deferred worker needs a restart by hand once it runs no job.
+- **One exact release**, `/data/grid_v4/grid_release.releases/<commit>`: `grid-scheduler`, `grid-intelligence` and `grid-realtime`. Their `activate_*` step resolves the link once and writes that directory into `zz-release-worktree.conf`. For `grid-intelligence` and `grid-realtime`, `scripts/resolve_pinned_release.sh` does the resolving; the `grid-scheduler` step has its own inline checks. A later deploy moves the link but not these units, so the configured directory keeps naming the release the process runs. Being behind the live release is normal for them until the next activation.
 
 ## `scripts/deploy.py` — what it does
+
+It writes to `grid_repo` and `astrogrid_dedup` only, for services that still run from one of them. `--restart` restarts `grid-api` in place, still on `grid_release`, and `--smoke` runs the script from `astrogrid_dedup`, so neither tests the files just copied as `grid-api` would serve them.
 
 1. **Resolves local paths** relative to the repo root.
 2. **Computes SHA256** of each local file.
@@ -46,7 +53,7 @@ python3 scripts/verify_systemd_units.py --fix-direction live-to-repo
 ## Common usage
 
 ```bash
-# Deploy a single file to both trees with hash verify
+# Copy a single file to both checkouts with hash verify
 python3 scripts/deploy.py api/routers/flows.py
 
 # Deploy multiple files
@@ -95,17 +102,16 @@ The full dual-tree tarball backup (for whole-repo rollbacks) lives at `/data/gri
 
 ## Agent prompts
 
-Every agent prompt that writes code to the server MUST invoke this tool instead of doing its own `scp` + `ssh cp` boilerplate. The canonical preamble at `docs/AGENT_PROMPT_TEMPLATE.md` has been updated (2026-04-13) to reference this document. Agent return-value contract (task #88) includes `deploy_hash_verified: bool` so the dispatcher can reject any agent that claims a successful deploy without running through `deploy.py`.
+Backend work ends with a pull request; the preamble in `docs/AGENT_PROMPT_TEMPLATE.md` says so. A task that does have to write to one of the two older checkouts uses this tool instead of its own `scp` + `ssh cp` boilerplate. Agent return-value contract (task #88) includes `deploy_hash_verified: bool` so the dispatcher can reject any agent that claims a successful deploy without running through `deploy.py`.
 
 ## What this fix does NOT address
 
-- **The historical drift between the two trees is NOT resolved.** `diff -rq` still shows ~100+ diverged files (unique-to-one-side, plus wiki/docs/CLAUDE.md). A separate task (TAF-1 wave 2) will pick a per-file winner and either merge or replace one tree with a symlink to the other once content is identical.
+- **The drift between the two older checkouts is NOT resolved.** They are separate trees and were never unified; `grid-api` left them for `grid_release` instead.
 - **Legacy bash scripts.** `deploy_to_grid_svr.sh` still exists for the [[Trial Gem Hunter]] install flow; it's annotated as LEGACY and should not gain new deploy steps.
-- **Non-file state.** [[migrations|Migrations]], systemd unit reloads, and venv updates still need manual intervention. Deploy.py is for file writes only.
+- **Non-file state.** This tool only writes files. For the live release, `deploy.yml` installs dependencies and runs the alembic [[migrations|migrations]].
 
 ## Related tasks
 
-- TAF-1 wave 2: historical drift reconciliation (per-file winner pick + unify to one tree)
 - TAF-2: `scripts/dispatch_agent.py` enforces this tool in every agent call
 - TAF-5: `scripts/smoke_endpoints.sh` — called by `deploy.py --smoke`
 - TAF-8: timestamped backups before destructive waves (`--snapshot` flag is the foundation)

@@ -69,3 +69,11 @@ def test_update_trust_scores_batches_scored_signal_rows(monkeypatch):
     assert result["total"] == 2
     assert sum("SELECT source_type, source_id, outcome" in sql for sql in engine.conn.statements) == 1
     assert sum("UPDATE signal_sources" in sql for sql in engine.conn.statements) == 2
+
+
+def test_stored_trust_sql_groups_by_the_shared_feed_id_rule():
+    """The statement is static, so its CASE is a copy; it must not drift from the shared helper."""
+    from ingestion.altdata.quiverquant_identity import feed_source_id_sql
+    from intelligence import trust_scorer
+
+    assert feed_source_id_sql() + " AS feed_id" in " ".join(trust_scorer._STORED_TRUST_SQL.split())

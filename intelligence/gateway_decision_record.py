@@ -116,7 +116,8 @@ REPLAY_MODE: str = "replay_from_stored_record"
 
 # Callers, as labelled in the record.
 CALLER_UNSPECIFIED: str = "unspecified"
-CALLER_UNIVERSE_RANKER: str = "universe_ranker"
+CALLER_UNIVERSE_RANKER: str = "universe_ranker"  # the weekly sweep
+CALLER_UNIVERSE_RANKER_CLI: str = "universe_ranker_cli"  # python -m intelligence.universe_ranker
 CALLER_API_TOP: str = "api_conviction_top"
 CALLER_API_TICKER: str = "api_conviction_ticker"
 CALLER_API_NARRATIVE: str = "api_conviction_narrative"

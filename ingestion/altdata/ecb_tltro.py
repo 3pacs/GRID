@@ -66,7 +66,7 @@ import requests
 from loguru import logger as log
 from sqlalchemy.engine import Engine
 
-from ingestion.base import BasePuller
+from ingestion.base import BasePuller, log_fred_series_failure
 
 
 # ---------------------------------------------------------------------------
@@ -346,10 +346,8 @@ class ECBTltroPuller(BasePuller):
             try:
                 rows = self._fetch_fred_series(fred_series)
             except Exception as exc:  # network / API errors — try next
-                log.warning(
-                    "ECBTltroPuller: FRED {s} failed: {e}",
-                    s=fred_series,
-                    e=str(exc),
+                log_fred_series_failure(
+                    self.SOURCE_NAME, "outstanding", fred_series, exc
                 )
                 continue
             if rows:

@@ -1,0 +1,38 @@
+# TEMPLATE — NOT INSTALLED BY ANY CODE PATH, CI JOB OR DEPLOY WORKFLOW. GRID #1129, the follow-up of the #1722 review:
+# installing it is the owner's approval. Runbook: docs/research/d1-forward-timers-v0.md (§11).
+#
+# Forward D1: the morning check of the previous session (ingestion/d1_forward/morning_check.py). NOT a producer: it
+# reads the producers' run records under the D1 run directory and `systemctl` (failed grid-d1 units), and writes one
+# JSON line to <run dir>/checks/morning-check.jsonl. It takes no producer lock, writes no producer record, and reads no
+# database, so it needs no writer password: it does NOT read /etc/grid/d1-forward.env, only the run directory's path.
+# No qualification gates: it decides nothing, and every red it reports is about the producers, not itself.
+#
+# After= the reconcile and the universe run: if either is still running when the check fires (or at boot), the check
+# waits for it to end, so it reads the finished record. After= orders only; it never starts them.
+#
+# On red (any of checks 1-7 failed or could not be read) it texts the summary through /home/grid/bin/push-anik (the
+# host's phone helper; the topic stays in that helper's own file) and exits 1, so the unit reads failed until the next
+# green morning. The check excludes its own unit from check 6. Green days are quiet.
+# Exit status: 0 for green or not a session; 1 for red.
+# Stop the schedule: sudo systemctl disable --now grid-d1-morning-check.timer
+[Unit]
+Description=GRID forward D1 morning check of the previous session (d1-morning-check-v1)
+Documentation=file:///data/grid_v4/grid_release/docs/research/d1-forward-timers-v0.md
+After=network-online.target grid-d1-edgar-reconcile.service grid-d1-universe-decide.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=grid
+Group=grid
+WorkingDirectory=/data/grid_v4/grid_release
+EnvironmentFile=/home/grid/grid_v4/grid_repo/.env
+Environment=GRID_D1_RUN_DIR=/data/grid_v4/d1-forward
+Environment=PYTHONUNBUFFERED=1
+Environment=GRID_PYTHON_RUNTIME=3.14
+UMask=0077
+ExecStart=/bin/sh -c 'R=$$(/usr/bin/readlink -f /data/grid_v4/grid_release) && cd "$$R" && export PYTHONPATH="$$R" \
+    && exec /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.morning_check'
+TimeoutStartSec=30min
+StandardOutput=journal
+StandardError=journal

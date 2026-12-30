@@ -729,7 +729,9 @@ def write_diary_entry(
     Returns:
         dict with date, content, market_moves, active_actors,
         thesis_accuracy, narrative_model, narrative_fallback,
-        generated_at, dry_run.
+        generated_at, dry_run, saved. When the database save fails,
+        ``saved`` is False and ``error`` says so; the generated entry is
+        still returned. A dry run has ``saved`` False and no ``error``.
     """
     if target_date is None:
         target_date = date.today()
@@ -778,6 +780,8 @@ def write_diary_entry(
 
     full_content = "\n".join(content_parts)
     generated_at = datetime.now(timezone.utc)
+    saved = False
+    save_error: str | None = None
 
     if dry_run:
         log.info("Market diary dry-run for {d}: not persisted", d=target_date)
@@ -812,9 +816,12 @@ def write_diary_entry(
                         "gen_at": generated_at,
                     },
                 )
+            saved = True
             log.info("Market diary saved for {d}", d=target_date)
         except Exception as exc:
             log.error("Failed to save market diary: {e}", e=str(exc))
+            # The class only: a database error's text carries the whole entry.
+            save_error = f"The entry was written but not saved to the database ({type(exc).__name__})"
 
         # Also log to the LLM insight archive
         try:
@@ -845,7 +852,10 @@ def write_diary_entry(
         "narrative_fallback": narrative_fallback,
         "generated_at": generated_at.isoformat(),
         "dry_run": dry_run,
+        "saved": saved,
     }
+    if save_error is not None:
+        result["error"] = save_error
 
     return result
 
@@ -1226,3 +1236,5 @@ if __name__ == "__main__":
         target = date.fromisoformat(args.date) if args.date else date.today()
         result = write_diary_entry(eng, target_date=target)
         print(result["content"])
+        if result.get("error"):
+            raise SystemExit(result["error"])

@@ -322,7 +322,7 @@ GRID/
 │   └── ...                        70+ more scripts
 │
 ├── server_log/             (4)   Server log management
-│   ├── git_sink.py                Git-backed log storage
+│   ├── git_sink.py                Local error log (errors.jsonl)
 │   ├── inbox.py                   Log inbox
 │   └── sanitizer.py               Log sanitization
 │

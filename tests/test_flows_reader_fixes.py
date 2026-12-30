@@ -89,7 +89,7 @@ def _dp(report_date, short, total=1000.0, tickers=TICKERS):
 
 @pytest.fixture()
 def detail(monkeypatch):
-    """Call get_sector_detail('Technology') against a fixture engine."""
+    """Compute the 'Technology' detail against a fixture engine and read it back from the handler."""
     from analysis.sector_map import SECTOR_MAP
 
     def off(*_a, **_k):
@@ -106,9 +106,13 @@ def detail(monkeypatch):
 
     def call(engine):
         monkeypatch.setattr(flows, "get_db_engine", lambda: engine)
+        flows._sector_detail_copies.clear()
+        flows._refresh_sector_detail(sector)          # what the background thread runs
         return flows.get_sector_detail(sector, "t")
 
-    return call
+    yield call
+    flows._sector_detail_copies.clear()
+    flows._sector_detail_failed.clear()
 
 
 # ── B: dark pool ─────────────────────────────────────────────────────────

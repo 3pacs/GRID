@@ -1,0 +1,11 @@
+- 2026-12-28 claude, branch `claude/lean-vs-ticket-20261228`, base origin/main 19e73cee7. Source and tests only. Item 3 of the 2026-12-28 likely-case source audit (3pacs/agent-handoffs#9).
+  - Why: `GET /api/v1/conviction/ticker/{ticker}` and the PWA Conviction card fold two answers into one verdict, so a refused ticket hides which way GRID leans.
+  - `api/conviction_split.py` (new, pure): reads a finished `DecisionResponse`. The route adds two fields, `lean` and `ticket_status`; every existing field is unchanged.
+    - `lean`: direction (up, down, unknown) of the ensemble's own call; raw signed support, the ensemble's `strength` with the call's sign, before any adjustment; how many model heads vote each way; failed checks, layers that did not compute and evidence rows without a signed receipt.
+    - `ticket_status`: `ticket_allowed` is true only when the gateway returned a ticket; otherwise one line says why.
+  - `DetailPanel.jsx`: the card shows the lean and the ticket above the verdict, which stays as it was.
+  - Unknown on purpose: `base_probability` (the gateway has no calibrated probability; `confidence` is not one) and `input_age_hours` (the head votes do not carry their signals' times; a track record's `last_updated` and the decision clock are not input ages). Filling either needs `oracle/engine.py` to export it.
+  - Not covered: heads under 0.5 confidence have no edge (GRID #1911), so a call made only of those reads "unknown", with the head counts beside it. Heads the engine drops for too few signals are not reported, so they cannot be listed as missing; the status without gaps is therefore "no known gaps", not "complete". `/top`, `/pair` and `/narrative` are unchanged.
+  - Not changed: gateway, provenance, thresholds, verdicts, tickets, decision records.
+  - Verified: the new API tests run the real route, ensemble, gateway and provenance on the release witness's offline data; ticket on a contract receipt, none otherwise, and all prior fields equal to the decision's own.
+  - Not verified: `npm test` and `npm run build` (no `node_modules` where this was written; the card and its test file ran only against small stand-ins for React and Testing Library), a real browser, and live data.

@@ -37,15 +37,20 @@ jobs:
       WORKDIR: ${{ inputs.workdir }}
       SOURCE_ENV: ${{ inputs.source_env }}
     steps:
+      # Only for scripts/source_grid_env.sh. With source_env off the job needs
+      # nothing from GitHub, as before: use that if this checkout ever fails.
+      - uses: actions/checkout@v7
+        if: ${{ inputs.source_env }}
+        with:
+          persist-credentials: false
+
       - name: Run
         shell: bash
         run: |
           set +e
           echo "----- script -----"; printf '%s\n' "$SCRIPT"; echo "------------------"
           if [ "$SOURCE_ENV" = "true" ]; then
-            for f in /data/grid_v4/grid_release/.env /home/grid/grid_v4/grid_repo/.env /home/grid/grid_v4/grid_repo/grid/.env; do
-              if [ -f "$f" ]; then set -a; . "$f"; set +a; echo "(env sourced from $f)"; break; fi
-            done
+            . "$GITHUB_WORKSPACE/scripts/source_grid_env.sh" || { echo "cannot read scripts/source_grid_env.sh"; exit 2; }
           fi
           cd "$WORKDIR" || { echo "no such workdir: $WORKDIR"; exit 2; }
           printf '%s\n' "$SCRIPT" > /tmp/ops_exec_script.sh

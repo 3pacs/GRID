@@ -105,6 +105,7 @@ from features.per_signal_brier import (  # noqa: F401
     MIN_EFFECTIVE_WEIGHT_SUM,
     SignalScorecard,
     _canonical_horizon,
+    brier_or_none,
     compute_conviction_weight,
     get_signal_scorecard,
 )
@@ -257,12 +258,12 @@ def _row_to_scorecard(
     readable until the first replacement run.
     """
     count = int(row[0] or 0)
-    brier = float(row[1] or 0.0)
+    brier = brier_or_none(row[1])
     ece = float(row[2] or 0.0)
     hits = int(row[3] or 0)
     last_updated = row[4] if len(row) > 4 else None
     hit_rate = (hits / count) if count > 0 else 0.0
-    is_calibrated = count >= MIN_CALIBRATED_SAMPLES
+    is_calibrated = brier is not None and count >= MIN_CALIBRATED_SAMPLES
     conviction = (
         compute_conviction_weight(brier, count)
         if is_calibrated

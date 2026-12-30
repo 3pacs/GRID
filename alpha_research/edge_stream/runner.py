@@ -65,11 +65,11 @@ def _weekdays_between(start: date, end: date) -> int:
     return n
 
 
-def _read(reg: dict, source: BarSource, today: date) -> tuple[dict, date, date]:
+def _read(reg: dict, source: BarSource, today: date, warmup_days: int = WARMUP_DAYS) -> tuple[dict, date, date]:
     start = date.fromisoformat(reg["window"]["start"])
     end = date.fromisoformat(reg["window"]["end"]) if reg["lane"] == "history" else today
     complete = reg["lane"] == "history"  # a history look waits for every session; forward counts what is in
-    bars = {t: source.sessions(t, start - timedelta(days=WARMUP_DAYS), end, require_complete=complete)
+    bars = {t: source.sessions(t, start - timedelta(days=warmup_days), end, require_complete=complete)
             for t in reg["instruments"]}
     return bars, start, end
 
@@ -81,6 +81,34 @@ def _discovery(reg: dict) -> bool:
 
 def _is_event(family) -> bool:
     return getattr(family, "kind", "session") == "event"
+
+
+def _is_daily(family) -> bool:
+    """A daily-signal family: daily closes plus GRID series read at the decision instant."""
+    return getattr(family, "kind", "session") == "daily"
+
+
+def _is_window(family) -> bool:
+    """A session family whose rule also reads the prior ``lookback_sessions`` sessions' minute bars."""
+    return getattr(family, "kind", "session") == "window"
+
+
+def _daily_sources(extras: dict | None) -> tuple:
+    """(daily source, series source) of a daily-signal family, or SourceError."""
+    if not extras or "daily" not in extras or "series" not in extras:
+        raise SourceError("daily-bar and GRID series sources are not configured")
+    why = extras["series"].ready()
+    if why:
+        raise SourceError(why)
+    return extras["daily"], extras["series"]
+
+
+def _sources_ready(family, extras: dict | None) -> None:
+    """Raises SourceError when a multi-day family's sources cannot be read (it is then deferred)."""
+    if _is_event(family):
+        _event_sources(extras)
+    elif _is_daily(family):
+        _daily_sources(extras)
 
 
 def _event_sources(extras: dict | None) -> tuple:
@@ -100,6 +128,10 @@ def forward_progress(reg: dict, source: BarSource, today: date, extras: dict | N
         daily, _ = _event_sources(extras)
         start, end = date.fromisoformat(reg["window"]["start"]), today
         days = [b[0] for b in daily.daily(family.hedge, start, end)]
+    elif _is_daily(family):
+        daily, _ = _daily_sources(extras)
+        start, end = date.fromisoformat(reg["window"]["start"]), today
+        days = [b[0] for b in daily.daily(family.calendar_instrument, start, end)]
     else:
         bars, start, end = _read(reg, source, today)
         days = sorted({d for t, s in bars.items() for d, b in s.items()
@@ -138,6 +170,38 @@ def _event_look(reg_sha: str, reg: dict, family, today: date, extras: dict | Non
             "costs": "policy floor per side on four sides (stock and hedge, in and out) + short carry; "
                      "daily bars carry no bid/ask"}
     return _finish(reg_sha, reg, result, {}, data, trades)
+
+
+def _daily_look(reg_sha: str, reg: dict, family, today: date, extras: dict | None) -> tuple[dict, bytes]:
+    """The look of a daily-signal family: trades from daily closes and GRID series, pooled, one trial."""
+    daily, series = _daily_sources(extras)
+    start = date.fromisoformat(reg["window"]["start"])
+    if reg["lane"] == "history":
+        end = date.fromisoformat(reg["window"]["end"])
+    else:
+        prog = forward_progress(reg, None, today, extras)
+        if not prog["ready"]:
+            raise NotReady(f"{prog['sessions']}/{prog['target']} sessions")
+        end = date.fromisoformat(prog["window_end"])
+    got = family.collect(list(reg["instruments"]), start, end, daily, series)
+    trades = got["trades"]
+    result = {"trial_id": reg["trials"][0]["trial_id"],
+              **judge(trades, reg["alpha_trial"], reg["directional"], discovery=_discovery(reg))}
+    per_instrument = {
+        t: {k: v for k, v in judge([x for x in trades if x["instrument"] == t], reg["alpha_trial"],
+                                   reg["directional"]).items() if k not in ("bootstrap_b", "bootstrap_seed")}
+        for t in reg["instruments"]
+    }
+    for v in per_instrument.values():
+        v["role"] = "descriptive only (the registered trial is pooled)"
+    data = {"source": f"{type(daily).__name__} + {type(series).__name__}",
+            "manifest_sha256": sha256_bytes(P.canonical_bytes(got["used"])),
+            "window_start": start.isoformat(), "window_end": end.isoformat(),
+            "sessions_in_window": sum(1 for d in got["sessions"] if start.isoformat() <= d < end.isoformat()),
+            "sessions_skipped": got["skipped"],
+            "resampling_unit": "ISO week of entry (the 'sessions' count of the trial is weeks)",
+            "costs": "policy floor per side, in and out, + short carry on short trades; daily bars carry no bid/ask"}
+    return _finish(reg_sha, reg, result, per_instrument, data, trades)
 
 
 def _check_code(reg: dict):
@@ -183,7 +247,10 @@ def compute_look(reg_sha: str, reg: dict, source: BarSource, today: date,
     family = _check_code(reg)
     if _is_event(family):
         return _event_look(reg_sha, reg, family, today, extras)
-    bars, start, end = _read(reg, source, today)
+    if _is_daily(family):
+        return _daily_look(reg_sha, reg, family, today, extras)
+    window = _is_window(family)
+    bars, start, end = _read(reg, source, today, family.warmup_days if window else WARMUP_DAYS)
     window_end = end.isoformat()
     if reg["lane"] == "forward":
         prog = forward_progress(reg, source, today)
@@ -202,9 +269,17 @@ def compute_look(reg_sha: str, reg: dict, source: BarSource, today: date,
             if (date.fromisoformat(day) - date.fromisoformat(prev)).days > MAX_GAP_DAYS:
                 n_skip += 1
                 continue
-            used[t][prev] = bars[t][prev]
-            used[t][day] = bars[t][day]
-            trade = family.session_trade(bars[t][prev], bars[t][day], t, day)
+            if window:
+                # the prior sessions the rule reads (oldest first): only days before this one
+                back = days[max(0, i - family.lookback_sessions):i]
+                for d in back:
+                    used[t][d] = bars[t][d]
+                used[t][day] = bars[t][day]
+                trade = family.window_trade([bars[t][d] for d in back], bars[t][day], t, day)
+            else:
+                used[t][prev] = bars[t][prev]
+                used[t][day] = bars[t][day]
+                trade = family.session_trade(bars[t][prev], bars[t][day], t, day)
             if trade is None:
                 n_skip += 1
             else:
@@ -475,11 +550,11 @@ def run_cycle(ledger, source: BarSource, data_dir: str | Path, *, now: datetime 
                     continue
                 if only_family and item["family"] != only_family:
                     continue
-                if _is_event(FAMILIES[item["family"]]):
+                if _is_event(FAMILIES[item["family"]]) or _is_daily(FAMILIES[item["family"]]):
                     # sealed only when its sources can be read: a registration that could never
                     # look would be abandoned with its alpha and window spent
                     try:
-                        _event_sources(extras)
+                        _sources_ready(FAMILIES[item["family"]], extras)
                     except SourceError as exc:
                         summary["deferred"].append({"family": item["family"], "group": item["group"],
                                                     "reason": str(exc)})
@@ -527,6 +602,18 @@ def preflight(prop: dict, source: BarSource, today: date, extras: dict | None = 
         return {"sessions": len(sessions), "instruments": len(prop["instruments"]), "left_out": len(left_out),
                 "left_out_tickers": left_out, "events_in_window": n_events,
                 "accepted_hour_et": dict(sorted(hours.items()))}
+    if _is_daily(family):
+        daily, series = _daily_sources(extras)
+        start = date.fromisoformat(prop["window"]["start"])
+        end = date.fromisoformat(prop["window"]["end"]) if prop["window"].get("end") else today
+        sessions = [b[0] for b in daily.daily(family.calendar_instrument, start, end)]
+        newest = {}
+        for t in prop["instruments"]:
+            for sid, src in family.series_for(t):
+                got = series.known(sid, src, start - timedelta(days=family.series_lookback_days),
+                                   family.cutoff(today.isoformat()))
+                newest[sid] = got[-1][0] if got else None
+        return {"sessions": len(sessions), "series_newest_known": dict(sorted(newest.items()))}
     bars, start, _ = _read(prop, source, today)
     return {t: sum(1 for d, b in s.items() if d >= start.isoformat() and family.needed(b)) for t, s in bars.items()}
 

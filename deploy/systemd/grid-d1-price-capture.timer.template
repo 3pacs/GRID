@@ -1,0 +1,20 @@
+# TEMPLATE — NOT INSTALLED. See grid-d1-price-capture.service.template and docs/research/d1-forward-timers-v0.md.
+# 18:10 and 19:20 New York time, Monday to Friday; the service's ExecCondition skips a weekday that is not a regular
+# session. 18:10 is after 18:00, when GRID treats a session's Tiingo bar as published; 19:20 stores the closes the
+# first run could not. A run takes about 40-60 minutes (#1699 note 1), so the 18:10 run normally ends before 19:20;
+# if it has not, systemd drops the 19:20 trigger, and the next scheduled run retries every missing bar.
+# Persistent=false, deliberately: a catch-up fired at boot would pass --scheduled at a time nobody scheduled, and a
+# catch-up after 20:00 would become a session's maturing capture (rule 7). A missed run is on record as missing,
+# and the next scheduled run asks again for every bar not yet stored.
+[Unit]
+Description=GRID forward D1 price capture at 18:10 and 19:20 ET on sessions
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 18:10:00 America/New_York
+OnCalendar=Mon..Fri *-*-* 19:20:00 America/New_York
+AccuracySec=1s
+Persistent=false
+Unit=grid-d1-price-capture.service
+
+[Install]
+WantedBy=timers.target

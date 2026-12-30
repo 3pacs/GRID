@@ -18,6 +18,7 @@ from api.dependencies import get_db_engine
 from api.precompute_serving import serve_precomputed
 from ingestion.market_calendar import is_market_open, trading_days_between
 from store.pit import PITStore
+from store.trade_series import is_trade_value, load_trade_history
 from utils.ttl_cache import TTLCache
 
 router = APIRouter(tags=["intelligence"])
@@ -715,11 +716,35 @@ _DASHBOARD_CACHE_TTL = 600  # 10 minutes
 _dashboard_cache: TTLCache = TTLCache(ttl=_DASHBOARD_CACHE_TTL, max_size=10)
 
 
+def _measured_trust_scores(sources: list[dict]) -> list[float]:
+    """Trust scores backed by at least one graded outcome, in list order.
+
+    ``intelligence.trust_scorer`` gives every source a numeric prior even when
+    it has no hits and no misses, and the cache can hold a score without
+    counts. Neither is a measurement. A measured score of 0.0 is kept.
+    """
+    measured: list[float] = []
+    for src in sources:
+        score = src.get("trust_score")
+        if score is None:
+            continue
+        try:
+            graded = int(src.get("hit_count")) + int(src.get("miss_count"))
+        except (TypeError, ValueError):
+            continue
+        if graded > 0:
+            measured.append(float(score))
+    return measured
+
+
 def _build_dashboard_snapshot() -> dict[str, Any]:
     """Assemble a unified intelligence snapshot from all subsystems.
 
     Calls each intelligence module, catches failures individually so
-    partial data is still returned, and computes an overall confidence.
+    partial data is still returned, and computes an overall confidence
+    from the subsystems that measured something. When none did,
+    ``overall_confidence`` is ``None`` and ``overall_confidence_reason``
+    says why; the reason is ``None`` whenever there is a figure.
     """
     from datetime import datetime, timezone
 
@@ -730,7 +755,8 @@ def _build_dashboard_snapshot() -> dict[str, Any]:
         "cross_ref": {"red_flags": [], "total_checks": 0},
         "source_audit": {"discrepancies": [], "single_points_of_failure": 0},
         "postmortems": {"recent_failures": [], "lessons": ""},
-        "overall_confidence": 0.5,
+        "overall_confidence": None,
+        "overall_confidence_reason": None,
         "narrative": "",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "errors": [],
@@ -769,10 +795,14 @@ def _build_dashboard_snapshot() -> dict[str, Any]:
             "total_tracked": len(all_sources),
         }
 
-        # Confidence contribution: high if many sources, strong convergence
-        if all_sources:
-            avg_trust = sum(s.get("trust_score", 0.5) for s in top_5) / len(top_5) if top_5 else 0.5
-            confidence_components.append(avg_trust)
+        # Confidence contribution: high if many sources, strong convergence.
+        # Only measured trust counts: a score with no graded outcomes
+        # (hit_count + miss_count == 0, or counts missing) is the scorer's
+        # prior, not a measurement. Filter the whole ranked list before
+        # taking five, so highly ranked priors cannot push measured rows out.
+        scores = _measured_trust_scores(all_sources)[:5]
+        if scores:
+            confidence_components.append(sum(scores) / len(scores))
         if convergence:
             confidence_components.append(min(0.9, 0.5 + 0.1 * len(convergence)))
     except Exception as exc:
@@ -842,9 +872,10 @@ def _build_dashboard_snapshot() -> dict[str, Any]:
             "summary": getattr(report, "summary", {}),
         }
 
-        # More red flags = lower confidence
-        flag_ratio = len(report.red_flags) / max(len(report.checks), 1)
-        confidence_components.append(max(0.2, 1.0 - flag_ratio * 2))
+        # More red flags = lower confidence. No checks is not a clean sheet.
+        if report.checks:
+            flag_ratio = len(report.red_flags) / len(report.checks)
+            confidence_components.append(max(0.2, 1.0 - flag_ratio * 2))
     except Exception as exc:
         log.warning("Dashboard: cross-ref module failed: {e}", e=str(exc))
         snapshot["errors"].append(f"cross_ref: {exc}")
@@ -867,7 +898,9 @@ def _build_dashboard_snapshot() -> dict[str, Any]:
             confidence_components.append(0.4)
         elif disc_count > 0:
             confidence_components.append(0.7)
-        else:
+        elif audit.get("recent_accuracy"):
+            # Sources were compared in the last day and none disagreed. With no
+            # comparison (or a failed read) there is nothing to be sure about.
             confidence_components.append(0.85)
     except Exception as exc:
         log.warning("Dashboard: source audit failed: {e}", e=str(exc))
@@ -907,13 +940,21 @@ def _build_dashboard_snapshot() -> dict[str, Any]:
             sum(confidence_components) / len(confidence_components), 3
         )
     else:
-        snapshot["overall_confidence"] = 0.5
+        failed = [e.split(":", 1)[0] for e in snapshot["errors"]]
+        snapshot["overall_confidence_reason"] = (
+            "no trust scores, lever events, cross-reference checks or source audits to score"
+            + (f" (failed: {', '.join(failed)})" if failed else "")
+        )
 
     # ── Narrative ────────────────────────────────────────────────────
     try:
         narrative_parts = []
         conf = snapshot["overall_confidence"]
-        if conf >= 0.7:
+        if conf is None:
+            narrative_parts.append(
+                f"System confidence was not measured: {snapshot['overall_confidence_reason']}."
+            )
+        elif conf >= 0.7:
             narrative_parts.append(
                 f"System confidence is HIGH at {conf:.0%}."
             )
@@ -977,9 +1018,14 @@ def get_globe_data(
     return serve_precomputed("intelligence.globe", {})
 
 
-# source_catalog names of the pullers that write bilateral trade series
-# (ingestion/trade/comtrade.py, ingestion/trade/cepii.py).
-GLOBE_TRADE_SOURCES = ("Comtrade", "CEPII_BACI")
+# (seller, buyer) -> the series that measures it (``ingestion/trade/comtrade.py``).
+# By name, not by matching country codes inside ids: "in" matches "china", which
+# put the US-China value on the US-India arc. One direction per series: the older
+# ``us_china_bilateral`` holds either, and doesn't always say which.
+GLOBE_TRADE_SERIES = {("USA", "CHN"): "us_china_exports", ("CHN", "USA"): "us_china_imports"}
+# The values are yearly, dated January 1 of their year, and a year is published
+# during the next one. So in December the newest can be nearly two years back.
+GLOBE_TRADE_MAX_AGE = timedelta(days=3 * 365)
 
 # Hotspots come from the cross-reference checks Hermes persists every 4 h.
 # Older than this, the globe recomputes the checks (without the narrative).
@@ -993,7 +1039,6 @@ def _build_globe_data() -> dict[str, Any]:
     engine = get_db_engine()
     today = dt_date.today()
     one_month_ago = today - timedelta(days=30)
-    one_year_ago = today - timedelta(days=365)
 
     countries: list[dict[str, Any]] = []
     flows: list[dict[str, Any]] = []
@@ -1008,29 +1053,29 @@ def _build_globe_data() -> dict[str, Any]:
     # ── Country definitions with data series mappings ──
     COUNTRY_CONFIG = [
         {"id": "USA", "name": "United States", "gdp_series": "INDPRO", "fx_series": "DX-Y.NYB",
-         "lights_series": None, "trade_prefix": "US"},
+         "lights_series": None},
         {"id": "CHN", "name": "China", "gdp_series": "china_gdp_real_imf", "fx_series": "USDCNY",
-         "lights_series": "viirs_china_lights", "trade_prefix": "CN"},
+         "lights_series": "viirs_china_lights"},
         {"id": "JPN", "name": "Japan", "gdp_series": "japan_gdp_real_oecd", "fx_series": "USDJPY",
-         "lights_series": "viirs_japan_lights", "trade_prefix": "JP"},
+         "lights_series": "viirs_japan_lights"},
         {"id": "DEU", "name": "Germany", "gdp_series": "germany_gdp_real_oecd", "fx_series": "EURUSD",
-         "lights_series": "viirs_germany_lights", "trade_prefix": "DE"},
+         "lights_series": "viirs_germany_lights"},
         {"id": "GBR", "name": "United Kingdom", "gdp_series": "uk_gdp_real_oecd", "fx_series": "GBPUSD",
-         "lights_series": "viirs_uk_lights", "trade_prefix": "GB"},
+         "lights_series": "viirs_uk_lights"},
         {"id": "FRA", "name": "France", "gdp_series": "france_gdp_real_oecd", "fx_series": "EURUSD",
-         "lights_series": "viirs_france_lights", "trade_prefix": "FR"},
+         "lights_series": "viirs_france_lights"},
         {"id": "IND", "name": "India", "gdp_series": "india_gdp_real_imf", "fx_series": "USDINR",
-         "lights_series": "viirs_india_lights", "trade_prefix": "IN"},
+         "lights_series": "viirs_india_lights"},
         {"id": "BRA", "name": "Brazil", "gdp_series": "brazil_gdp_real_imf", "fx_series": "USDBRL",
-         "lights_series": "viirs_brazil_lights", "trade_prefix": "BR"},
+         "lights_series": "viirs_brazil_lights"},
         {"id": "KOR", "name": "South Korea", "gdp_series": "korea_gdp_real_oecd", "fx_series": "USDKRW",
-         "lights_series": "viirs_korea_lights", "trade_prefix": "KR"},
+         "lights_series": "viirs_korea_lights"},
         {"id": "AUS", "name": "Australia", "gdp_series": "australia_gdp_real_oecd", "fx_series": "AUDUSD",
-         "lights_series": None, "trade_prefix": "AU"},
+         "lights_series": None},
         {"id": "CAN", "name": "Canada", "gdp_series": "canada_gdp_real_oecd", "fx_series": "USDCAD",
-         "lights_series": None, "trade_prefix": "CA"},
+         "lights_series": None},
         {"id": "MEX", "name": "Mexico", "gdp_series": "mexico_gdp_real_imf", "fx_series": "USDMXN",
-         "lights_series": None, "trade_prefix": "MX"},
+         "lights_series": None},
     ]
 
     # ── Batch-fetch all series values in 2 queries instead of 72+ ──
@@ -1147,92 +1192,41 @@ def _build_globe_data() -> dict[str, Any]:
                 "night_lights_change": None, "activity_score": None,
             })
 
-    # ── Trade & capital flows from Comtrade bilateral data ──
-    TRADE_PAIRS = [
-        ("USA", "CHN"), ("USA", "JPN"), ("USA", "DEU"), ("USA", "MEX"),
-        ("USA", "CAN"), ("USA", "KOR"), ("USA", "GBR"), ("USA", "IND"),
-        ("CHN", "JPN"), ("CHN", "KOR"), ("CHN", "DEU"), ("CHN", "AUS"),
-        ("DEU", "FRA"), ("JPN", "KOR"), ("GBR", "DEU"),
-    ]
-
-    id_to_prefix = {cfg["id"]: cfg["trade_prefix"] for cfg in COUNTRY_CONFIG}
-
+    # ── Trade flows from Comtrade bilateral data ──
+    # Measured pairs only. No other pair has a stored series, and no source of
+    # bilateral capital flows is loaded; ``flows_unavailable`` says so.
+    flows_unavailable: dict[str, str | None] = {
+        "trade": None,
+        "capital": "no bilateral capital-flow source is loaded",
+    }
     try:
-        from sqlalchemy import text as sqla_text
-        with engine.connect() as conn:
-            # Bilateral *trade* series only, found through their sources.
-            # ``series_id LIKE '%bilateral%'`` over all of raw_series was a
-            # parallel seq scan (>90 s on grid-svr, 2026-11-06) and also
-            # matched non-trade series (GDELT bilateral tension). Two indexed
-            # reads instead: the trade sources' series ids, then their rows.
-            src_ids = [r[0] for r in conn.execute(sqla_text(
-                "SELECT id FROM source_catalog WHERE name = ANY(:names)"
-            ), {"names": list(GLOBE_TRADE_SOURCES)}).fetchall()]
-            trade_ids = [r[0] for r in conn.execute(sqla_text(
-                "SELECT DISTINCT series_id FROM raw_series "
-                "WHERE source_id = ANY(:src) AND series_id LIKE :pattern"
-            ), {"src": src_ids, "pattern": "%bilateral%"}).fetchall()] if src_ids else []
-            trade_rows = conn.execute(sqla_text(
-                "SELECT series_id, value, obs_date FROM raw_series "
-                "WHERE series_id = ANY(:ids) AND pull_status = 'SUCCESS' "
-                "AND obs_date >= :d ORDER BY obs_date DESC"
-            ), {"ids": trade_ids, "d": one_year_ago}).fetchall() if trade_ids else []
-
-            series_vals: dict[str, list] = {}
-            for row in trade_rows:
-                sid = row[0]
-                if sid not in series_vals:
-                    series_vals[sid] = []
-                series_vals[sid].append((float(row[1]), row[2]))
-
-        for from_id, to_id in TRADE_PAIRS:
-            fp = id_to_prefix.get(from_id, "")
-            tp = id_to_prefix.get(to_id, "")
-
-            volume = None
-            change_1y = None
-            for sid, vals in series_vals.items():
-                if fp.lower() in sid.lower() and tp.lower() in sid.lower():
-                    if vals:
-                        volume = vals[0][0]
-                        if len(vals) >= 12:
-                            change_1y = _pct_change(vals[0][0], vals[-1][0])
-                    break
-
-            direction = "surplus"
-            if volume is not None and volume < 0:
-                direction = "deficit"
-                volume = abs(volume)
-
+        # The named series only. ``series_id LIKE '%bilateral%'`` over all of
+        # raw_series was a parallel seq scan (>90 s on grid-svr, 2026-11-06) and
+        # also matched non-trade series (GDELT bilateral tension).
+        for (from_id, to_id), sid in GLOBE_TRADE_SERIES.items():
+            history = load_trade_history(engine, sid, today - GLOBE_TRADE_MAX_AGE)
+            if not history:
+                continue
+            obs_date, volume = history[-1]
+            if not is_trade_value(volume):
+                # Said, not replaced by an older year that happens to look fine.
+                log.warning("Globe: newest {s} value ({d}) is not usable: {v}", s=sid, d=obs_date, v=volume)
+                continue
             flows.append({
                 "from": from_id,
                 "to": to_id,
                 "type": "trade",
-                "volume": volume or 50_000_000_000,
-                "direction": direction,
-                "change_1y": change_1y,
-            })
-    except Exception as exc:
-        log.debug("Globe trade flows failed: {e}", e=str(exc))
-        for from_id, to_id in TRADE_PAIRS:
-            flows.append({
-                "from": from_id, "to": to_id, "type": "trade",
-                "volume": 50_000_000_000, "direction": "surplus",
+                "volume": volume,
+                # What ``from`` sold to ``to`` that year. One arc holds no balance.
+                "direction": None,
                 "change_1y": None,
+                "as_of": obs_date.isoformat(),
             })
-
-    CAPITAL_PAIRS = [
-        ("JPN", "USA", 200_000_000_000), ("CHN", "USA", 150_000_000_000),
-        ("DEU", "USA", 80_000_000_000), ("GBR", "USA", 60_000_000_000),
-        ("USA", "IND", 40_000_000_000), ("USA", "BRA", 25_000_000_000),
-        ("KOR", "USA", 30_000_000_000), ("AUS", "USA", 20_000_000_000),
-    ]
-    for from_id, to_id, est_vol in CAPITAL_PAIRS:
-        flows.append({
-            "from": from_id, "to": to_id, "type": "capital",
-            "volume": est_vol, "direction": "inflow",
-            "change_1y": None,
-        })
+        if not flows:
+            flows_unavailable["trade"] = "no usable bilateral trade value from the last three years"
+    except Exception as exc:
+        log.warning("Globe trade flows failed: {e}", e=str(exc))
+        flows_unavailable["trade"] = "the stored trade data could not be read"
 
     # ── Cross-reference hotspots ──
     try:
@@ -1279,6 +1273,7 @@ def _build_globe_data() -> dict[str, Any]:
     return {
         "countries": countries,
         "flows": flows,
+        "flows_unavailable": flows_unavailable,
         "hotspots": hotspots,
         "fx_map": fx_map,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -1319,7 +1314,8 @@ async def get_intelligence_dashboard(
             "cross_ref": {"red_flags": [], "total_checks": 0},
             "source_audit": {"discrepancies": [], "single_points_of_failure": 0},
             "postmortems": {"recent_failures": [], "lessons": ""},
-            "overall_confidence": 0.5,
+            "overall_confidence": None,
+            "overall_confidence_reason": "dashboard build failed",
             "narrative": f"Dashboard build error: {exc}",
             "generated_at": None,
             "error": str(exc),

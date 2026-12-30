@@ -33,7 +33,9 @@ from sqlalchemy.engine.url import make_url
 
 pytestmark = pytest.mark.xdist_group("postgres")
 
-_FUTURE = date(2026, 12, 31)
+# Relative to today, like _PAST: a fixed date stops being in the future once the
+# clock reaches it, and then every test here fails against correct readers.
+_FUTURE = date.today() + timedelta(days=30)
 _PAST = date.today() - timedelta(days=2)
 
 # Set by a dedicated CI step (see .github/workflows/test.yml, "Future-dated
@@ -253,6 +255,21 @@ def test_flow_thesis_dealer_gamma_state_ignores_future_row(guard_engine):
 
     result = _get_dealer_gamma_state(guard_engine)
     assert result["value"] == pytest.approx(0.5)
+
+
+def test_flow_thesis_vanna_charm_state_ignores_future_row(guard_engine):
+    from analysis.flow_thesis_data import _get_vanna_charm_state
+
+    with guard_engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO options_daily_signals (ticker, signal_date, max_pain, spot_price) VALUES "
+                 "('SPY', :future, 1.0, 999.0), ('SPY', :past, 590.0, 600.0)"),
+            {"future": _FUTURE, "past": _PAST},
+        )
+
+    result = _get_vanna_charm_state(guard_engine)
+    assert result["value"] == pytest.approx(1.67)
+    assert result["as_of"] == _PAST.isoformat()
 
 
 # ── analysis/flow_aggregator.py — compute_flow_momentum ─────────────────────

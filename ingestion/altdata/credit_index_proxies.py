@@ -30,6 +30,19 @@ the **IG → HY OAS basis** (HY OAS minus IG OAS) — which often leads the real
 CDS basis by days because dealer hedging compresses the cash-bond term
 structure first.
 
+Second gap: **no Euro investment-grade OAS series is pulled.** The series
+stored under the key ``euro_ig_oas`` is the ICE BofA EMEA Emerging Markets
+Corporate Plus Index OAS, an emerging-markets corporate index for Europe,
+the Middle East and Africa. It is not a Euro investment-grade index
+and is not used as one: the ``cat_13_euro_at1`` HY-minus-IG basis is
+**unavailable** (``BASIS_UNAVAILABLE``, ``ig_hy_basis_unavailable``) and no
+row is written for it. The key itself is kept because it is part of
+``raw_series.series_id`` for rows already stored; ``MISLABELLED_SERIES``
+records what the series is and every new row carries that in its payload.
+Rows stored under ``credit_proxy:cat_13_euro_at1:ig_hy_basis_bp`` before this
+correction were computed against that series and are not a Euro HY-minus-IG
+basis.
+
 Three proxy groups, ten FRED series total. Every series id below is a
 public ICE BofA OAS / yield series that FRED publishes daily (free, no
 licence restriction):
@@ -42,7 +55,10 @@ licence restriction):
     cat_13_euro_at1:
         euro_hy_oas    BAMLHE00EHYIOAS         Euro HY OAS — proxy for AT1
         euro_hy_yield  BAMLHE00EHYIEY          Euro HY yield level
-        euro_ig_oas    BAMLEMRECRPIEMEAOAS     EMEA EM Corporate Plus (basis leg)
+        euro_ig_oas    BAMLEMRECRPIEMEAOAS     ICE BofA EMEA Emerging Markets
+                                               Corporate Plus Index OAS. NOT a
+                                               Euro IG series; legacy stored
+                                               key, see MISLABELLED_SERIES
 
     cat_42_cdx_itraxx:
         us_bbb_oas      BAMLC0A4CBBB    US BBB — CDX IG proxy
@@ -55,7 +71,9 @@ Output namespace contract for ``raw_series``:
     credit_proxy:<group>:<series_label>          (one per pulled series)
     credit_proxy:<group>:ig_hy_basis_bp          (composite, computed when
                                                    both IG and HY legs exist
-                                                   for the same date)
+                                                   for the same date; never
+                                                   for a group listed in
+                                                   BASIS_UNAVAILABLE)
 """
 
 from __future__ import annotations
@@ -74,6 +92,7 @@ from ingestion.base import (
     log_fred_series_failure,
     retry_on_failure,
 )
+from store.availability import unavailable
 
 
 # ---------------------------------------------------------------------------
@@ -95,6 +114,8 @@ PROXY_SERIES: dict[str, dict[str, str]] = {
         # Best public proxy for iBoxx EUR CoCo / European bank AT1
         "euro_hy_oas": "BAMLHE00EHYIOAS",
         "euro_hy_yield": "BAMLHE00EHYIEY",
+        # Legacy stored key. The series is NOT a Euro investment-grade index:
+        # see MISLABELLED_SERIES below.
         "euro_ig_oas": "BAMLEMRECRPIEMEAOAS",
     },
     "cat_42_cdx_itraxx": {
@@ -115,9 +136,10 @@ PROXY_CORRELATION_NOTES: dict[str, str] = {
     ),
     "cat_13_euro_at1": (
         "BAMLHE00EHYIOAS correlates ~0.86 with iBoxx EUR CoCo / Euro bank "
-        "AT1 OAS on weekly moves (ICE Euro HY methodology, 2024). The Euro "
-        "HY-IG basis is the closest public analogue to the iTraxx Senior "
-        "Financials cash-CDS basis."
+        "AT1 OAS on weekly moves (ICE Euro HY methodology, 2024). No Euro "
+        "investment-grade OAS series is pulled, so the Euro HY-IG basis is "
+        "unavailable; the series stored under euro_ig_oas is the ICE BofA "
+        "EMEA Emerging Markets Corporate Plus Index OAS."
     ),
     "cat_42_cdx_itraxx": (
         "BAMLC0A4CBBB ↔ CDX NA IG ρ ~0.89, BAMLH0A1HYBB ↔ CDX NA HY ρ ~0.91 "
@@ -137,6 +159,40 @@ _PROXY_TARGETS: dict[str, str] = {
 }
 
 
+# Stored keys that say something the series is not, keyed by
+# ``(group, series_label)``. The key is part of ``raw_series.series_id`` for
+# rows already written, so it is kept; this map says what the series is.
+# ``series_title`` is the publisher's own title for the FRED id. A series
+# listed here is not a proxy for its group's target, is never a basis leg,
+# and each row written for it carries these three fields in ``raw_payload``.
+MISLABELLED_SERIES: dict[tuple[str, str], dict[str, str]] = {
+    ("cat_13_euro_at1", "euro_ig_oas"): {
+        "series_title": (
+            "ICE BofA EMEA Emerging Markets Corporate Plus Index "
+            "Option-Adjusted Spread"
+        ),
+        "accurate_label": "emea_em_corp_plus_oas",
+        "label_note": (
+            "The stored key says euro_ig_oas. The series is an emerging-"
+            "markets corporate index for Europe, the Middle East and Africa, "
+            "not a Euro investment-grade index. It is not a proxy for the "
+            "group's target and is not used as an IG leg."
+        ),
+    },
+}
+
+
+# Groups whose HY-minus-IG basis cannot be computed from the series this
+# module pulls, with the reason. No basis row is written for these groups.
+BASIS_UNAVAILABLE: dict[str, str] = {
+    "cat_13_euro_at1": (
+        "no Euro investment-grade OAS series is pulled: the series stored "
+        "under euro_ig_oas is the ICE BofA EMEA Emerging Markets Corporate "
+        "Plus Index OAS, so a Euro HY-minus-IG basis has no IG leg"
+    ),
+}
+
+
 # ---------------------------------------------------------------------------
 # Dataclasses
 # ---------------------------------------------------------------------------
@@ -146,9 +202,10 @@ _PROXY_TARGETS: dict[str, str] = {
 class CreditProxySnapshot:
     """One observation of a public-data credit proxy series.
 
-    Every snapshot is, by construction, a proxy — we never publish the
-    actual gated Markit/S&P index levels here. ``proxy_target`` names the
-    paywalled series this row is standing in for.
+    We never publish the actual gated Markit/S&P index levels here.
+    ``proxy_target`` names the paywalled series this row is standing in
+    for. A series listed in ``MISLABELLED_SERIES`` stands in for nothing:
+    its snapshots have ``is_proxy=False`` and ``proxy_target=None``.
     """
 
     date: date
@@ -156,7 +213,7 @@ class CreditProxySnapshot:
     series_label: str
     value: float
     is_proxy: bool
-    proxy_target: str
+    proxy_target: str | None
 
 
 @dataclass(frozen=True)
@@ -194,6 +251,25 @@ def compute_ig_hy_basis(
     if ig_oas is None or hy_oas is None:
         return None
     return float(hy_oas) - float(ig_oas)
+
+
+def ig_hy_basis_unavailable(group: str) -> dict[str, Any] | None:
+    """Return the unavailable payload for a group with no computable basis.
+
+    ``None`` means the group is not listed in ``BASIS_UNAVAILABLE`` (its
+    basis is computed where both legs exist). Otherwise the payload follows
+    ``store.availability.unavailable``: ``available`` False, ``status``
+    ``"unavailable"``, the reason, ``as_of`` None and ``ig_hy_basis_bp``
+    None. It is never a number.
+    """
+    reason = BASIS_UNAVAILABLE.get(group)
+    if reason is None:
+        return None
+    return unavailable(
+        reason,
+        source=f"credit_proxy:{group}:ig_hy_basis_bp",
+        ig_hy_basis_bp=None,
+    )
 
 
 def _safe_parse_value(raw: Any) -> float | None:
@@ -236,6 +312,8 @@ class CreditIndexProxiesPuller(BasePuller):
     ``credit_proxy:<group>:<series_label>`` and materialises an
     IG→HY basis composite under
     ``credit_proxy:<group>:ig_hy_basis_bp`` whenever both legs exist.
+    A group listed in ``BASIS_UNAVAILABLE`` gets no basis row; the result
+    of ``save_to_db`` reports it as unavailable with the reason.
     """
 
     SOURCE_NAME: str = "credit_index_proxies"
@@ -325,6 +403,8 @@ class CreditIndexProxiesPuller(BasePuller):
         snapshots: list[CreditProxySnapshot] = []
 
         for label, fred_id in PROXY_SERIES[group].items():
+            # A mislabelled legacy key stands in for nothing.
+            is_proxy = (group, label) not in MISLABELLED_SERIES
             try:
                 observations = self._fetch_fred_series(fred_id, start_date)
             except Exception as exc:  # noqa: BLE001 — partial-failure contract
@@ -347,8 +427,8 @@ class CreditIndexProxiesPuller(BasePuller):
                         group=group,
                         series_label=label,
                         value=value,
-                        is_proxy=True,
-                        proxy_target=proxy_target,
+                        is_proxy=is_proxy,
+                        proxy_target=proxy_target if is_proxy else None,
                     )
                 )
 
@@ -401,12 +481,16 @@ class CreditIndexProxiesPuller(BasePuller):
         Returns ``(ig_label, hy_label)`` or None if the group lacks the
         right pair of legs. Each group has its own naming, so this is the
         single place that knows which proxy is "IG" and which is "HY".
+
+        ``cat_13_euro_at1`` has no pair: the key ``euro_ig_oas`` is not a
+        Euro investment-grade series (``MISLABELLED_SERIES``), so it is
+        never returned as an IG leg.
         """
+        if group in BASIS_UNAVAILABLE:
+            return None
         labels = set(PROXY_SERIES.get(group, {}).keys())
         if {"em_ig_oas", "em_hy_oas"} <= labels:
             return ("em_ig_oas", "em_hy_oas")
-        if {"euro_ig_oas", "euro_hy_oas"} <= labels:
-            return ("euro_ig_oas", "euro_hy_oas")
         if {"us_bbb_oas", "us_hy_bb_oas"} <= labels:
             return ("us_bbb_oas", "us_hy_bb_oas")
         return None
@@ -421,7 +505,8 @@ class CreditIndexProxiesPuller(BasePuller):
 
         Only emits a row where BOTH the IG leg and HY leg exist for the
         same date. Returns a dict mapping group → basis rows inserted for
-        that group.
+        that group. A group without an IG/HY pair gets no row at all: an
+        unavailable basis is reported, not stored.
         """
         per_group_basis: dict[str, int] = {g: 0 for g in PROXY_SERIES}
 
@@ -481,12 +566,20 @@ class CreditIndexProxiesPuller(BasePuller):
 
         Returns:
             Result dict with keys: ``inserted`` (int total),
-            ``groups`` (per-group inserted counts).
+            ``groups`` (per-group inserted counts) and
+            ``basis_unavailable`` (group → unavailable payload for every
+            group whose basis is not computed).
         """
+        basis_unavailable = {
+            g: ig_hy_basis_unavailable(g)
+            for g in PROXY_SERIES
+            if g in BASIS_UNAVAILABLE
+        }
         if not snapshots:
             return {
                 "inserted": 0,
                 "groups": {g: 0 for g in PROXY_SERIES},
+                "basis_unavailable": basis_unavailable,
             }
 
         per_group_count: dict[str, int] = {g: 0 for g in PROXY_SERIES}
@@ -520,6 +613,11 @@ class CreditIndexProxiesPuller(BasePuller):
                         "proxy_target": s.proxy_target,
                         "group": s.group,
                         "series_label": s.series_label,
+                        # What the series is, when its stored key says
+                        # something else.
+                        **MISLABELLED_SERIES.get(
+                            (s.group, s.series_label), {}
+                        ),
                     },
                 )
                 # Track so a duplicate inside the same batch is also skipped.
@@ -534,9 +632,17 @@ class CreditIndexProxiesPuller(BasePuller):
                 per_group_count[group] += n
                 total_inserted += n
 
+        for group, payload in basis_unavailable.items():
+            log.info(
+                "credit_index_proxies: {g} ig_hy_basis_bp unavailable: {r}",
+                g=group,
+                r=payload["reason"],
+            )
+
         return {
             "inserted": total_inserted,
             "groups": per_group_count,
+            "basis_unavailable": basis_unavailable,
         }
 
 
@@ -553,6 +659,8 @@ def run_credit_index_proxies_puller(engine: Engine) -> dict[str, Any]:
             fetched: total snapshots returned by ``pull()``.
             inserted: total rows persisted by ``save_to_db()``.
             groups: per-group inserted row counts.
+            basis_unavailable: group → unavailable payload for every group
+                whose HY-minus-IG basis is not computed.
     """
     try:
         from config import settings  # local import: keep module import cheap
@@ -571,6 +679,7 @@ def run_credit_index_proxies_puller(engine: Engine) -> dict[str, Any]:
         "fetched": len(snapshots),
         "inserted": result["inserted"],
         "groups": result["groups"],
+        "basis_unavailable": result["basis_unavailable"],
     }
 
 

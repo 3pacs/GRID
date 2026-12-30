@@ -126,6 +126,15 @@ class Settings(BaseSettings):
     # SECFTDPuller fails closed with a clear error if this is unset rather
     # than silently sending an unidentified request.
     SEC_USER_AGENT: str = ""
+    # Forward-D1 producers (GRID #1129; docs/research/d1-forward-producers-v0.md).
+    # They write the insert-only D1 stores as the restricted role grid_d1_writer
+    # (SELECT, INSERT only), on the same host, port and database as DB_*. The
+    # operator sets its password; empty = every D1 producer refuses to start.
+    GRID_D1_WRITER_PASSWORD: str = ""
+    # Directory for the producers' hash-chained run records (every run, every
+    # stored row's stored_at, every receipt, every capture failure). Empty =
+    # every D1 producer refuses to start.
+    GRID_D1_RUN_DIR: str = ""
     # Reddit Data API, application-only OAuth (free tier). Owner registers a
     # "script" app at reddit.com/prefs/apps; see ingestion/altdata/reddit_oauth.py.
     # Empty = Reddit pullers report FAILED "not configured" and send nothing.
@@ -468,6 +477,13 @@ class Settings(BaseSettings):
     # ms and answering label on every successful call so that measurement can
     # be taken from production logs. See PR #453.
     COMPOSE_LLM_BUDGET_S: float = 18.0
+
+    # Total wall-clock budget (seconds) for the LLM part of one non-streaming
+    # /chat/ask request (picking a client, the answer, and the A/B arm when paid
+    # LLMs are allowed) — api/routers/chat.py's _ask_grid_impl. 90s fits a full
+    # 2000-token answer at ~27 tok/s (~75s) and, after the context gather's own
+    # 15s cap, still ends inside Cloudflare's 125s limit.
+    ASK_LLM_BUDGET_S: float = 90.0
 
     # llama.cpp REASON-tier remote server (gridz4 node — Qwen3.8-27B Q4_K_M + mmproj, Tailscale-reachable)
     LLAMACPP_Z4_BASE_URL: str = "http://gridz4:8080"
@@ -829,6 +845,21 @@ class Settings(BaseSettings):
     HYPOTHESIS_TRIAL_LEDGER_PATH: str = ""
     HYPOTHESIS_TRIAL_LEDGER_ANCHOR_PATH: str = ""
 
+    # Market-state record's sectors group (market-state/6, #1417,
+    # intelligence/regime/desk_sectors.py): the desk-state SQLite file whose
+    # desk_state table holds the desk-sector-state/1 rows. Opened read-only.
+    # Blank, or a file that is not there -> the group reads unavailable and
+    # the record is still written. Set it in the server's env file only.
+    GRID_DESK_STATE_DB: str = ""
+
+    # S&P 500 member list, refreshed copy (ingestion/sp500_membership.py): an
+    # absolute path OUTSIDE the release tree, so a deploy does not replace it.
+    # scripts/build_sp500_membership.py --runtime keeps it (daily timer);
+    # breadth in the market-state record reads it when it is sound and not
+    # behind config/sp500_membership.json. Blank, absent or refused -> the
+    # committed file is read. Set it in the server's env file only.
+    GRID_SP500_MEMBERSHIP_PATH: str = ""
+
     # Hyperliquid perp trading
     HYPERLIQUID_PRIVATE_KEY: str = ""
     HYPERLIQUID_TESTNET: bool = True
@@ -842,6 +873,26 @@ class Settings(BaseSettings):
     # Set true to restore the old order, where OCMRI sat above the Boogerbots
     # band and every Boogerbots job had to declare that it yielded.
     COMPUTE_YIELD_TO_OCMRI: bool = False
+
+    # Compute coordinator sign-in (utils/coordinator_auth.py; design, threat
+    # model and rollout in docs/security/compute-coordinator-auth.md).
+    # off = no checks (behaviour before the design); report = check, count and
+    # log every request but refuse none; enforce = refuse unsigned, mis-signed,
+    # out-of-role and off-network requests. Any other value counts as enforce.
+    COMPUTE_COORDINATOR_AUTH_MODE: str = "off"
+    # Coordinator host only: path to the JSON keyring (owner grid, mode 0600).
+    # Re-read whenever the file changes, so rotating a secret needs no restart.
+    COMPUTE_COORDINATOR_KEYRING: str = ""
+    # Source addresses the coordinator accepts once sign-in is on: loopback and
+    # the tailnet. Plain LAN addresses are refused.
+    COMPUTE_COORDINATOR_ALLOWED_NETWORKS: str = (
+        "127.0.0.0/8,::1/128,100.64.0.0/10,fd7a:115c:a1e0::/48"
+    )
+    COMPUTE_COORDINATOR_MAX_SKEW_SECONDS: int = 60
+    # Every caller (worker, producer, assimilator, operator tools): this
+    # process's key id and secret. Empty = send unsigned, as before.
+    COMPUTE_COORDINATOR_KEY_ID: str = ""
+    COMPUTE_COORDINATOR_SECRET: str = ""
 
     # Robinhood crypto trading — official key-signed Crypto Trading API
     # (trading/robinhood.py). Dry-run until ROBINHOOD_LIVE_TRADING=true.
@@ -1211,10 +1262,8 @@ log.add(
 if _log_scrubber is None:
     log.warning("log secret scrubbing not installed: sanitizer could not be built")
 
-# Git-backed error sink. Writes ERROR+ records to .server-logs/errors.jsonl
-# locally; the background push-to-remote is env-gated off by default
-# (see GIT_SINK_PUSH_ENABLED in server_log/git_sink.py) so there's no
-# exfiltration risk from just attaching the sink. The sink was lost in
+# Local error sink. Writes ERROR+ records to .server-logs/errors.jsonl, which
+# stays on this machine (server_log/git_sink.py). The sink was lost in
 # the 709bab4 refactor — without it, .server-logs/errors.jsonl goes
 # stale and the triage dashboards read empty data. Gate behind an env
 # var in case a script or test wants to disable it entirely.
@@ -1224,13 +1273,7 @@ if os.getenv("GRID_GIT_SINK_DISABLED", "").lower() not in ("1", "true", "yes"):
 
         _git_sink = GitSink()
         log.add(_git_sink.write, level="ERROR", diagnose=LOG_DIAGNOSE)
-        _git_sink.start()
-        log.info(
-            "GitSink attached — errors land in .server-logs/errors.jsonl "
-            "(push_enabled={push})",
-            push=bool(os.getenv("GIT_SINK_PUSH_ENABLED", "").lower()
-                      in ("1", "true", "yes")),
-        )
+        log.info("GitSink attached — errors land in .server-logs/errors.jsonl")
     except Exception as _gs_exc:
         # Never let logging setup crash the app
         log.warning("GitSink could not be attached: {e}", e=str(_gs_exc))

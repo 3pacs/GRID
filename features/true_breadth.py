@@ -26,10 +26,23 @@ after any UNKNOWN row.
 
 Membership is required, never defaulted: ``members_on(d)`` returns the members
 *as of* ``d``, or :class:`UnknownMembership` with a reason. :func:`sp500_members_on`
-builds it from the dated file ``config/sp500_membership.json`` (base set +
-dated changes, via ``ingestion.altdata.finra_dix.Membership``) and returns
-UNKNOWN before the file's ``base_date`` and after its ``covers_to`` (the last
-change date the file records): the last member set is not carried forward.
+builds it from the dated member file (base set + dated changes, via
+``ingestion.altdata.finra_dix.Membership``): the committed
+``config/sp500_membership.json``, or the daily-refreshed runtime copy of it
+when one is configured and sound (``ingestion/sp500_membership.py``). It returns
+UNKNOWN before the file's ``base_date`` and after its last known day. That day
+is the later of ``covers_to`` (the last change date) and ``checked_through``
+(the last day ``scripts/build_sp500_membership.py`` downloaded the source and
+found no change after ``covers_to``, and for the daily refresh also found the
+current list equal to those members; absent in an older file). From ``covers_to``
+to ``checked_through`` the members are the last recorded set, as the source
+showed it on the check day; the source lags S&P, so a change it had not yet
+listed is missed until a later check, and a change the source lists late,
+dated inside the checked span, then changes the members of those days. The
+file keeps only its newest state, so it is a current view: it does not say
+what it held on an earlier day. The check day itself counts as known from the
+moment of the check, which may be before that day's close. Past the last known
+day the last set is not carried forward.
 
 Exact availability. The price panel is plain (no vintages), so the caller must
 pass a known-at-aligned panel: row ``d`` holds only values known by the end of
@@ -37,12 +50,28 @@ pass a known-at-aligned panel: row ``d`` holds only values known by the end of
 at ``as_of = d``, or a PIT store read). Every statistic is trailing (rolling
 means, one-day returns and EMAs use rows at or before ``d``), so rows after
 ``d`` cannot change row ``d``; ``as_of`` drops them explicitly. A breadth value
-for ``d`` is available after ``d``'s close. Split/dividend-adjusted closes
-(``adj_close``, the ``{ticker}_full`` basis) are fine here even though the
-adjustment is a later vintage: a later corporate action rescales every price in
-a trailing window by the same factor, which cannot change an above/below-MA
-comparison or a return's sign. Raw closes would turn a split inside the window
-into a false cross.
+for ``d`` is available after ``d``'s close.
+
+One share basis per window is the caller's job. An above/below-average
+comparison or a return's sign is right only when every price in the trailing
+window is on one share basis. Closes that were all adjusted at one time are
+(a later corporate action rescales them by one factor). Stored
+``YF:<T>:adj_close`` rows are not: each keeps the basis of the day it was first
+pulled (``docs/reference/PRICE_PANEL_BASIS.md``), so a split after that pull is
+missing from the earlier rows. A caller reading those rows must re-base them or
+leave the ticker unobserved across the break; the market-state record does the
+latter (``intelligence/regime/market_state.py``, basis-break/1).
+
+Sessions. The rolling windows count rows, so "50-session average" is only true
+when every row is a session and no session is missing. A stored panel can break
+both: a vendor can serve a carried bar on a market holiday, and a ticker can
+lack one session's close. Pass ``sessions`` (the exchange's session dates, for
+example the pinned XNYS calendar) and the panel is put on exactly those rows
+before anything rolls: a row dated a day that is not a session is dropped, and
+a session with no row becomes an empty one, so a ticker missing a close has no
+50-session average until 50 full sessions follow, and counts as unobserved
+(lowering coverage) rather than averaging the wrong 50 days. Without
+``sessions`` the rows are taken as the caller supplied them.
 
 Bad input. A price that is present but not usable -- ``inf``, ``-inf``, zero
 or negative -- is treated as unobserved (so it lowers coverage) and counted in
@@ -81,7 +110,9 @@ boolean, ``RangeIndex`` (a frame built without an index) or an object index
 holding any number is never a session. Other strings (``"20260105"``,
 ``"Jan 5 2026"``), timedelta and period indexes are refused too.
 
-No writer: nothing stores these series in this change.
+The market-state record reads ``pct_above_50ma`` on the pinned XNYS sessions
+(``intelligence/regime/market_state.py``, ``breadth``). Nothing stores the other
+series.
 """
 
 from __future__ import annotations
@@ -141,21 +172,46 @@ def _membership_date(value: object, name: str) -> date:
 def sp500_members_on(path: Path | None = None) -> Callable[[date], frozenset[str] | UnknownMembership]:
     """``members_on`` over the dated S&P 500 membership file.
 
-    Known on ``[base_date, covers_to]``; UNKNOWN (with the reason) outside it.
+    Known from ``base_date`` to the later of ``covers_to`` and ``checked_through``
+    (``covers_to`` in a file without ``checked_through``); UNKNOWN (with the
+    reason) outside it. ``ValueError`` when ``checked_through`` is not an ISO date.
     Tickers are as the file spells them (``BRK.B``); the price frame's columns
     must use the same spelling.
-    """
-    from ingestion.altdata.finra_dix import MEMBERSHIP_PATH, Membership
 
-    membership = Membership.load(path or MEMBERSHIP_PATH)
+    ``path``: the file to read. Without it, the file a live reader uses now
+    (``ingestion.sp500_membership.select``): the refreshed runtime file named by
+    ``GRID_SP500_MEMBERSHIP_PATH`` when it is sound and not behind the committed
+    file, else the committed ``config/sp500_membership.json``.
+    """
+    from ingestion.altdata.finra_dix import Membership
+
+    if path is not None:
+        return members_on_snapshot(Membership.load(path))
+    from ingestion.sp500_membership import select
+
+    return members_on_snapshot(Membership(select().doc))
+
+
+def members_on_snapshot(membership: object) -> Callable[[date], frozenset[str] | UnknownMembership]:
+    """``members_on`` over one already-loaded ``ingestion.altdata.finra_dix.Membership``.
+
+    The same rule as :func:`sp500_members_on`, without opening the file: a caller that has hashed and parsed the
+    file once (the market-state record) keeps every later answer on that one snapshot, whatever happens to the file
+    meanwhile.
+    """
     base = _membership_date(membership.base_date, "base_date")
     covers_to = _membership_date(membership.covers_to, "covers_to")
+    last_name, last = "covers_to", covers_to
+    if membership.checked_through is not None:
+        checked = _membership_date(membership.checked_through, "checked_through")
+        if checked > covers_to:      # an append from a local file moves covers_to past an older check: covers_to stands
+            last_name, last = "checked_through", checked
 
     def members_on(d: date) -> frozenset[str] | UnknownMembership:
         if d < base:
             return UnknownMembership(f"before membership base_date {base.isoformat()}")
-        if d > covers_to:
-            return UnknownMembership(f"after membership covers_to {covers_to.isoformat()}")
+        if d > last:
+            return UnknownMembership(f"after membership {last_name} {last.isoformat()}")
         return membership.on(d)
 
     return members_on
@@ -277,6 +333,19 @@ def _session_frame(prices: pd.DataFrame, what: str) -> tuple[pd.DataFrame, pd.Da
     return clean, invalid_mask
 
 
+def _session_dates(sessions: Collection[date]) -> pd.DatetimeIndex:
+    """Sorted naive index of the caller's session dates; ``ValueError`` for a non-date or a repeat."""
+    if isinstance(sessions, (str, bytes)) or not isinstance(sessions, Collection):
+        raise ValueError(f"sessions must be a collection of datetime.date, got {type(sessions).__name__}")
+    days = list(sessions)
+    for d in days:
+        if not isinstance(d, date) or isinstance(d, datetime):
+            raise ValueError(f"sessions must hold datetime.date values, got {d!r}")
+    if len(set(days)) != len(days):
+        raise ValueError("sessions has a repeated date")
+    return pd.DatetimeIndex([pd.Timestamp(d) for d in sorted(days)])
+
+
 def _member_set(
     members: Collection[object], d: date, cache: dict[frozenset[str], frozenset[str]],
 ) -> frozenset[str]:
@@ -295,12 +364,19 @@ def compute_true_breadth_panel(
     members_on: MembersOn,
     as_of: date | None = None,
     min_coverage: float = MIN_MEMBER_COVERAGE,
+    sessions: Collection[date] | None = None,
 ) -> pd.DataFrame:
     """Breadth with coverage from a known-at-aligned daily close frame.
 
     ``prices``: index = session dates, columns = tickers. One output row per
     session at or before ``as_of`` (all sessions when ``as_of`` is None);
     columns :data:`BREADTH_COLUMNS`. A statistic is NaN when it is UNKNOWN.
+
+    ``sessions``: the exchange's session dates. When given, the output has one
+    row per listed session (at or before ``as_of``) and no other: price rows
+    dated outside the list are dropped and a listed session without a price row
+    is an empty row (see "Sessions" in the module text). ``ValueError`` for an
+    entry that is not a ``datetime.date`` or for a repeated date.
     """
     if as_of is not None and (not isinstance(as_of, date) or isinstance(as_of, datetime)):
         raise ValueError(f"as_of must be a datetime.date, got {as_of!r}")
@@ -311,6 +387,12 @@ def compute_true_breadth_panel(
         return pd.DataFrame(columns=BREADTH_COLUMNS)
 
     px, invalid = _session_frame(prices, "prices")
+    if sessions is not None:
+        wanted = _session_dates(sessions)
+        px = px.reindex(wanted)
+        invalid = invalid.reindex(wanted, fill_value=False)
+        if px.empty:
+            return pd.DataFrame(columns=BREADTH_COLUMNS)
     if as_of is not None:
         keep = px.index <= pd.Timestamp(as_of)
         px, invalid = px.loc[keep], invalid.loc[keep]

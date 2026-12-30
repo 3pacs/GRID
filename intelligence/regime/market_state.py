@@ -41,6 +41,11 @@ Codex's triage admitted, kept descriptive (front-end repricing does not identify
 is research tracking for #1311, ``unknown`` whenever a leg is not ``ok`` or the legs' windows differ, and nothing
 reads it to decide.
 
+The ``sectors`` group (market-state/6, #1417; ``intelligence/regime/desk_sectors.py``) is the desk's sector layer
+(desk-sector-state/1), read from its SQLite row with the row's ``computed_at`` as the knowledge time: only the row for
+``as_of`` or the session before, known by the cutoff. The file comes from ``GRID_DESK_STATE_DB``; without it, or
+without a usable row, the group is ``unavailable`` with the reason and the record still builds.
+
 A provisional record computed at the session's close (#1312) is display only and has its own table and store
 functions at the end of this module; :func:`store_market_state` refuses one. It is computed with ``known_by`` (the
 session's close): every read is cut at that instant instead of the end of ``as_of``. Without ``known_by`` nothing
@@ -64,15 +69,35 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from intelligence.regime import desk_sectors as DS
+from intelligence.regime import flow_calendar as FC
 from intelligence.regime import policy_path as PP
+from intelligence.regime import treasury_calendar as TC
 from intelligence.regime.baseline import BASELINE_RULE, standardize_last, window_for
-from store.observations import MixedSourceError, PublicationLag, read_window_known_at
+from store.observations import MixedSourceError, PublicationLag, read_splits, read_window_known_at
 
 # market-state/2 = market-state/1 plus freshness (#1303): an input older than its maximum age reads ``stale``, not ok.
 # market-state/3 = market-state/2 plus the policy-path variables (2-year yield change, the Kalshi KXFED path at the
 # next FOMC meeting and its same-contract change, the priced move against DFEDTARU) and the ``policy_response`` block
 # (Neon's PRFD "is the Fed put alive?" composite, VIX + front-end legs only, research tracking, #1311).
-RECORD_RULE = "market-state/3"
+# market-state/4 = market-state/3 plus two cross-asset state variables (#1311): the variance risk premium (VIX squared
+# minus SPY's trailing realized variance) and the 60-session stock-bond return correlation (SPY against TLT). Breadth
+# is listed in PENDING until a known-at constituent price panel exists.
+# market-state/5 = market-state/4 plus the ``flow_events`` block (#1310, intelligence/regime/flow_calendar.py): the
+# rule-derived market-flow dates (monthly expiry, quad witching, VIX expiry, month and quarter end, exchange holidays
+# and half-days), the FOMC blackout window and how far each release list runs. ``events`` is unchanged.
+# market-state/6 = market-state/5 plus the ``sectors`` group (#1417, intelligence/regime/desk_sectors.py): the desk's
+# sector layer (desk-sector-state/1) read as an input, with the desk row's computed_at as its knowledge time. Only the
+# sector curves, phases and leadership are kept; the Fed balance-sheet phase, the VIX third and the release calendar
+# it repeats are dropped (this record is the authority for them). No reader uses the group yet.
+# market-state/7 = market-state/6 plus the ``treasury_events`` block (#1310, intelligence/regime/treasury_calendar.py):
+# the scheduled Treasury borrowing-estimate and quarterly refunding days, from Treasury's published schedule entered
+# by hand; day only, and only in a record dated after the day of entry. ``events`` and ``flow_events`` are unchanged.
+# market-state/8 = market-state/7 plus ``breadth`` (#1311): the share of S&P 500 members above their 50-session
+# average (features/true_breadth.py), from the members' stored TIINGO adjusted closes read known-at and put on the
+# pinned XNYS sessions. One receipt covers the whole member panel (``source_lineage["member_panel"]``). The member
+# list is a current view, and the receipt says so.
+RECORD_RULE = "market-state/8"
 FRESHNESS_RULE = "max-age/1"
 
 # ── Publication lags (modeled availability for backfilled history; late on purpose) ──
@@ -118,8 +143,11 @@ LAGS: dict[str, PublicationLag | None] = {
     "finra:dix_sp500": _NEXT_BD,
     "DGS2": _NEXT_BD,
     "DFEDTARU": _NEXT_BD,
+    # Long-Treasury ETF, split/dividend-adjusted, TIINGO only: yfinance's YF:TLT:close holds wrong-instrument rows
+    # (TLT 414.95 = GLD's price around 2026-03-30; intelligence/regime/episode_matcher.py). Late on purpose: next day.
+    "YF:TLT:adj_close": _NEXT_BD,
 }
-SOURCES: dict[str, str] = {"CBOE:VIX": "CBOE", "CBOE:VIX3M": "CBOE"}
+SOURCES: dict[str, str] = {"CBOE:VIX": "CBOE", "CBOE:VIX3M": "CBOE", "YF:TLT:adj_close": "TIINGO"}
 
 # Inputs a later record version adds; listed in every record so a reader sees what is not there yet.
 PENDING: dict[str, str] = {
@@ -189,8 +217,11 @@ class _Reads:
     end-of-``as_of`` read, unchanged.
     """
 
-    def __init__(self, engine: Engine, as_of: date, lookback_days: int, known_by: datetime | None = None) -> None:
+    def __init__(self, engine: Engine, as_of: date, lookback_days: int, known_by: datetime | None = None,
+                 membership_path: Path | None = None) -> None:
         self.engine, self.as_of, self.lookback_days = engine, as_of, lookback_days
+        self.membership_path = membership_path
+        self.member_lineage: dict[str, Any] | None = None
         self.known_by = known_by.astimezone(timezone.utc) if known_by is not None else None
         self._memo: dict[str, Any] = {}
         self.kxfed_lineage: dict[str, Any] | None = None
@@ -298,6 +329,168 @@ class _Reads:
             self._memo["__gex__"] = df.set_index("obs_date").sort_index() if len(df) else df
         return self._memo["__gex__"]
 
+    def breadth_panel(self) -> pd.DataFrame:
+        """``features.true_breadth`` rows for the XNYS sessions of the breadth lookback, from member closes known at
+        ``as_of`` (or by ``known_by``).
+
+        Every ticker that was an S&P 500 member on any day of the lookback is read once, as ``YF:<T>:adj_close`` from
+        TIINGO only, with the same next-business-day modeled lag as the record's other daily closes. The closes are
+        put on the pinned XNYS sessions before anything rolls: a stored row dated a closed day is dropped (and
+        counted in the receipt), and a session a ticker has no close for stays empty, so that ticker has no
+        50-session average until 50 full sessions follow. ``self.member_lineage`` is the one receipt for the panel.
+        """
+        if "__breadth__" not in self._memo:
+            from features import true_breadth as TB
+            from ingestion import sp500_membership as MF
+            from ingestion.altdata.finra_dix import Membership
+
+            start = self.as_of - timedelta(days=BREADTH_LOOKBACK_DAYS)
+            receipt: dict[str, Any] = {
+                "schema": MEMBER_PANEL_SCHEMA, "status": "unreadable", "as_of": self.as_of.isoformat(),
+                **({"as_of_ts": self.known_by.isoformat()} if self.known_by is not None else {}),
+                "start": start.isoformat(), "series": "YF:<T>:adj_close", "source_filter": MEMBER_CLOSE_SOURCE,
+                "publication_policy": asdict(_NEXT_BD) | {"release_overrides": [], "unpublished_dates": []},
+                "pit_qualified": False,
+            }
+            self.member_lineage = receipt
+            if self.membership_path is None:
+                # The refreshed runtime file when it is sound and not behind the committed one, else the committed
+                # file; the receipt says which, and why (ingestion/sp500_membership.py).
+                chosen = MF.select()
+                raw, doc, which = chosen.raw, chosen.doc, chosen.receipt()
+            else:                                   # a caller's own file: read as given, no choice to make
+                raw = self.membership_path.read_bytes()
+                doc = json.loads(raw)
+                which = {"file": self.membership_path.name, "origin": "explicit",
+                         "sha256": hashlib.sha256(raw).hexdigest()}
+            membership = Membership(doc)
+            receipt["membership"] = {
+                **which, "version": doc.get("version"),
+                "base_date": membership.base_date, "covers_to": membership.covers_to,
+                "checked_through": membership.checked_through,
+                # How that day was confirmed: the builder's own note (a hand run names the history source only;
+                # the daily refresh also names the current list it matched, with both hashes).
+                "checked": doc.get("checked") if isinstance(doc.get("checked"), dict) else None,
+                "view": "current", "limitation": MEMBERSHIP_LIMITATION,
+            }
+            _, _, days, calendar_id = xnys_sessions()
+            sessions = [d for d in days if start <= d <= self.as_of]
+            on_session = set(sessions)
+            members = sorted(membership.union(start, self.as_of))
+            columns: dict[str, pd.Series] = {}
+            digest, bases = hashlib.sha256(), Counter()
+            rows = off_rows = 0
+            off_dates: set[date] = set()
+            from ingestion.tiingo_pull import sp500_tiingo_symbol
+
+            receipt["status"] = "member_closes_unreadable"      # the member file was read; the closes are next
+            series = {member: member_series_id(member) for member in members}
+            # Splits recorded by the record's own cutoff: the provisional cutoff, or the end of as_of.
+            split_cut = self.known_by or datetime.combine(self.as_of + timedelta(days=1), time(0), tzinfo=timezone.utc)
+            read: dict[str, list] = {}
+            splits: dict[str, list[date]] = {}
+            with self.engine.connect() as conn:
+                for member, sid in series.items():
+                    read[sid] = read_window_known_at(conn, sid, as_of=self.as_of, lag=_NEXT_BD,
+                                                     source=MEMBER_CLOSE_SOURCE, start=start, **self._cut_kw())
+                    splits[member] = [e.effective_date for e in read_splits(
+                        conn, sp500_tiingo_symbol(member), start=start, end=self.as_of, as_of_ts=split_cut)]
+            masked: list[list[str]] = []
+            jumps: list[list[Any]] = []
+            without_jumps: dict[str, pd.Series] = {}
+            for member in members:
+                sid = series[member]
+                kept: dict[date, float] = {}
+                for o in read[sid]:
+                    if o.value is None:
+                        continue
+                    if o.obs_date not in on_session:
+                        off_rows += 1
+                        off_dates.add(o.obs_date)
+                        continue
+                    kept[o.obs_date] = float(o.value)
+                    bases[o.known_at_basis or "unknown"] += 1
+                    digest.update(json.dumps(
+                        [sid, o.obs_date.isoformat(), float(o.value), o.source,
+                         o.pull_timestamp.isoformat() if o.pull_timestamp else None,
+                         o.known_at.isoformat() if o.known_at else None, o.known_at_basis],
+                        separators=(",", ":")).encode() + b"\n")
+                rows += len(kept)
+                breaks = basis_breaks(kept, splits[member])
+                days_kept = sorted(kept)
+                for day, kind in sorted(breaks.items()):
+                    if kind == "price_jump":
+                        prev = days_kept[days_kept.index(day) - 1]
+                        jumps.append([member, day.isoformat(), round(kept[day] / kept[prev], 4)])
+                    else:
+                        masked.append([member, day.isoformat(), kind])
+                primary = {d: v for d, v in kept.items() if breaks.get(d) != "recorded_split"}
+                if primary:
+                    columns[member] = pd.Series(primary, dtype=float)
+                    without_jumps[member] = pd.Series({d: v for d, v in primary.items() if d not in breaks},
+                                                      dtype=float)
+            tickers_with_rows = sum(1 for sid in series.values() if any(o.value is not None and o.obs_date in on_session
+                                                                        for o in read[sid]))
+            frame = pd.DataFrame(columns, index=sessions, dtype=float)
+            # One snapshot of the member file: the bytes hashed above are the members used below.
+            members_on = TB.members_on_snapshot(membership)
+            panel = TB.compute_true_breadth_panel(frame, members_on=members_on, as_of=self.as_of, sessions=sessions)
+            known = panel.index[panel["pct_above_50ma"].notna()]
+            reported = known[-1] if len(known) else None
+            jump_estimate = None
+            if jumps and reported is not None:
+                alt = TB.compute_true_breadth_panel(pd.DataFrame(without_jumps, index=sessions, dtype=float),
+                                                    members_on=members_on, as_of=reported, sessions=sessions)
+                jump_estimate = _breadth_row(alt, reported)
+            # A session after the member file's last known day has no members and no value. The receipt, never
+            # the variable, also says what breadth would be there had the index not changed since that day.
+            carried = None
+            try:
+                last_known = MF.last_known_day(doc)
+            except ValueError:
+                last_known = None
+            past = [d for d in panel.index if last_known is not None and d > last_known]
+            if past:
+                def carried_on(d: date) -> Any:
+                    return membership.on(d) if d > last_known else members_on(d)
+
+                held = TB.compute_true_breadth_panel(frame, members_on=carried_on, as_of=self.as_of,
+                                                     sessions=sessions)
+                # The newest such session, with or without a value: its row says which (coverage, reason).
+                carried = {"assumes": f"no index change after {last_known.isoformat()}, the member file's "
+                                      "last known day; not confirmed",
+                           "sessions_past_last_known_day": len(past),
+                           "session": _breadth_row(held, past[-1])}
+            receipt.update({
+                "status": "read", "calendar": calendar_id, "sessions": len(sessions),
+                "first_session": sessions[0].isoformat() if sessions else None,
+                "last_session": sessions[-1].isoformat() if sessions else None,
+                "members_read": len(members), "members_with_rows": tickers_with_rows, "rows": rows,
+                "selected_rows_sha256": digest.hexdigest(),
+                "row_hash_fields": ["series_id", "obs_date", "value", "source", "pull_timestamp", "known_at",
+                                    "known_at_basis"],
+                "row_hash_order": "member ticker, then obs_date; one JSON array per line",
+                "known_at_basis_counts": dict(sorted(bases.items())),
+                "off_session_rows_dropped": {"rows": off_rows,
+                                             "newest_dates": [d.isoformat() for d in sorted(off_dates)][-5:]},
+                "basis_breaks": {
+                    "rule": BASIS_BREAK_RULE, "recorded_split": len(masked), "sessions_removed": masked,
+                    "jump_bounds": list(BASIS_JUMP), "price_jump": len(jumps),
+                    "unverified_jumps": jumps,
+                    "reported_session_with_jumps_also_removed": jump_estimate,
+                    "limitation": "only recorded splits are removed. A jump with no recorded split is kept: if it "
+                                  "is an unrecorded split, that ticker is misread for up to 49 sessions; "
+                                  "reported_session_with_jumps_also_removed shows breadth with those tickers left "
+                                  "unobserved instead. A recorded split inside rows that already share one basis "
+                                  "is removed all the same. Dividends are not re-based.",
+                },
+                "latest_session": _breadth_row(panel),
+                "reported_session": _breadth_row(panel, reported) if reported is not None else None,
+                "unconfirmed_estimate": carried,
+            })
+            self._memo["__breadth__"] = panel
+        return self._memo["__breadth__"]
+
     def spy(self) -> pd.Series:
         """SPY closes known at ``as_of``, one basis per record.
 
@@ -372,6 +565,120 @@ def _spy_ma_distance(n: int) -> Callable[[_Reads], pd.Series]:
         p = r.spy()
         return (p / p.rolling(n).mean() - 1.0).dropna()
     return f
+
+
+VRP_WINDOW = 21                 # sessions of SPY returns in the realized variance (about one month, VIX's horizon)
+STOCK_BOND_WINDOW = 60          # sessions in the stock-bond return correlation
+TREASURY_PRICE = "YF:TLT:adj_close"
+
+
+def variance_risk_premium(vix: pd.Series, spy: pd.Series, window: int = VRP_WINDOW) -> pd.Series:
+    """VIX squared minus SPY's annualized realized variance over the trailing ``window`` close-to-close returns.
+
+    Both legs in squared volatility points (VIX 20 = 400). Realized variance is the mean squared daily log return
+    times 252, times 100 squared; it uses returns between consecutive stored closes at or before each date, so it is
+    known when that day's close is. The premium is reported on the dates both legs have, each known by then; it is
+    not a forecast of the realized variance to come.
+    """
+    if vix.empty or len(spy) < window + 1:
+        return pd.Series(dtype=float)
+    p = spy[spy > 0]
+    r = np.log(p).diff().dropna()
+    rv = (r ** 2).rolling(window, min_periods=window).mean() * 252.0 * 1e4
+    both = pd.concat([vix.rename("vix"), rv.rename("rv")], axis=1, join="inner").dropna()
+    return (both["vix"] ** 2 - both["rv"]).astype(float)
+
+
+def stock_bond_correlation(spy: pd.Series, bond: pd.Series, window: int = STOCK_BOND_WINDOW) -> pd.Series:
+    """Rolling ``window``-session correlation of SPY and long-Treasury daily returns.
+
+    Returns are taken between consecutive dates on which BOTH closes are known, so the two legs always span the same
+    interval. Positive: stocks and bonds move together (an inflation-driven market, bonds do not hedge); negative:
+    bonds hedge equity drawdowns (a growth-driven market). A window whose returns are constant has no correlation.
+    """
+    both = pd.concat([spy.rename("s"), bond.rename("b")], axis=1, join="inner").dropna()
+    both = both[(both["s"] > 0) & (both["b"] > 0)]
+    if len(both) < window + 1:
+        return pd.Series(dtype=float)
+    r = both.pct_change().dropna()
+    c = r["s"].rolling(window, min_periods=window).corr(r["b"])
+    return c[np.isfinite(c.to_numpy())].astype(float)
+
+
+BREADTH_MA_SESSIONS = 50       # features/true_breadth.py's pct_above_50ma
+BREADTH_LOOKBACK_DAYS = 480    # 252 sessions of baseline + the 50-session average + holidays, in calendar days
+MEMBER_CLOSE_SOURCE = "TIINGO"
+MEMBER_PANEL_SCHEMA = "market-state-member-panel/1"
+# A stored member close is on the share basis of the day it was first pulled (docs/reference/PRICE_PANEL_BASIS.md,
+# "First-pull semantics"): a later split is not in the earlier rows, and rows backfilled in one pull share that
+# pull's basis. So one ticker's closes can change basis inside a 50-session window, and its close would then be
+# compared with an average of prices on another basis. basis-break/1: the first session after a RECORDED split
+# (YF:<T>:split_factor, any source, known by the record's cutoff) is removed from the panel, which leaves the ticker
+# without a 50-session average, and so not observed, until 50 sessions on one basis follow. A close outside
+# BASIS_JUMP of the ticker's previous stored close with no recorded split beside it is NOT removed: it may be an
+# unrecorded split or a real one-day move, and a real fall is information. Such jumps are listed in the receipt,
+# with the breadth that removing them too would give, so a reader sees how much rides on them. Dividends are not
+# re-based: the closes behave as unadjusted closes around an ex-dividend date.
+BASIS_BREAK_RULE = "basis-break/1"
+BASIS_JUMP = (0.7, 1.4)        # next close / previous close outside this is taken as a basis break (a 3-for-2 is 0.67)
+MEMBERSHIP_LIMITATION = ("the member file keeps only its newest state: it does not say what it listed on an earlier "
+                         "day, and a change its source lists late rewrites days already read. A read that grades a "
+                         "past decision cannot prove these were the members GRID knew then.")
+
+
+def member_series_id(member: str) -> str:
+    """The stored adjusted-close series of a membership-file ticker (``BRK.B`` -> ``YF:BRK-B:adj_close``)."""
+    from ingestion.tiingo_pull import sp500_tiingo_symbol
+
+    return f"YF:{sp500_tiingo_symbol(member)}:adj_close"
+
+
+def basis_breaks(closes: dict[date, float], split_days: list[date]) -> dict[date, str]:
+    """Sessions of one ticker's stored closes that may start a new share basis: ``{session: kind}``.
+
+    ``closes``: the ticker's closes by session. ``split_days``: effective dates of its recorded splits.
+    ``recorded_split``: the first close dated on or after a recorded split, when an earlier close exists.
+    ``price_jump``: a close outside :data:`BASIS_JUMP` of the previous stored close, unless it is that same close
+    or the one before or after a recorded split's (the split, stored a session off). Only ``recorded_split``
+    sessions are removed from the record's panel; jumps are reported.
+    """
+    days = sorted(closes)
+    split_at = sorted({i for i in (bisect_left(days, e) for e in split_days) if 0 < i < len(days)})
+    out: dict[date, str] = {days[i]: "recorded_split" for i in split_at}
+    for j in range(1, len(days)):
+        a, b = closes[days[j - 1]], closes[days[j]]
+        if a > 0 and np.isfinite(a) and np.isfinite(b) and not BASIS_JUMP[0] <= b / a <= BASIS_JUMP[1]:
+            if not any(abs(j - i) <= 1 for i in split_at):
+                out[days[j]] = "price_jump"
+    return out
+
+
+def _breadth_row(panel: pd.DataFrame, at: date | None = None) -> dict[str, Any] | None:
+    """One session's member counts, coverage and reason (the newest when ``at`` is None)."""
+    if panel.empty or (at is not None and at not in panel.index):
+        return None
+    row = panel.iloc[-1] if at is None else panel.loc[at]
+
+    def num(key: str) -> float | None:
+        v = row[key]
+        return None if pd.isna(v) else round(float(v), 6)
+
+    return {"session": (panel.index[-1] if at is None else at).isoformat(), "members": int(row["members"]),
+            "observed_50ma": None if pd.isna(row["observed_50ma"]) else int(row["observed_50ma"]),
+            "coverage_50ma": num("coverage_50ma"), "pct_above_50ma": num("pct_above_50ma"),
+            "status": row["status"], "reason": row["reason"] if isinstance(row["reason"], str) else None}
+
+
+def _breadth(r: "_Reads") -> pd.Series:
+    return r.breadth_panel()["pct_above_50ma"].astype(float).dropna()
+
+
+def _vrp(r: "_Reads") -> pd.Series:
+    return variance_risk_premium(r.series("CBOE:VIX"), r.spy())
+
+
+def _stock_bond(r: "_Reads") -> pd.Series:
+    return stock_bond_correlation(r.spy(), r.series(TREASURY_PRICE))
 
 
 def net_liquidity(walcl: pd.Series, tga: pd.Series, rrp: pd.Series) -> pd.Series:
@@ -779,6 +1086,16 @@ VARIABLES: list[VarSpec] = [
     VarSpec("consumer_sentiment", "growth", "monthly", _level("UMCSENT"), "index"),
     VarSpec("spy_vs_50d", "trend", "daily_fast", _spy_ma_distance(50), "SPY / 50-day average - 1"),
     VarSpec("spy_vs_200d", "trend", "daily_fast", _spy_ma_distance(200), "SPY / 200-day average - 1"),
+    VarSpec("variance_risk_premium", "volatility", "daily_fast", _vrp,
+            "VIX^2 - SPY realized variance over 21 returns, annualized (squared vol points)",
+            "CBOE:VIX and the SPY close; realized variance is trailing, so this is not a forecast"),
+    VarSpec("stock_bond_corr", "cross_asset", "daily_fast", _stock_bond,
+            "60-session correlation of SPY and TLT daily returns",
+            "YF:TLT:adj_close (TIINGO); positive = stocks and bonds move together, negative = bonds hedge"),
+    VarSpec("breadth", "breadth", "daily_fast", _breadth,
+            "share of S&P 500 members above their 50-session average (0 to 1)",
+            "members' TIINGO adjusted closes on XNYS sessions; unknown below 95% member coverage; the member list "
+            "is a current view (source_lineage.member_panel)"),
     VarSpec("short_volume_ratio", "flow", "daily_fast", _level("finra:short_volume_agg:market_ratio"),
             "short / total off-exchange volume, all symbols", "FINRA aggregate; GRID history from 2025-11"),
     VarSpec("dix", "flow", "daily_fast", _level("finra:dix_sp500"),
@@ -867,6 +1184,11 @@ MAX_AGE: dict[str, MaxAge] = {
     "consumer_sentiment": _after_next_release("UMCSENT", _LONGEST_MONTH),
     "spy_vs_50d": _SAME_SESSION,
     "spy_vs_200d": _SAME_SESSION,
+    # Their newest date is the newest date every leg has; VIX and TLT are posted the next business day.
+    "variance_risk_premium": _NEXT_SESSION,
+    "stock_bond_corr": _NEXT_SESSION,
+    # Member closes are pulled the evening of the session or the next morning, like TLT.
+    "breadth": _NEXT_SESSION,
     "short_volume_ratio": _NEXT_SESSION,
     "dix": _NEXT_SESSION,
     "dix_change_5d": _NEXT_SESSION,
@@ -910,6 +1232,45 @@ def xnys_sessions() -> tuple[date, date, tuple[date, ...], str]:
         manifest = SessionManifest(tuple(PRESCREEN_PINS) + tuple(PINS), _MANIFEST_ROOT, overlap=True)
         _xnys_cache = (manifest.start, manifest.end, manifest.days, manifest.version)
     return _xnys_cache
+
+
+_session_table_cache: tuple[Any, FC.SessionTable] | None = None
+_session_close_cache: tuple[Any, dict[date, datetime]] | None = None
+REGULAR_SESSION = timedelta(hours=6, minutes=30)
+
+
+def session_table() -> FC.SessionTable:
+    """The pinned XNYS sessions with their early closes, for the flow calendar (same parts as ``xnys_sessions``)."""
+    global _session_table_cache
+    pinned = xnys_sessions()
+    # Keyed on the xnys_sessions() result itself, so resetting that cache rebuilds this table with it.
+    if _session_table_cache is None or _session_table_cache[0] is not pinned:
+        from analysis.factory_session_calendar import PINS, PRESCREEN_PINS
+        from ingestion.market_calendar import SessionManifest
+
+        manifest = SessionManifest(tuple(PRESCREEN_PINS) + tuple(PINS), _MANIFEST_ROOT, overlap=True)
+        if (manifest.start, manifest.end, manifest.days) != pinned[:3]:
+            raise ValueError("the session table and xnys_sessions() read different calendars")
+        early = frozenset(day for day, s in zip(manifest.days, manifest.sessions)
+                          if s.closes - s.opens < REGULAR_SESSION)
+        _session_table_cache = (pinned, FC.SessionTable(manifest.start, manifest.end, manifest.days, early))
+    return _session_table_cache[1]
+
+
+def session_close(day: date) -> datetime | None:
+    """A session's close (aware UTC) from the same pinned parts as ``xnys_sessions``; None for a day that is not one."""
+    global _session_close_cache
+    pinned = xnys_sessions()
+    if _session_close_cache is None or _session_close_cache[0] is not pinned:
+        from analysis.factory_session_calendar import PINS, PRESCREEN_PINS
+        from ingestion.market_calendar import SessionManifest
+
+        manifest = SessionManifest(tuple(PRESCREEN_PINS) + tuple(PINS), _MANIFEST_ROOT, overlap=True)
+        if (manifest.start, manifest.end, manifest.days) != pinned[:3]:
+            raise ValueError("the session closes and xnys_sessions() read different calendars")
+        _session_close_cache = (pinned, {day: s.closes.astimezone(timezone.utc)
+                                         for day, s in zip(manifest.days, manifest.sessions)})
+    return _session_close_cache[1].get(day)
 
 
 def sessions_after(obs_date: date, as_of: date) -> tuple[int, bool]:
@@ -1004,9 +1365,12 @@ class MarketState:
     as_of: date
     variables: dict[str, dict[str, Any]] = field(default_factory=dict)
     events: dict[str, Any] = field(default_factory=dict)
+    flow_events: dict[str, Any] = field(default_factory=dict)
+    treasury_events: dict[str, Any] = field(default_factory=dict)   # market-state/7 (#1310)
     news_shock: dict[str, Any] = field(default_factory=dict)
     gamma_state: dict[str, Any] = field(default_factory=dict)
     policy_response: dict[str, Any] = field(default_factory=dict)
+    sectors: dict[str, Any] = field(default_factory=dict)   # market-state/6 (#1417), intelligence/regime/desk_sectors.py
     spy_basis: str | None = None
     writer_provenance: dict[str, Any] | None = None
     source_lineage: dict[str, Any] | None = None
@@ -1026,9 +1390,12 @@ class MarketState:
             "availability": "date-bounded with source-specific availability rules; modeled-lag backfills may use revised vintages",
             "variables": self.variables,
             "events": self.events,
+            "flow_events": self.flow_events,
+            "treasury_events": self.treasury_events,
             "news_shock": self.news_shock,
             "gamma_state": self.gamma_state,
             "policy_response": self.policy_response,
+            "sectors": self.sectors,
             "pending": PENDING,
             "coverage": {"ok": len(ok), "no_baseline": sum(1 for v in self.variables.values()
                                                            if v.get("status") == "no_baseline"),
@@ -1043,13 +1410,26 @@ class MarketState:
         return out
 
 
+_DESK_DB_FROM_SETTINGS: Any = object()
+
+
 def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, list[date]] | None = None,
-                         known_by: datetime | None = None) -> MarketState:
+                         known_by: datetime | None = None,
+                         desk_state_db: str | None = _DESK_DB_FROM_SETTINGS,
+                         membership_path: Path | None = None) -> MarketState:
     """Every variable in :data:`VARIABLES` at ``as_of``, standardized against its own trailing baseline.
 
     ``known_by`` (timezone-aware, before the end of ``as_of``'s UTC day) is an exact availability cutoff: only inputs
     GRID held by that instant count (:class:`_Reads`). The provisional record passes the session's close (#1312);
     the decision record passes nothing and reads to the end of ``as_of``, as before.
+
+    ``desk_state_db``: the desk-state SQLite file for the ``sectors`` group (#1417). By default it is
+    ``GRID_DESK_STATE_DB`` from settings; None means not configured. Either way a missing file leaves the group
+    unavailable and the record still builds.
+
+    ``membership_path``: the S&P 500 member file ``breadth`` reads. By default the refreshed runtime file named by
+    ``GRID_SP500_MEMBERSHIP_PATH`` when it is sound and not behind ``config/sp500_membership.json``, else that
+    committed file (``ingestion.sp500_membership.select``); a path given here is read as it is.
     """
     if known_by is not None:
         if known_by.utcoffset() is None:
@@ -1057,7 +1437,7 @@ def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, lis
         if known_by.astimezone(timezone.utc) >= datetime.combine(as_of + timedelta(days=1), time(0), tzinfo=timezone.utc):
             raise ValueError(f"known_by {known_by.isoformat()} must be before the end of as_of {as_of}")
     sessions_after(as_of, as_of)  # fail before any read when as_of is outside the pinned XNYS calendar
-    reads = _Reads(engine, as_of, LOOKBACK_DAYS, known_by=known_by)
+    reads = _Reads(engine, as_of, LOOKBACK_DAYS, known_by=known_by, membership_path=membership_path)
     state = MarketState(as_of=as_of, freshness_calendar=xnys_sessions()[3])
     for spec in VARIABLES:
         window, min_obs = window_for(spec.cadence)
@@ -1096,6 +1476,17 @@ def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, lis
     state.spy_basis = reads.spy_basis
     cal = load_calendar() if calendar is None else calendar
     state.events = events_state(as_of, cal)
+    try:
+        state.flow_events = FC.flow_state(as_of, session_table(), cal)
+    except Exception as exc:  # the block reports unknown; it never sinks the record
+        log.warning("market_state: flow calendar failed at {d}: {e}", d=as_of, e=str(exc))
+        state.flow_events = {"rule": FC.FLOW_RULE, "status": "unavailable", "reason": f"error: {type(exc).__name__}"}
+    try:
+        state.treasury_events = TC.treasury_state(as_of, TC.load_schedule())
+    except Exception as exc:  # the block reports unavailable; it never sinks the record
+        log.warning("market_state: Treasury calendar failed at {d}: {e}", d=as_of, e=str(exc))
+        state.treasury_events = {"rule": TC.TREASURY_RULE, "status": "unavailable",
+                                 "reason": f"error: {type(exc).__name__}"}
     state.news_shock = news_shock(state.variables.get("news_first_print", {}),
                                   reads.first_print_obs.get("USEPUINDXD"), cal)
     state.gamma_state = gamma_state(reads.gex_rows(), as_of)
@@ -1110,18 +1501,41 @@ def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, lis
         log.warning("market_state: policy windows failed at {d}: {e}", d=as_of, e=str(exc))
         windows = {"error": type(exc).__name__}
     state.policy_response = policy_response(state.variables, detail, windows)
+    state.sectors = sectors_state(as_of, known_by=reads.known_by,
+                                  path=DS.configured_path() if desk_state_db is _DESK_DB_FROM_SETTINGS else desk_state_db)
     state.source_lineage = {
         "schema": "market-state-source-lineage/1", "status": "partial", "pit_qualified": False,
         "raw_series": reads.raw_lineage,
         "kxfed": reads.kxfed_lineage,
+        "member_panel": reads.member_lineage,
         "unqualified_read_paths": ["ALFRED vintage selection/capture", "dealer-gamma capture",
+                                   "S&P 500 member list (a current view: the file keeps only its newest state)",
                                    "SPY resolved/raw selected window", "calendar publication/capture",
-                                   "KXFED row availability (a proxy: no row records when its commit became visible)"],
+                                   "KXFED row availability (a proxy: no row records when its commit became visible)",
+                                   ("desk_state row availability (computed_at is the desk writer's own clock, "
+                                    "outside its hashed body)")],
         "limitation": "selected raw-input fingerprints only; not full immutable custody or scheduled-run evidence",
     }
     if reads.known_by is not None:
         state.source_lineage["availability_cutoff"] = {"at": reads.known_by.isoformat(), "reads": dict(CUTOFF_READS)}
     return state
+
+
+def sectors_state(as_of: date, *, known_by: datetime | None, path: str | None) -> dict[str, Any]:
+    """The ``sectors`` group (#1417): the desk row for ``as_of`` or the session before, known by the record's cutoff.
+
+    The cutoff is the decision record's end of ``as_of`` (exclusive) or the provisional record's ``known_by``
+    (inclusive), as for the KXFED rows. Never raises: any failure is the group's ``unavailable`` reason.
+    """
+    inclusive = known_by is not None
+    cutoff = known_by if known_by is not None else datetime.combine(as_of + timedelta(days=1), time(0),
+                                                                    tzinfo=timezone.utc)
+    try:
+        return DS.sectors_group(path, as_of, cutoff, inclusive=inclusive, previous_session=_previous_session(as_of),
+                                session_close=session_close)
+    except Exception as exc:  # noqa: BLE001 - the group reports unavailable; it never sinks the record
+        log.warning("market_state: sectors group failed at {d}: {e}", d=as_of, e=str(exc))
+        return DS.unavailable(cutoff, inclusive, f"error: {type(exc).__name__}")
 
 
 # ── Storage (insert-only per as_of; a recompute needs --replace) ──────────
@@ -1272,6 +1686,10 @@ CUTOFF_READS = {
              "acquisition clock + 1 min, or pull_timestamp (transaction start) + 15 min for older rows, a proxy and "
              "not a persistence receipt; no modeled path; the schedule from rows dated up to each day; priced from "
              "raw_payload all_strikes, never the value column (intelligence/regime/policy_path.py)",
+    "desk_state": "the desk row's computed_at at or before the cutoff (the sectors group, #1417); the writer's own "
+                  "clock, not proof of visibility; only the row for the session or the one before it",
+    "sp500_membership": "not cut: the member file keeps no history, so breadth under a cutoff uses the members the "
+                        "file lists now; the member closes are raw_series rows and are cut as above",
     "resolved_series": "not read: it keeps no write clock (the resolver stamps release_date with the raw pull "
                        "date), so SPY comes from YF:SPY:close by pull_timestamp, the record's own fallback basis",
 }

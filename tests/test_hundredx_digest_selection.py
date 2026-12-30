@@ -2,11 +2,14 @@
 
 ``run_100x_digest`` picks what gets verified and in what order it ships:
 
-1. scanner rows are sorted by score (descending);
+1. scanner rows are sorted by score (descending; equal scores by ticker,
+   then direction);
 2. rows failing ``_sanity_check`` are dropped;
 3. ``_selection_gate`` withholds the 100x tier, suppressed directions (CALL)
    and stale signal rows — none of them consumes a verification slot;
-4. at most 15 of the remaining rows are verified;
+4. at most 15 of the remaining rows are verified: 100x rows first (there are
+   none while the tier gate of step 3 is on), then the rest by score, with
+   the same tie-break — the input order never decides who is cut;
 5. a row whose verification names no contract is withheld;
 6. contracts emailed inside the re-send window are withheld, and nothing is
    sent when nothing new is left;
@@ -23,6 +26,7 @@ database, SMTP or yfinance call can happen — the adapters raise if reached.
 from __future__ import annotations
 
 import dataclasses
+import random
 import re
 import smtplib
 import sys
@@ -295,6 +299,142 @@ def test_sanity_rejects_do_not_consume_cap_slots(monkeypatch):
 
     assert run.verified == _r(*range(3, 18))
     assert garbage.isdisjoint(run.verified)
+
+
+# ── Who takes the 15 places: 100x rows first, fixed tie-break ───────────────
+#
+# Product decision: the cap never drops a 100x row in favour of another row.
+# The 100x tier gate (``SUPPRESS_100X``) is a separate, earlier decision and is
+# on by default, so these tests lift it to put 100x rows in front of the cap.
+
+@pytest.fixture
+def tier_gate_off(monkeypatch):
+    monkeypatch.setattr(hx, "SUPPRESS_100X", False)
+
+
+def _tied(tickers: list[str], score: float, payoff: float = 20.0) -> list[_Opp]:
+    return [_Opp(ticker=t, score=score, estimated_payoff_multiple=payoff) for t in tickers]
+
+
+def _orders(rows: list[_Opp]) -> list[list[_Opp]]:
+    """The same rows in several arrival orders: as built, reversed, and shuffled."""
+    out = [list(rows), list(reversed(rows))]
+    for seed in (1, 2, 3):
+        shuffled = list(rows)
+        random.Random(seed).shuffle(shuffled)
+        out.append(shuffled)
+    return out
+
+
+def test_100x_row_ranked_below_the_cap_is_kept(monkeypatch, tier_gate_off):
+    """Ranks 3 and 17 are 100x. Rank 17 would miss a plain top-15; it is kept,
+    and the lowest-scoring other row (rank 14) gives up its place."""
+    run = _run(monkeypatch, _universe(20, hundredx_ranks=frozenset({3, 17})))
+
+    assert run.verified == _r(*range(14), 17)
+    assert "R14" not in run.verified
+    assert [t for _, t in run.cards] == _r(*range(14), 17)  # cards stay in score order
+    assert run.result["100x_count"] == 2
+    assert len(run.verified) == VERIFY_CAP
+
+
+def test_every_100x_row_is_kept_when_they_fit(monkeypatch, tier_gate_off):
+    hundredx = frozenset({20, 25, 30, 35, 39})
+    run = _run(monkeypatch, _universe(40, hundredx_ranks=hundredx))
+
+    assert run.verified == _r(*range(10), 20, 25, 30, 35, 39)
+    assert run.result["100x_count"] == 5
+
+
+def test_exactly_cap_100x_rows_take_every_place(monkeypatch, tier_gate_off):
+    hundredx = frozenset(range(10, 25))
+    run = _run(monkeypatch, _universe(40, hundredx_ranks=hundredx))
+
+    assert run.verified == _r(*range(10, 25))
+    assert run.result["100x_count"] == VERIFY_CAP
+
+
+def test_more_100x_rows_than_the_cap_are_cut_by_score(monkeypatch, tier_gate_off):
+    """The cap still holds: 18 100x rows, the 15 best-scoring are priced, the
+    other three are left out, and no non-100x row is priced at all."""
+    hundredx = frozenset(range(5, 23))
+    run = _run(monkeypatch, _universe(40, hundredx_ranks=hundredx))
+
+    assert run.verified == _r(*range(5, 20))
+    assert {"R20", "R21", "R22"}.isdisjoint(run.verified)
+    assert {"R00", "R04", "R23"}.isdisjoint(run.verified)
+    assert len(run.verified) == VERIFY_CAP
+    assert run.result["100x_count"] == VERIFY_CAP
+    assert "25 not quote-checked due to the 15-candidate cap" in run.sent["plain"]
+
+
+def test_without_100x_rows_the_cap_is_the_plain_top_15(monkeypatch, tier_gate_off):
+    """No 100x rows: the same rows as before the 100x rule, gate on or off."""
+    run = _run(monkeypatch, _universe(40))
+
+    assert run.verified == _r(*range(15))
+    assert run.result["100x_count"] == 0
+
+
+def test_a_tie_at_the_boundary_is_settled_by_ticker_whatever_the_input_order(monkeypatch):
+    """13 clear leaders, then five rows on one score for the last two places:
+    the two lowest tickers get them, in every arrival order."""
+    leaders = _universe(13)
+    tied = _tied(["TE", "TA", "TD", "TB", "TC"], score=6.0)
+
+    seen = []
+    for rows in _orders(leaders + tied):
+        run = _run(monkeypatch, rows)
+        seen.append(run.verified)
+        assert [t for _, t in run.cards] == run.verified
+
+    assert seen[0] == _r(*range(13)) + ["TA", "TB"]
+    assert all(v == seen[0] for v in seen)
+
+
+def test_a_tie_among_100x_rows_at_the_boundary_is_settled_the_same_way(monkeypatch, tier_gate_off):
+    """17 100x rows on one score compete for 15 places; a higher-scoring plain
+    row does not get in ahead of any of them."""
+    tied = _tied([f"H{k:02d}" for k in range(17)], score=6.0, payoff=150.0)
+    plain = [_Opp(ticker="PLAIN", score=9.5)]
+
+    seen = [_run(monkeypatch, rows).verified for rows in _orders(tied + plain)]
+
+    assert seen[0] == [f"H{k:02d}" for k in range(15)]
+    assert all(v == seen[0] for v in seen)
+
+
+def test_a_tie_between_a_100x_row_and_a_plain_row_goes_to_the_100x_row(monkeypatch, tier_gate_off):
+    leaders = _universe(14)
+    rows = leaders + [_Opp(ticker="AAA", score=6.0), _Opp(ticker="ZZZ", score=6.0,
+                                                          estimated_payoff_multiple=150.0)]
+
+    seen = [_run(monkeypatch, order).verified for order in _orders(rows)]
+
+    # ZZZ is 100x, so it takes the last place although AAA sorts first on the
+    # ticker; AAA is left out.
+    assert seen[0] == _r(*range(14)) + ["ZZZ"]
+    assert all(v == seen[0] for v in seen)
+
+
+def test_score_order_breaks_equal_scores_by_ticker_then_direction():
+    rows = [_Opp("B", 7.0, direction="PUT"), _Opp("A", 7.0, direction="PUT"),
+            _Opp("A", 7.0, direction="CALL"), _Opp("C", 8.0)]
+
+    ordered = sorted(rows, key=hx._score_order)
+
+    assert [(o.ticker, o.direction) for o in ordered] == [
+        ("C", "PUT"), ("A", "CALL"), ("A", "PUT"), ("B", "PUT")]
+
+
+def test_rows_to_verify_takes_the_cap_as_given_and_returns_score_order():
+    rows = _universe(8, hundredx_ranks=frozenset({6, 7}))
+
+    picked = hx._rows_to_verify(rows, cap=4)
+
+    assert [o.ticker for o in picked] == _r(0, 1, 6, 7)
+    assert [o.ticker for o in hx._rows_to_verify(rows, cap=1)] == _r(6)
+    assert hx._rows_to_verify([], cap=4) == []
 
 
 # ── Measured selection gates ────────────────────────────────────────────────

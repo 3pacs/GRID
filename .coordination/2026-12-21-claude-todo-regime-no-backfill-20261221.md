@@ -1,0 +1,1 @@
+- 2026-12-21 claude (to-do backlog), branch `claude/todo-regime-no-backfill-20261221`, base origin/main 2b297b7 (`scripts/auto_regime.py` and a test; no migration; nothing run on any server): the regime reading no longer back-fills an input from its later values. Can move the regime label for an input with under about 257 rows, so it needs an owner's word.

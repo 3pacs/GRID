@@ -46,10 +46,14 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import DateTime, bindparam, inspect, text
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
 from analysis.desk_brief import Section, SessionTimes, Trial, iso, parse_clock
+from intelligence.regime.market_state_reader import (
+    DECISION_ASOF_SQL,
+    DECISION_CURRENT_SQL,
+)
 
 IDENT = re.compile(r"^[a-z_][a-z0-9_]{0,63}$")
 SOURCES_SCHEMA = "desk-brief-sources/1"
@@ -103,20 +107,9 @@ def previous_session(day: date, *, calendar=None) -> date:
 # superseded version (#1191) from its computed_at until its superseded_at. The time predicates come before the
 # LIMIT, and ties break on the clock, then current before archived, then the newest archive row. _MS_SQL is the same
 # read where the revisions table does not exist (before migration market_state_revs_20261125).
-_MS_ASOF_SQL = text(
-    "SELECT as_of_date, computed_at, rule, record, superseded_at, src FROM ("
-    " SELECT as_of_date, computed_at, rule, record, CAST(NULL AS TIMESTAMP) AS superseded_at, 0 AS src,"
-    " CAST(0 AS BIGINT) AS rid FROM market_state_daily WHERE as_of_date <= :d AND computed_at <= :t"
-    " UNION ALL"
-    " SELECT as_of_date, computed_at, rule, record, superseded_at, 1 AS src, id AS rid"
-    " FROM market_state_daily_revisions WHERE as_of_date <= :d AND computed_at <= :t AND superseded_at > :t"
-    ") AS stood ORDER BY as_of_date DESC, computed_at DESC, src, rid DESC LIMIT 1"
-).bindparams(bindparam("t", type_=DateTime()))
-_MS_SQL = text(
-    "SELECT as_of_date, computed_at, rule, record, CAST(NULL AS TIMESTAMP) AS superseded_at, 0 AS src"
-    " FROM market_state_daily WHERE as_of_date <= :d AND computed_at <= :t"
-    " ORDER BY as_of_date DESC, computed_at DESC LIMIT 1"
-).bindparams(bindparam("t", type_=DateTime()))
+# One statement of the as-of join (#1191), shared with the regime classifier's reader.
+_MS_ASOF_SQL = DECISION_ASOF_SQL
+_MS_SQL = DECISION_CURRENT_SQL
 # What computed_at means in the market-state section (facts["computed_at_basis"]).
 MS_CLOCK_BASIS = ("mutation: when griddb wrote the version. Readers saw it only from its commit, later by the rest "
                   "of its transaction, so a replay shows what had been written by the brief's clock")
@@ -305,7 +298,9 @@ def market_state(engine: Engine, kind: str, session: SessionTimes, as_of: dateti
     if expected is not None and rec_day < expected.isoformat():
         problems.append(f"latest record is for {rec_day}; the writer normally has {expected.isoformat()} by now")
     facts = {"record_date": rec_day, "computed_at": iso(computed), "computed_at_basis": MS_CLOCK_BASIS,
-             "notable": notable, "events": rec.get("events"), "pending": sorted((rec.get("pending") or {}).keys())}
+             "notable": notable, "events": rec.get("events"), "flow_events": rec.get("flow_events"),
+             "treasury_events": rec.get("treasury_events"),
+             "pending": sorted((rec.get("pending") or {}).keys())}
     if superseded is not None:
         facts["superseded_at"] = iso(superseded)
     if prov_facts:
@@ -315,7 +310,116 @@ def market_state(engine: Engine, kind: str, session: SessionTimes, as_of: dateti
 
 # ── event calendar (#1293 forward parts) ─────────────────────────────────────
 
+def _blackout_state(b: dict, session_day: date) -> tuple[str, bool]:
+    """The FOMC blackout state at the brief's session, re-derived from the meeting the record names.
+
+    The record's ``fomc_blackout`` is computed at the record's session, one or more days before the brief's, so its
+    status can be out of date. The window around the named meeting is recomputed with the same rule
+    (``flow_calendar.blackout_window``) and checked against the brief's session.
+
+    Returns ``(line, known)``. ``known`` is False whenever the state cannot be re-derived for the session, so the
+    caller decides on a problem from the state itself rather than from the line's wording (#1831 review note 1).
+    """
+    from intelligence.regime.flow_calendar import blackout_window
+
+    meeting = b.get("meeting") if b.get("status") == "in_blackout" else b.get("next_meeting")
+    if b.get("status") not in ("in_blackout", "not_in_blackout") or not meeting:
+        return f"FOMC blackout: unknown ({b.get('reason') or b.get('status')})", False
+    try:
+        window = blackout_window(date.fromisoformat(str(meeting)))
+    except ValueError:
+        window = None
+    if window is None:
+        return f"FOMC blackout: unknown (no blackout window for meeting {meeting})", False
+    start, end = window
+    if session_day < start:
+        return f"FOMC blackout: next starts {start.isoformat()} (meeting {meeting})", True
+    if session_day <= end:
+        return f"FOMC blackout: in it, {start.isoformat()} to {end.isoformat()} (meeting {meeting})", True
+    return (f"FOMC blackout: unknown (the record names meeting {meeting}, whose window ended {end.isoformat()}; "
+            "it names no later meeting)"), False
+
+
+def _blackout_line(b: dict, session_day: date) -> str:
+    """The line of :func:`_blackout_state` alone."""
+    return _blackout_state(b, session_day)[0]
+
+
+def _flow_lines(flow: dict, record_day: str | None, session_day: date) -> tuple[list[str], list[str]]:
+    """market-state/5's ``flow_events`` block (#1310), as read from the decision record.
+
+    The block is computed at the record's own session, which is earlier than the brief's session. The dated list
+    keeps only dates on or after the brief's session and names its horizon end (the record's session plus 14 days);
+    when that end is before the brief's session the list is reported unknown rather than as an empty, backwards span;
+    the blackout state is re-checked against the brief's session; the ended-release-lists line is as of the record.
+
+    Returns ``(lines, problems)``. Every flow line that reads unknown (a block that is not ok, a list whose horizon
+    ended before the session, a blackout state that cannot be re-derived) is also a problem, so the section's
+    problems say the flow dates are missing instead of a reader taking an unknown line for a quiet calendar. Ended
+    release lists are a problem too; every flow problem is decided here, none in ``calendar``.
+    """
+    at = f"record for session {record_day}" if record_day else "market-state record"
+    head = f"flow dates ({flow.get('rule')}, rule-derived, from the {at})"
+    lines: list[str] = []
+    problems: list[str] = []
+    if flow.get("status") != "ok":
+        lines.append(f"{head}: {flow.get('status')} ({flow.get('reason')})")
+        problems.append(f"flow dates {flow.get('status')} in the {at} ({flow.get('reason')})")
+    else:
+        keep = session_day.isoformat()
+        within = [e for e in (flow.get("within_14d") or []) if str(e.get("date")) >= keep]
+        try:
+            horizon = (date.fromisoformat(record_day) + timedelta(days=14)).isoformat() if record_day else None
+        except ValueError:
+            horizon = None
+        if horizon is not None and horizon < keep:
+            # A record more than 14 days older than the brief's session: its list cannot cover the session.
+            lines.append(f"{head}: unknown (the record's 14-day horizon ended {horizon}, before this session {keep})")
+            problems.append(f"flow dates unknown: the 14-day horizon of the {at} ended {horizon}, before this session {keep}")
+        else:
+            span = f"{keep} to {horizon}" if horizon else f"from {keep} within the record's 14-day horizon"
+            listed = ", ".join(f"{e.get('event')} {e.get('date')}" for e in within)
+            lines.append(f"{head}, {span}: " + (listed or "none"))
+    b = flow.get("fomc_blackout") or {}
+    if b:
+        blackout, known = _blackout_state(b, session_day)
+        lines.append(blackout)
+        if not known:
+            problems.append(blackout)
+    cov = flow.get("release_coverage") or {}
+    if cov.get("ended"):
+        lines.append(f"release lists with no later date, as of the {at} ({cov.get('status')}): "
+                     + ", ".join(cov["ended"]))
+        problems.append("release lists ended in the market-state calendar: " + ", ".join(cov["ended"]))
+    return lines, problems
+
+
+def _treasury_lines(block: dict, record_day: str | None, session_day: date) -> tuple[list[str], list[str]]:
+    """market-state/7's ``treasury_events`` block (#1310): the next borrowing-estimate and refunding days.
+
+    The block is computed at the record's session, before the brief's. A date that has passed by the brief's session is
+    dropped, and its kind then reads as having no known date. Returns ``(lines, problems)``: a block with no dates and
+    a kind with no date on or after the session are problems, so a missing date never reads as a quiet calendar.
+    """
+    at = f"record for session {record_day}" if record_day else "market-state record"
+    head = f"Treasury dates ({block.get('rule')}, published schedule, day only, from the {at})"
+    if block.get("status") not in ("ok", "partial", "stale"):
+        line = f"{head}: {block.get('status')} ({block.get('reason')})"
+        return [line], [line]
+    keep = session_day.isoformat()
+    dates = {k: str(v.get("date")) for k, v in (block.get("next") or {}).items() if str(v.get("date")) >= keep}
+    if record_day == keep:
+        dates.update({k: keep for k in block.get("today") or []})
+    kinds = set(block.get("next") or {}) | set(block.get("ended") or [])
+    missing = sorted(kinds - set(dates))
+    lines = [f"{head}: " + (", ".join(f"{k} {d}" for k, d in sorted(dates.items(), key=lambda x: (x[1], x[0])))
+                            or "none known")]
+    problems = [f"no Treasury date on or after {keep} in the {at}: " + ", ".join(missing)] if missing else []
+    return lines, problems
+
+
 def calendar(session: SessionTimes, as_of: datetime, *, market_events: dict | None = None,
+             flow_events: dict | None = None, treasury_events: dict | None = None, record_day: str | None = None,
              events=None, xnys=None, horizon: int = 5) -> Section:
     from analysis.factory_session_calendar import (
         EVENT_PINS,
@@ -357,6 +461,18 @@ def calendar(session: SessionTimes, as_of: datetime, *, market_events: dict | No
         listed = ", ".join(f"{e.get('event')} {e.get('date')}" for e in within) or "none"
         lines.append(f"market-state record's release list (FRED dates, no known-at): {listed}")
         facts["market_state_events"] = within
+    if flow_events is not None:
+        flow_lines, flow_problems = _flow_lines(flow_events, record_day, session.day)
+        lines.extend(flow_lines)
+        problems.extend(flow_problems)
+        facts["flow_events"] = flow_events
+    elif market_events is not None:
+        lines.append("flow dates: the market-state record has no flow_events block (written before market-state/5)")
+    if treasury_events is not None:                  # a record written before market-state/7 has no block
+        treasury_lines, treasury_problems = _treasury_lines(treasury_events, record_day, session.day)
+        lines.extend(treasury_lines)
+        problems.extend(treasury_problems)
+        facts["treasury_events"] = treasury_events
     return Section(key, title, "ok", src, as_of, tuple(lines), facts, tuple(problems))
 
 
@@ -988,13 +1104,106 @@ def _r(v: Any) -> str:
     return f"{v:+.3f}" if isinstance(v, (int, float)) else "n/a"
 
 
-def paper_record(path: str | None, kind: str, as_of: datetime | None = None) -> Section:
+MEASURE_THESIS = {"PASS": "strengthened", "FAIL": "weakened"}
+
+
+def _look_month(value: Any) -> str | None:
+    clock = parse_clock(value)
+    return clock.strftime("%Y-%m") if clock else None
+
+
+def desk_measure(modules: list, month: str) -> tuple[list[str], dict]:
+    """The desk loop's monthly measure (milestone 15), counted from the summary's own look fields.
+
+    Counts only: nothing is graded or re-derived here. A trade module whose registered look is SPENT is
+
+    * passed (the milestone's "confirmed out of sample") when the look's result is PASS, its source has not
+      marked the pass as no longer citable, and the record agrees with its source;
+    * retired when the result is FAIL, or a PASS its source says is no longer citable (it keeps its stored PASS);
+    * closed unresolved for any other result, and for ANY spent look whose record differs from its source
+      (``agrees_with_source`` false): disputed, so never passed or retired.
+
+    For the thesis the module tests, PASS reads strengthened, FAIL weakened, anything else unresolved. A lapsed
+    pass and a disputed look read unresolved: that is where the thesis stands now. "In the
+    month" is the UTC month of the look's own clock; the rest is to date. A queue-wide look (a module row with no
+    trades) is named apart and never counted as a module; one whose record differs from its source keeps its
+    place there with its counts withheld and reads unresolved. A module still collecting adds nothing here: its
+    count toward its look is on its own line. No R appears in these lines or facts for any module: the module
+    lines above them are written as before and are not changed by the measure.
+    """
+    groups: dict[str, list[dict]] = {"passed": [], "retired": [], "unresolved": []}
+    queue: list[dict] = []
+    for m in modules:
+        if not isinstance(m, dict):
+            continue
+        look = m.get("look") or {}
+        if look.get("status") != "SPENT":
+            continue
+        row = {"module_id": m.get("module_id"), "name": m.get("name") or m.get("module_id"), "look_id": look.get("id"),
+               "result": look.get("result"), "looked_at": look.get("looked_at"),
+               "in_month": _look_month(look.get("looked_at")) == month}
+        disputed = look.get("agrees_with_source") is False     # the record and its source disagree about this look
+        if m.get("trades") is None and "trades" in m:          # a queue-wide look: not a trade module
+            cleared = None if disputed else look.get("cleared")   # a disputed look's stored counts are withheld
+            queue.append({**row, "cleared": cleared, "k": None if disputed else look.get("k"),
+                          "differs_from_source": disputed,
+                          "thesis": "strengthened" if isinstance(cleared, int) and cleared > 0 else "unresolved"})
+            continue
+        result = look.get("result")
+        lapsed = result == "PASS" and look.get("citable") is False
+        row["thesis"] = "unresolved" if disputed or lapsed else MEASURE_THESIS.get(result, "unresolved")
+        if disputed:                                           # never passed or retired while the two disagree
+            groups["unresolved"].append({**row, "why": "the record differs from its source"})
+        elif result == "PASS" and not lapsed:
+            groups["passed"].append(row)
+        elif result == "FAIL" or lapsed:
+            groups["retired"].append({**row, "why": "look failed" if result == "FAIL" else "pass no longer citable"})
+        else:
+            groups["unresolved"].append(row)
+
+    def n(key: str) -> str:
+        rows = groups[key]
+        return f"{sum(1 for r in rows if r['in_month'])} ({len(rows)})"
+
+    def day(r: dict) -> str:
+        clock = parse_clock(r.get("looked_at"))
+        return clock.strftime("%Y-%m-%d") if clock else "date unknown"
+
+    first = (f"desk measure, {month} (to date in brackets): forward looks passed {n('passed')}, "
+             f"modules retired {n('retired')}, looks closed unresolved {n('unresolved')}")
+    if not any(groups.values()) and not queue:
+        first += "; no look has been spent"
+    lines = [first]
+    if groups["passed"]:
+        lines.append("passed its forward look: " + "; ".join(f"{r['name']} ({day(r)})" for r in groups["passed"]))
+    if groups["retired"]:
+        lines.append("retired: " + "; ".join(f"{r['name']} ({r['why']}, {day(r)})" for r in groups["retired"]))
+    if groups["unresolved"]:
+        lines.append("closed unresolved: " + "; ".join(
+            f"{r['name']} (stored result {r['result']}, {r['why']}, {day(r)})" if r.get("why")
+            else f"{r['name']} ({r['result']}, {day(r)})" for r in groups["unresolved"]))
+    if queue:
+        lines.append("queue-wide looks taken (not modules): " + "; ".join(
+            f"{r['name']} ({day(r)}, source disputed; counts withheld)" if r["differs_from_source"]
+            else f"{r['name']} ({day(r)}, cleared {r['cleared']} of {r['k']})" for r in queue))
+    logged = [r for rows in groups.values() for r in rows if r["in_month"]] + [r for r in queue if r["in_month"]]
+    if logged:
+        lines.append(f"results logged in {month}: " + "; ".join(f"{r['name']} {r['thesis']}" for r in logged))
+    facts = {"month": month, **{k: {"in_month": sum(1 for r in v if r["in_month"]), "to_date": len(v), "modules": v}
+                                for k, v in groups.items()}, "queue_looks": queue}
+    return lines, facts
+
+
+def paper_record(path: str | None, kind: str, as_of: datetime | None = None, *, month: str | None = None) -> Section:
     """The D4 paper record's summary (desk-paper-summary/1, written by the paper-record job, 3pacs/gex).
 
     Read format agreed with its owner (side-session note paper-record-read-format-20261121.md): the summary file
     only, never its ledger. The summary has already applied each registration's disclosure rule: ``stats`` is
     null unless the registration allows interim outcomes or the look is SPENT. The brief copies ``stats`` when it is
     non-null and never derives a mean, sign or hit rate from counts. Gross-only stats (before costs) are not shown.
+
+    ``month`` (YYYY-MM, the session's month) adds the desk loop's monthly measure, counted from the same summary
+    (``desk_measure``). Without it the section is as before.
     """
     title, key = "Graded paper calls (R after costs vs the null)", "paper_record"
     if not path:
@@ -1037,4 +1246,8 @@ def paper_record(path: str | None, kind: str, as_of: datetime | None = None) -> 
     if desk:
         looks = ", ".join(f"{k} {v}" for k, v in sorted((desk.get("looks") or {}).items()))
         lines.append(f"desk: {desk.get('modules')} modules, {desk.get('graded')} graded calls; looks {looks or 'none'}")
-    return Section(key, title, "ok", path, clock, tuple(lines), {"run_id": d.get("run_id")}, tuple(problems))
+    facts: dict = {"run_id": d.get("run_id")}
+    if month:
+        measure_lines, facts["measure"] = desk_measure(d.get("modules") or [], month)
+        lines += measure_lines
+    return Section(key, title, "ok", path, clock, tuple(lines), facts, tuple(problems))

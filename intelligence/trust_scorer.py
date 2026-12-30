@@ -32,6 +32,7 @@ from typing import Any, Callable
 from loguru import logger as log
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 
 from ingestion.altdata.quiverquant_identity import (
     calendar_dated_leftover_sql,
@@ -46,6 +47,7 @@ from evaluation.prices import (
     session_on_or_before,
 )
 from ingestion.altdata import quiverquant_transactions as tx
+from intelligence.actor_identity import is_placeholder_ticker
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -336,6 +338,34 @@ def _direction_from_text(raw: Any) -> str:
     return "unknown"
 
 
+def grade_signal_on_stock_move(direction: Any, entry_price: Any, exit_price: Any) -> str:
+    """``"right"``, ``"wrong"`` or ``"ungraded"``: the signal's direction against the stock's own move.
+
+    The option's profit or loss plays no part. The rule is the signal evaluator's
+    (``evaluation.signal_outcomes``) with its dead band, ``MOVE_THRESHOLD_PCT``: a move of 1% or less
+    either way proves nothing. An unknown or neutral direction and a missing or unusable price are
+    ungraded too, never a wrong. The caller must pass two prices on one share basis, each of its own
+    session.
+    """
+    from evaluation.signal_outcomes import _classify_direction
+
+    side = {"bullish": "BUY", "bearish": "SELL"}.get(_direction_from_text(direction))
+    prices: list[float] = []
+    for raw in (entry_price, exit_price):
+        try:
+            price = float(raw) if not isinstance(raw, bool) else math.nan
+        except (TypeError, ValueError):
+            price = math.nan
+        if not math.isfinite(price) or price <= 0:
+            return "ungraded"
+        prices.append(price)
+    if side is None:
+        return "ungraded"
+    entry, exit_ = prices
+    outcome = _classify_direction(side, (exit_ - entry) / entry * 100.0, MOVE_THRESHOLD_PCT)
+    return {"CORRECT": "right", "WRONG": "wrong"}.get(outcome, "ungraded")
+
+
 def _infer_signal_direction(
     signal_type: str | None,
     signal_value: Any,
@@ -388,6 +418,9 @@ def _infer_signal_direction(
 
 # Recency weighting half-life in days
 RECENCY_HALF_LIFE_DAYS: int = 90
+
+# What one losing trade takes off each signal that was wrong on it (a row in trade_signal_trust_events).
+LOSING_TRADE_TRUST_DELTA: float = -0.03
 
 # 2026-04-29: source_types proven noise by signal_replay_backtest.
 # Membership rule: replay shows |lift_buy_minus_sell| < 0.5% over n>=200.
@@ -442,9 +475,40 @@ class ConvergenceEvent:
 
 # ── Table Setup ────────────────────────────────────────────────────────────
 
+#: Everything ``_ensure_tables`` creates.
+_TRUST_RELATIONS: tuple[str, ...] = (
+    "signal_sources",
+    "idx_signal_sources_pending",
+    "idx_signal_sources_type_id",
+    "idx_signal_sources_ticker",
+    "idx_signal_sources_trust",
+    "source_trust_scores_cached",
+    "idx_stsc_trust_desc",
+    "idx_stsc_updated_at",
+)
+
+
+def _missing_trust_relations(conn: Any) -> list[str]:
+    """Those of ``_TRUST_RELATIONS`` the search path doesn't have. Takes no table lock."""
+    return [row[0] for row in conn.execute(text("""
+        SELECT r.name FROM unnest(CAST(:names AS TEXT[])) AS r(name)
+        WHERE pg_catalog.to_regclass(r.name) IS NULL
+    """), {"names": list(_TRUST_RELATIONS)}).fetchall()]
+
+
 def _ensure_tables(engine: Engine) -> None:
-    """Create signal_sources table if it does not exist."""
+    """Create the trust tables and indexes that do not exist.
+
+    Readers call this too, the dashboard included. ``CREATE INDEX IF NOT
+    EXISTS`` locks the table before it looks for the index, so it waits for
+    every open write to ``signal_sources`` and holds up the next ones. The
+    dashboard's trust section timed out that way (2026-12-23, -28 and -29), so
+    the DDL runs only when something is missing.
+    """
     with engine.begin() as conn:
+        if (getattr(getattr(conn, "dialect", None), "name", None) == "postgresql"
+                and not _missing_trust_relations(conn)):
+            return
         conn.execute(text("""
             CREATE TABLE IF NOT EXISTS signal_sources (
                 id              BIGSERIAL PRIMARY KEY,
@@ -1218,12 +1282,70 @@ def compute_trust_scores(
     return {"sources": sources, "total": len(sources), "outcome_basis": basis}
 
 
+#: Limit on the one read below. Hermes gives a pass 480 s, plus 300 s for what
+#: cannot stop at that budget; a read this slow is not worth waiting for.
+_STORED_TRUST_TIMEOUT_MS = 30_000
+
+#: One row per feed and distinct stored aggregate. Every column of the UPDATE in
+#: ``_propagate_trust`` is here, so one matching row means nothing to write.
+#: The CASE is ``feed_source_id_sql()`` written out (a test compares them).
+_STORED_TRUST_SQL = """
+    SELECT source_type,
+           CASE WHEN substr(source_id, 1, 3) = 'qq_' AND position(':' in source_id) > 0
+                THEN split_part(source_id, ':', 1) ELSE source_id END AS feed_id,
+           trust_score, hit_count, miss_count, avg_lead_time_hours
+    FROM signal_sources
+    GROUP BY 1, 2, 3, 4, 5, 6
+"""
+
+
+def _trust_values(ts: Any, hits: Any, misses: Any, lead: Any) -> tuple[Any, ...]:
+    """The four stored aggregates, comparable whether the column is NUMERIC or double precision."""
+    return tuple(None if v is None else float(v) for v in (ts, hits, misses, lead))
+
+
+def _sources_already_stored(engine: Engine, sources: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """Keys of the sources whose rows all hold exactly the aggregates just computed.
+
+    One read replaces a walk of short transactions per source. A source with no
+    stored row, or with rows that disagree, is not in the set, so it is written.
+
+    The read counts against the caller's budget, so it has its own limit
+    (``_STORED_TRUST_TIMEOUT_MS``). It only saves work: if the database cancels
+    or drops it, nothing is skipped and every source is written, as before.
+    """
+    if not sources:
+        return set()
+    try:
+        with engine.connect() as conn:
+            if getattr(getattr(conn, "dialect", None), "name", None) == "postgresql":
+                conn.execute(text("SELECT set_config('statement_timeout', :ms, true)"),
+                             {"ms": str(_STORED_TRUST_TIMEOUT_MS)})
+            rows = conn.execute(text(_STORED_TRUST_SQL)).fetchall()
+    except OperationalError as exc:
+        log.warning("Trust propagation: stored values unreadable, writing every source: {e}", e=str(exc)[:200])
+        return set()
+    stored: dict[tuple[str, str], set[tuple[Any, ...]]] = {}
+    for src_type, feed_id, ts, hits, misses, lead in rows:
+        stored.setdefault((str(src_type), str(feed_id)), set()).add((ts, hits, misses, lead))
+    current: set[tuple[str, str]] = set()
+    for s in sources:
+        key = _trust_source_key(s)
+        held = stored.get(key, set())
+        if len(held) == 1 and _trust_values(*next(iter(held))) == _trust_values(
+            s["trust_score"], s["hit_count"], s["miss_count"], s["avg_lead_time_hours"],
+        ):
+            current.add(key)
+    return current
+
+
 def _propagate_trust(engine: Engine, entry: dict[str, Any]) -> int:
     """Write one source's aggregates to its signal_sources rows (50-row pages).
 
     One UPDATE per short transaction changes at most 50 rows for every
-    source. On failure the exception carries ``trust_rows_propagated`` (rows
-    of this source already committed).
+    source. A row that already holds the four values is left alone, and the
+    returned count is of rows changed. On failure the exception carries
+    ``trust_rows_propagated`` (rows of this source already committed).
     """
     src_type, src_id = entry["source_type"], entry["source_id"]
     params = {
@@ -1256,6 +1378,10 @@ def _propagate_trust(engine: Engine, entry: dict[str, Any]) -> int:
                           AND (source_id = :si
                                OR (CAST(:keyed_prefix AS TEXT) IS NOT NULL
                                    AND substr(source_id, 1, :keyed_len) = :keyed_prefix))
+                          AND (trust_score IS DISTINCT FROM CAST(:ts AS DOUBLE PRECISION)
+                               OR hit_count IS DISTINCT FROM CAST(:hc AS INTEGER)
+                               OR miss_count IS DISTINCT FROM CAST(:mc AS INTEGER)
+                               OR avg_lead_time_hours IS DISTINCT FROM CAST(:alt AS DOUBLE PRECISION))
                     """).bindparams(bindparam("target_ids", expanding=True)),
                         {**params, "target_ids": ids}).rowcount
         except Exception as exc:
@@ -1284,7 +1410,10 @@ def update_trust_scores(
 
     Updates the trust aggregates (``trust_score``, ``hit_count``,
     ``miss_count``, ``avg_lead_time_hours``) on every ``signal_sources`` row
-    of each source. The outcome basis follows
+    of each source that does not hold them yet. Trust decays by calendar day,
+    so a later pass of the same day repeats most values; those sources are
+    skipped (``propagated_rows`` 0) and their rows already hold the same
+    numbers. The outcome basis follows
     ``GRID_TRUST_USE_CORRECTED_OUTCOMES``.
 
     Returns ranked list of source dicts.
@@ -1296,8 +1425,9 @@ def update_trust_scores(
     stops and the result carries ``complete=False`` plus ``resume_after``
     (the last key written), so the next call carries on from there. At
     ~13.6k sources the full walk takes ~12-14 min on grid-svr, longer than
-    the Hermes step that used to wrap it. ``sources`` then holds only the
-    sources written by this call, ranked; ``ranked_sources`` holds the full
+    the Hermes step that used to wrap it (measured before unchanged sources
+    were skipped). ``sources`` then holds only the sources covered by this
+    call, ranked; ``ranked_sources`` holds the full
     ranked list. With neither argument the behaviour is unchanged: every
     source, in rank order.
     """
@@ -1311,6 +1441,7 @@ def update_trust_scores(
             (s for s in todo if after is None or _trust_source_key(s) > after),
             key=_trust_source_key,
         )
+    already_stored = _sources_already_stored(engine, todo)
     complete = True
     last_key = after
     sources_updated: list[dict[str, Any]] = []
@@ -1319,7 +1450,9 @@ def update_trust_scores(
             complete = False
             break
         try:
-            entry["propagated_rows"] = _propagate_trust(engine, entry)
+            entry["propagated_rows"] = (
+                0 if _trust_source_key(entry) in already_stored else _propagate_trust(engine, entry)
+            )
         except Exception as exc:
             exc.trust_rows_updated = (
                 sum(s.get("propagated_rows", 0) for s in sources_updated)
@@ -1328,6 +1461,12 @@ def update_trust_scores(
             raise
         sources_updated.append(entry)
         last_key = _trust_source_key(entry)
+
+    log.info(
+        "Trust propagation: {w} of {n} sources had changed values, {r} rows written",
+        w=sum(_trust_source_key(s) not in already_stored for s in sources_updated),
+        n=len(sources_updated), r=sum(s["propagated_rows"] for s in sources_updated),
+    )
 
     if resumable:
         sources_updated.sort(key=lambda s: s.get("rank", 0))
@@ -2151,13 +2290,19 @@ def _score_forward_outcomes(engine: Engine) -> dict[str, Any]:
         return {"error": str(exc)}
 
 
-def _sync_actor_trust(engine: Engine) -> int:
-    try:
-        from intelligence.actor_signal_bridge import sync_actor_trust_to_signal_sources
-        return sync_actor_trust_to_signal_sources(engine)
-    except Exception as exc:
-        log.debug("Actor trust sync skipped: {e}", e=str(exc))
-        return 0
+def _sync_actor_trust(
+    engine: Engine,
+    scored: list[dict[str, Any]],
+    should_continue: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Give the rows of sources without a computed trust their actor's score."""
+    from intelligence.actor_signal_bridge import sync_actor_trust_to_signal_sources
+
+    return sync_actor_trust_to_signal_sources(
+        engine,
+        scored_sources={_trust_source_key(s) for s in scored},
+        should_continue=should_continue,
+    )
 
 
 def run_trust_cycle(
@@ -2170,37 +2315,38 @@ def run_trust_cycle(
 
     Steps:
       1. Score pending signals against actual price outcomes
-      2. Sync actor trust scores into signal_sources
-      3. Update trust scores with Bayesian recency weighting
+      2. Update trust scores with Bayesian recency weighting
+      3. Sync actor trust scores to the sources step 2 has no score for
       4. Detect convergence events
-      5. Generate human-readable report (from steps 3 and 4)
+      5. Generate human-readable report (from steps 2 and 4)
 
     Designed to be called by hermes_operator on a recurring schedule.
 
-    Order and end state (2026-11-18). Before this change the order was
-    score, propagate, convergence, actor sync, then a report that called
-    ``update_trust_scores`` again. That second propagation overwrote the
-    actor-sync values on every propagated row, so the end state of
-    ``signal_sources.trust_score`` was the computed trust. Running the actor
-    sync before the one propagation gives the same end state with one
-    ~12-14 min propagation instead of two. Convergence still reads the
-    computed values.
+    Order and end state. A scored source's rows hold its computed trust, and
+    the rows of any other source its actor's score, before convergence reads
+    them. Until 2026-12-29 the sync ran first and wrote every row with a known
+    actor, about 1.07 million in one transaction, and the propagation then put
+    the computed trust back on the scored ones: the same end state, with
+    nearly every row written twice a cycle. The sync now leaves scored sources
+    alone, so it needs the finished propagation's list and runs after it.
 
     Resumable (``should_continue`` and/or ``progress`` given, as Hermes
     does): ``progress`` is a caller-owned dict that carries the cycle across
-    calls. A call with an empty ``progress`` scores pending signals, writes
-    forward outcomes and syncs actor trust, then starts propagation. When
+    calls. A call with an empty ``progress`` scores pending signals and writes
+    forward outcomes, then starts propagation. When
     ``should_continue()`` turns False mid-propagation, the call returns
     ``{"complete": False, ...}``, and ``progress`` keeps the scoring result
     and the last propagated key. The next call skips straight to propagation
-    from that key. When propagation finishes, convergence and the report run,
-    ``progress`` is cleared, and the result carries ``complete=True``.
-    ``should_continue`` is checked between sources only, so the pre-
-    propagation steps and one source's pages always run to completion.
+    from that key. When propagation finishes, the actor sync, convergence and
+    the report run, ``progress`` is cleared, and the result carries
+    ``complete=True``. ``should_continue`` is checked between sources only, so
+    the pre-propagation steps and one source's pages always run to completion.
+    A sync cut short by it leaves the rest to the next cycle.
     With neither argument the cycle runs to completion in one call.
 
     Returns:
-        dict with scoring, trust_update, convergence, report and complete.
+        dict with scoring, trust_update, convergence, report, complete, and the
+        actor sync's committed rows and, when it stopped early, why.
     """
     if progress is None:
         progress = {}
@@ -2214,10 +2360,6 @@ def run_trust_cycle(
         # 1b. Corrected outcomes (additive table; legacy column untouched).
         forward_outcomes = _score_forward_outcomes(engine)
 
-        # 2. Sync actor trust scores back to signal_sources (see docstring
-        #    for why this now precedes propagation).
-        actor_sync_count = _sync_actor_trust(engine)
-
         progress.clear()
         progress.update({
             "stage": "propagate",
@@ -2226,7 +2368,6 @@ def run_trust_cycle(
             "propagated_sources": 0,
             "scoring": scoring,
             "forward_outcomes": forward_outcomes,
-            "actor_trust_synced": actor_sync_count,
         })
     else:
         log.info(
@@ -2237,7 +2378,7 @@ def run_trust_cycle(
     progress["passes"] = int(progress.get("passes", 0)) + 1
     resumable = should_continue is not None or progress.get("resume_after") is not None
 
-    # 3. Update trust scores
+    # 2. Update trust scores
     if resumable:
         trust_update = update_trust_scores(
             engine,
@@ -2270,6 +2411,9 @@ def run_trust_cycle(
     ranked = trust_update.pop("ranked_sources", None)
     report_input = {"sources": ranked if ranked is not None else trust_update.get("sources", [])}
 
+    # 3. Actor scores for the sources without a computed trust
+    actor_sync = _sync_actor_trust(engine, report_input["sources"], should_continue)
+
     # 4. Detect convergence
     convergence = detect_convergence(engine)
 
@@ -2284,7 +2428,8 @@ def run_trust_cycle(
         "trust_update": trust_update,
         "convergence": convergence,
         "convergence_count": len(convergence),
-        "actor_trust_synced": progress.get("actor_trust_synced", 0),
+        "actor_trust_synced": actor_sync["rows"],
+        "actor_trust_sync_incomplete": actor_sync["incomplete"],
         "report": report,
     }
     sources_total = len(report_input["sources"])
@@ -2334,6 +2479,10 @@ def register_signal(
 
     if signal_type not in ("BUY", "SELL"):
         log.warning("Invalid signal_type '{d}' for signal registration", d=signal_type)
+        return None
+
+    if is_placeholder_ticker(ticker, listed=True):
+        log.warning("register_signal: no ticker ({t!r}) from {st}, not stored", t=ticker, st=source_type)
         return None
 
     # 2026-04-29: noise gate — sources that the replay backtester proved have
@@ -2828,86 +2977,56 @@ class TrustScorer:
 
         return updated
 
-    def update_source_trust_from_postmortem(
+    def lower_trust_after_losing_trade(
         self,
         *,
         prediction_id: Any,
-        verdict: str,
-        signals: list[Any],
-        root_cause: str | None = None,
+        wrong_signals: list[str],
+        notes: str = "",
     ) -> int:
-        """Bayes-update ``source_trust`` from a ``PostmortemCompleted``.
+        """Lower trust in the signals that were wrong on a losing trade.
 
-        For every unique ``source`` referenced by ``signals``, nudge its
-        aggregate trust toward the postmortem verdict. HIT reinforces,
-        MISS decays, PARTIAL nudges mildly. Uses a fixed learning rate so
-        one bad postmortem can never obliterate a source's reputation.
+        Owner decision 2026-12-23: a signal that was right about the stock, or could not be graded,
+        keeps its trust. ``wrong_signals`` are the names :func:`grade_signal_on_stock_move` graded
+        wrong; the caller answers for that and for the trade having lost. Each gets one row in
+        ``trade_signal_trust_events`` (``LOSING_TRADE_TRUST_DELTA``). The bus redelivers, so a trade
+        that already has its row changes nothing. The ``trade_signal_trust`` view adds the rows up.
 
-        Returns the number of distinct source rows touched.
+        Rows #1895 wrote came from the loss alone. Rows from here carry the graded prices at the
+        start of ``notes`` ("stock ..."). This writer only inserts; the table itself doesn't refuse
+        an UPDATE or DELETE, so check that before anything reads it.
+
+        Returns the number of signals lowered.
         """
-        if not signals:
+        wrong = sorted({str(n).strip() for n in wrong_signals or []} - {""})
+        if not wrong:
             return 0
 
-        delta_map = {"HIT": 0.02, "PARTIAL": 0.005, "MISS": -0.03}
-        delta = delta_map.get(str(verdict), 0.0)
-        if delta == 0.0:
-            return 0
-
-        sources: dict[str, list[float]] = {}
-        for s in signals:
-            src = getattr(s, "source", None)
-            if src is None and isinstance(s, dict):
-                src = s.get("source")
-            if not src:
-                continue
-            prior = getattr(s, "trust_at_prediction", None)
-            if prior is None and isinstance(s, dict):
-                prior = s.get("trust_at_prediction")
-            try:
-                prior_f = float(prior) if prior is not None else 0.5
-            except (TypeError, ValueError):
-                prior_f = 0.5
-            sources.setdefault(str(src), []).append(prior_f)
-
-        if not sources:
-            return 0
-
-        updated = 0
         try:
             with self.engine.begin() as conn:
-                for source, priors in sources.items():
-                    avg_prior = sum(priors) / len(priors)
-                    posterior = max(0.0, min(1.0, avg_prior + delta))
-                    result = conn.execute(
+                return sum(
+                    conn.execute(
                         text(
-                            "INSERT INTO source_trust "
-                            "    (source_type, source_id, trust_score, last_updated, notes) "
-                            "VALUES (:st, :sid, :t, :now, :notes) "
-                            "ON CONFLICT (source_type, source_id) DO UPDATE "
-                            "SET trust_score = :t, "
-                            "    last_updated = :now, "
-                            "    notes = :notes"
+                            "INSERT INTO trade_signal_trust_events "
+                            "    (prediction_id, signal, delta, notes) "
+                            "VALUES (:pid, :signal, :delta, :notes) "
+                            "ON CONFLICT (prediction_id, signal) DO NOTHING"
                         ),
                         {
-                            "st": "contract_feedback",
-                            "sid": source,
-                            "t": posterior,
-                            "now": datetime.now(timezone.utc),
-                            "notes": (
-                                f"postmortem={prediction_id} verdict={verdict} "
-                                f"root_cause={root_cause or ''}"
-                            )[:500],
+                            "pid": str(prediction_id),
+                            "signal": name,
+                            "delta": LOSING_TRADE_TRUST_DELTA,
+                            "notes": notes[:500],
                         },
-                    )
-                    updated += result.rowcount or 0
+                    ).rowcount or 0
+                    for name in wrong
+                )
         except Exception as exc:
-            log.debug(
-                "trust_scorer.update_source_trust_from_postmortem: {e}",
-                e=str(exc),
+            log.warning(
+                "trust_scorer.lower_trust_after_losing_trade: {n} signal(s) of {pid} not recorded: {e}",
+                n=len(wrong), pid=prediction_id, e=str(exc),
             )
             return 0
-
-        return updated
 
     def get_convergence_alerts(
         self,

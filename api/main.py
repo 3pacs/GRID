@@ -280,6 +280,14 @@ def _sync_deferred_startup(app: FastAPI) -> None:
     log.info("GRID API ready — serving requests")
 
 
+def _confidence_text(snapshot: dict) -> str:
+    """The dashboard's overall confidence for a log line."""
+    conf = snapshot.get("overall_confidence")
+    if conf is None:
+        return f"not measured ({snapshot.get('overall_confidence_reason')})"
+    return str(conf)
+
+
 def _dashboard_warm_loop() -> None:
     """Warm the intelligence dashboard cache, then re-warm every 9 min (TTL 10)."""
     try:
@@ -291,7 +299,7 @@ def _dashboard_warm_loop() -> None:
     try:
         snapshot = _build_dashboard_snapshot()
         _dashboard_cache.set("intel_dashboard", snapshot)
-        log.info("Dashboard cache warmed — confidence={c}", c=snapshot.get("overall_confidence"))
+        log.info("Dashboard cache warmed — confidence={c}", c=_confidence_text(snapshot))
     except Exception as exc:
         log.warning("Dashboard pre-warm failed (will build on first request): {e}", e=str(exc))
     while True:
@@ -299,7 +307,7 @@ def _dashboard_warm_loop() -> None:
         try:
             snapshot = _build_dashboard_snapshot()
             _dashboard_cache.set("intel_dashboard", snapshot)
-            log.debug("Dashboard cache re-warmed — confidence={c}", c=snapshot.get("overall_confidence"))
+            log.debug("Dashboard cache re-warmed — confidence={c}", c=_confidence_text(snapshot))
         except Exception as rewarm_exc:
             log.warning("Dashboard re-warm failed: {e}", e=str(rewarm_exc))
 

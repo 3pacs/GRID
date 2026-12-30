@@ -7,6 +7,7 @@ import { colors, tokens } from '../styles/shared.js';
 import { useAsyncData } from '../hooks/useAsyncData.js';
 import LoadingSkeleton from '../components/LoadingSkeleton.jsx';
 import ErrorState from '../components/ErrorState.jsx';
+import { requireApi } from '../utils/apiResult.js';
 
 const styles = {
     page: {
@@ -151,7 +152,7 @@ export default function IntelligenceSearchView({ onNavigate, originView }) {
     }, []);
 
     const { loading: boardsLoading, error: boardsError, refetch: loadBoards } = useAsyncData(async () => {
-        const data = await api.listBoards();
+        const data = await requireApi(api.listBoards(), { label: 'Canvas boards' });
         const items = Array.isArray(data) ? data : [];
         setBoards(items);
         setSelectedBoardId(items[0]?.id || '');
@@ -172,7 +173,9 @@ export default function IntelligenceSearchView({ onNavigate, originView }) {
         setStatus('');
         try {
             const boardId = await ensureBoardId();
-            const board = await api.getBoard(boardId);
+            // The whole graph is written back below, so a failed read must stop
+            // here: treated as an empty board it would erase the saved one.
+            const board = await requireApi(api.getBoard(boardId), { label: 'Canvas board' });
             const graphState = normalizeGraphState(board);
             const graphNode = toGraphNode(node, graphState.nodes.length);
             const key = graphNode.key || graphNode.id;

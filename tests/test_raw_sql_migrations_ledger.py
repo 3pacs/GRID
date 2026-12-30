@@ -26,6 +26,11 @@ the effect is already on griddb. That is the difference this guard is for:
 not preventing every bad commit, but making the parallel mechanism impossible
 to grow *silently*.
 
+``scripts/migrations/*.sql`` is a second hand-applied pile and is held to the
+same rule. Its rows are keyed by full path. They were audited from the
+repository alone, so each must say what it does not know about griddb and give
+one read-only query that settles it.
+
 Walks the real ledger and the real alembic script directory rather than
 pattern-matching source, following ``tests/test_alembic_single_head.py``.
 """
@@ -41,6 +46,8 @@ from alembic.script import ScriptDirectory
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = REPO_ROOT / "migrations"
+SCRIPTS_MIGRATIONS = REPO_ROOT / "scripts" / "migrations"
+SCRIPTS_PREFIX = "scripts/migrations/"
 LEDGER = MIGRATIONS / "RAW_SQL_LEDGER.md"
 
 # `_TEMPLATE.sql` is documentation, not a migration: it creates
@@ -60,6 +67,13 @@ VALID_STATUSES = {
     # ported, because what it would create is already produced another way or
     # has no consumer left. The evidence column has to say which.
     "legacy-superseded",
+    # Every object it creates is also created by the repo files the evidence
+    # column names. No claim about griddb.
+    "covered",
+    # Nothing else in the repo does what it does. No claim about griddb.
+    "only-copy",
+    # Not a migration: an operator command.
+    "runbook",
 }
 
 # | `file.sql` | status | revision-or-dash | evidence |
@@ -90,7 +104,7 @@ def _ledger_rows() -> dict[str, tuple[str, str, str]]:
 def _raw_sql_files() -> set[str]:
     return {
         p.name for p in MIGRATIONS.glob("*.sql") if p.name not in NOT_A_MIGRATION
-    }
+    } | {SCRIPTS_PREFIX + p.name for p in SCRIPTS_MIGRATIONS.glob("*.sql")}
 
 
 def _alembic_revisions() -> set[str]:
@@ -116,7 +130,8 @@ def test_every_raw_sql_file_is_in_the_ledger() -> None:
     missing = sorted(_raw_sql_files() - set(_ledger_rows()))
     assert not missing, (
         f"raw SQL migration(s) with no entry in migrations/{LEDGER.name}: "
-        f"{missing}. Nothing in CI or deploy runs migrations/*.sql -- deploy "
+        f"{missing}. Nothing in CI or deploy runs migrations/*.sql or "
+        "scripts/migrations/*.sql -- deploy "
         "runs `alembic upgrade head` and only that -- so a new .sql file here "
         "will never be applied to griddb by any automation. Write an alembic "
         "revision under migrations/versions/ instead. If this file genuinely "
@@ -153,6 +168,8 @@ def test_every_ledger_status_is_known() -> None:
 def test_ported_rows_name_a_real_alembic_revision() -> None:
     """A `ported` claim is only worth anything if the revision exists.
 
+    So is any other row that names one.
+
     Checked against the script directory alembic itself walks, so a revision
     that was renamed, re-parented off the history, or never committed fails
     here rather than at `alembic upgrade head` on the deploy runner.
@@ -161,10 +178,10 @@ def test_ported_rows_name_a_real_alembic_revision() -> None:
     broken = {
         name: revision
         for name, (status, revision, _) in _ledger_rows().items()
-        if status == "ported" and revision not in revisions
+        if (status == "ported" or revision != "-") and revision not in revisions
     }
     assert not broken, (
-        f"ledger row(s) claim a ported alembic revision that is not in the "
+        f"ledger row(s) name an alembic revision that is not in the "
         f"script directory: {broken}. Known revisions: {sorted(revisions)}"
     )
 
@@ -175,7 +192,7 @@ def test_legacy_rows_carry_evidence() -> None:
     empty = sorted(
         name
         for name, (status, _, evidence) in _ledger_rows().items()
-        if status in {"legacy-applied", "legacy-data-fix", "legacy-superseded"}
+        if status != "ported"
         and len(evidence.replace("-", "").strip()) < 10
     )
     assert not empty, (
@@ -183,4 +200,78 @@ def test_legacy_rows_carry_evidence() -> None:
         f"{empty}. Name what was observed, and for a skip why it was skipped "
         "-- the whole point of the ledger is that the next person does not "
         "have to re-derive it."
+    )
+
+
+# "On griddb: unknown, check with `<query>`" or "griddb 2026-12-30: <result>".
+_UNKNOWN = re.compile(r"unknown, check with `(?P<query>[^`]+)`")
+_OBSERVED = re.compile(r"griddb \d{4}-\d{2}-\d{2}: \S")
+_WRITES = re.compile(
+    r"\b(insert|update|delete|merge|truncate|create|alter|drop|grant|revoke|"
+    r"reindex|vacuum|copy|call|do|set|into)\b",
+    re.IGNORECASE,
+)
+
+
+@pytest.mark.unit
+def test_scripts_rows_say_what_is_unknown_and_how_to_check() -> None:
+    """The scripts/ pile was audited without looking at griddb.
+
+    A row there either gives the query that would answer it or records what
+    that query returned and when. The query gets pasted into a production
+    session, so it must be one read-only SELECT.
+    """
+    silent: list[str] = []
+    unsafe: dict[str, str] = {}
+    for name, (_, _, evidence) in _ledger_rows().items():
+        if not name.startswith(SCRIPTS_PREFIX) or _OBSERVED.search(evidence):
+            continue
+        m = _UNKNOWN.search(evidence)
+        if m is None:
+            silent.append(name)
+            continue
+        query = m.group("query")
+        # Quoted text is a value to look for, not a statement.
+        bare = re.sub(r"'[^']*'", "''", query)
+        if not bare.upper().startswith("SELECT ") or ";" in bare or _WRITES.search(bare):
+            unsafe[name] = query
+    assert not silent, (
+        f"{silent}: say either 'unknown, check with `<one read-only query>`' or "
+        "'griddb YYYY-MM-DD: <result>'. Presence in the repo is not evidence "
+        "that a file was applied."
+    )
+    assert not unsafe, f"not a single read-only SELECT: {unsafe}"
+
+
+_CREATE = re.compile(
+    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:UNIQUE\s+)?"
+    r"(TABLE|INDEX|VIEW|FUNCTION)\s+(?:CONCURRENTLY\s+)?"
+    r"(?:IF\s+NOT\s+EXISTS\s+)?(\w+)",
+    re.IGNORECASE,
+)
+
+
+def _created_objects(sql: str) -> set[tuple[str, str]]:
+    code = re.sub(r"--[^\n]*", "", sql)
+    return {(kind.upper(), name.lower()) for kind, name in _CREATE.findall(code)}
+
+
+@pytest.mark.unit
+def test_covered_rows_cite_files_that_create_the_same_objects() -> None:
+    uncovered: dict[str, list[tuple[str, str]]] = {}
+    for name, (status, _, evidence) in _ledger_rows().items():
+        if status != "covered":
+            continue
+        wanted = _created_objects((REPO_ROOT / name).read_text())
+        assert wanted, f"{name} creates nothing, so 'covered' says nothing"
+        found: set[tuple[str, str]] = set()
+        for cited in re.findall(r"`([\w./-]+\.(?:py|sql))`", evidence):
+            path = REPO_ROOT / cited
+            if path.is_file() and not cited.startswith((SCRIPTS_PREFIX, "tests/")):
+                found |= _created_objects(path.read_text())
+        if wanted - found:
+            uncovered[name] = sorted(wanted - found)
+    assert not uncovered, (
+        f"'covered' row(s) whose cited files do not create: {uncovered}. Cite "
+        "the file that does, or change the status to only-copy."
     )

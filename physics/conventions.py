@@ -158,6 +158,25 @@ CONVENTIONS: dict[str, Convention] = {
         notes="Systemic risk indicators: OFR Financial Stability Monitor, "
         "credit-to-GDP gaps. Index values or z-scores.",
     ),
+    # The next three mix units (levels, ratios, slopes, percent), so they have no
+    # range check: a single range would flag good values or miss bad ones.
+    "vol": Convention(
+        domain="vol",
+        unit="varies",
+        notes="Volatility indices in annualized percent (VIX, VVIX), and ratios, "
+        "skews, changes and put/call volumes derived from them or beside them.",
+    ),
+    "breadth": Convention(
+        domain="breadth",
+        unit="varies",
+        notes="Market breadth: percent of members, cumulative advance-decline "
+        "counts and slopes, index momentum.",
+    ),
+    "earnings": Convention(
+        domain="earnings",
+        unit="varies",
+        notes="Earnings features: surprises, revisions and counts.",
+    ),
     "trade": Convention(
         domain="trade",
         unit="usd_millions",

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Decides whether grid-scheduler activation may proceed, once
-# activate_scheduler=true is already established (deploy.yml only invokes
-# this from a step gated on that input).
+# Decides whether grid-scheduler activation may proceed, once an activation
+# is already established (deploy.yml only invokes this from a step gated on
+# activate_scheduler=true; the weekly workflow's apply script only for a
+# scheduler its plan found behind the live release).
 #
 # There is no automated "safe to restart" check here. An earlier version of
 # deploy.yml tried to infer current idleness from the scheduler's own log
@@ -11,6 +12,16 @@
 # was written. So this simply requires an explicit human acknowledgment of
 # the interruption risk instead of claiming an automated guarantee it can't
 # actually make.
+#
+# Two callers. deploy.yml's manual dispatch passes the
+# acknowledge_scheduler_interruption input: a person's decision for that one
+# run. The weekly activation (scripts/scheduler_weekly_activation_apply.sh,
+# approved by the owner on 2026-12-17) passes whether its run is the approved
+# schedule event. That acknowledgement was given once, for the weekly slot; it
+# says nothing about whether the scheduler is idle, so the apply script also
+# requires an idle proof, and until one exists that workflow is proof-only
+# and restarts nothing. Every activation today needs the manual dispatch with
+# the acknowledgement.
 #
 # Usage: scheduler_activation_gate.sh <acknowledge_scheduler_interruption>
 #   Exit 0 = proceed (acknowledgment given).

@@ -1,7 +1,10 @@
 import React from 'react';
 import { render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { finiteNumberOrNull, fractionOrNull, priceOrNull, strikeText, ivBasisText, MAX_DISPLAY_PRICE } from '../utils/numbers.js';
+import {
+    finiteNumberOrNull, fractionOrNull, priceOrNull, strikeText, ivBasisText, MAX_DISPLAY_PRICE,
+    isSubCentPrice, subCentTicketFields, subCentNote,
+} from '../utils/numbers.js';
 import { TicketCard, ticketMoney, ticketKellyConfText } from '../views/canvas_lenses/CapitalLens.jsx';
 import { IntelligenceFeed, ticketKellyText, ticketConfidenceTier } from '../views/SectorDive.jsx';
 
@@ -168,5 +171,51 @@ describe('a ticket priced on the default IV is flagged', () => {
         expect(text).toContain('kelly 5.0% · IV default 0.30 (no measured IV)');
         expect(text.match(/IV default 0\.30/g).length).toBe(1);
         expect(text).not.toContain('IV measured');
+    });
+
+    // #1583 item 6: a tiny price is bad data. It reads "<$0.01" and is flagged, never "$1e-7" or "$0.00".
+    it('formats sub-cent prices and never as exponent text or $0.00', () => {
+        expect(ticketMoney(1e-7)).toBe('<$0.01');
+        expect(ticketMoney(0.001)).toBe('<$0.01');
+        expect(ticketMoney(0.01)).toBe('$0.01');
+        expect(strikeText(1e-7)).toBe('<$0.01');
+        expect(strikeText(182.5)).toBe('$182.5');
+        expect(strikeText(180)).toBe('$180');
+        expect(strikeText(0.123456)).toBe('$0.12');
+        expect(isSubCentPrice(0.009)).toBe(true);
+        expect(isSubCentPrice(0.01)).toBe(false);
+        expect(isSubCentPrice(0)).toBe(false);          // 0 is not a price at all (n/a), not sub-cent
+    });
+
+    it('names the sub-cent fields of a ticket', () => {
+        expect(subCentTicketFields({ strike: 180, entry_premium: 1e-7, stop_premium: 0.001, target_premium: 2 }))
+            .toEqual(['entry', 'stop']);
+        expect(subCentTicketFields(null)).toEqual([]);
+        expect(subCentNote([])).toBeNull();
+        expect(subCentNote(['entry'])).toBe('Sub-cent price (data issue): entry');
+    });
+
+    it('the Capital lens card flags a sub-cent premium and shows it', () => {
+        const { getByTestId, container } = render(
+            <TicketCard ticket={{ ...base, iv_basis: 'measured', entry_premium: 1e-7, stop_premium: 0.001 }} />);
+        expect(getByTestId('ticket-sub-cent').textContent).toBe('Sub-cent price (data issue): entry, stop');
+        expect(container.textContent).toContain('<$0.01');
+        expect(container.textContent).not.toMatch(/e-7|\$0\.00/);
+    });
+
+    it('the Capital lens card shows no sub-cent flag on clean prices', () => {
+        const { queryByTestId } = render(<TicketCard ticket={{ ...base, iv_basis: 'measured' }} />);
+        expect(queryByTestId('ticket-sub-cent')).toBeNull();
+    });
+
+    it('the Sector Dive feed row flags a sub-cent strike', () => {
+        const text = render(
+            <IntelligenceFeed insider={[]} congress={[]} convergence={[]} levers={[]}
+                tradeTickets={[{ ...base, iv_basis: 'measured', strike: 1e-7, generated_at: '2026-12-11T12:00:00Z' }]}
+                sectorTickers={new Set(['acme'])} />,
+        ).container.textContent;
+        expect(text).toContain('<$0.01');
+        expect(text).toContain('Sub-cent price (data issue): strike');
+        expect(text).not.toContain('e-7');
     });
 });

@@ -1,0 +1,9 @@
+- 2026-12-29 claude, branch `claude/sffed-news-sentiment-20261229`, base origin/main 8412504ce. Source and tests only; griddb was not read or written, and the live file was not fetched by this code.
+  - `ingestion/altdata/sffed_news_sentiment.py` (new): the San Francisco Fed Daily News Sentiment Index, daily from 1980, published weekly. Series `sffed.news_sentiment`, source `SF_Fed_News_Sentiment`. Stores only new or revised days, a revision as a new vintage. An unexpected or frozen file is FAILED and stores nothing.
+  - Review of 954ee536: the download now happens while the file lock is held, so overlapping runs take turns and an older copy cannot replace a newer one. Rows carry the database clock read after the lock and the download, not the transaction start.
+  - Point in time: known from `pull_timestamp`. History from the first run is not evidence of what was known then, so `pit_available` is false.
+  - `ingestion/smart_scheduler.py`: one entry, checked daily. The scheduler tail pin in `tests/test_hermes_sec_only.py` moved for that entry and needs reviewer acceptance.
+  - `normalization/entity_map.py`: mapped, NEEDS_REGISTRY, so nothing resolves until a registration migration. `oracle/feature_polarity.py`: polarity 0.
+  - Correction: grid-hermes runs `PULLER_REGISTRY` itself (`scripts/hermes_operator.py`, `SmartScheduler.tick`) and every push deploy restarts it, so merging starts this feed. No scheduler activation is involved. The owner approved merging on that basis on 2026-12-29.
+  - Merged main ca456d475. The only conflict was the pin line in `tests/test_hermes_sec_only.py`: main's operator pin 400f7dfe and this branch's scheduler pin 84a64897 are both kept.
+  - Left: review of the merged head, then the merge, then one check that the first run stored about 47 years of days.

@@ -29,7 +29,7 @@ def get_regime(
     """
     try:
         from intelligence.regime.state_vector import MIN_CACHE_COMPLETENESS, get_or_compute_state_vector
-        from intelligence.regime.classifier import classify_regime
+        from intelligence.regime.classifier import classify_regime_with_transitions, read_market_state_inputs
 
         engine = get_db_engine()
         sv = get_or_compute_state_vector(engine, persist=False)
@@ -45,7 +45,7 @@ def get_regime(
                 "cached": sv.cached,
             }
 
-        regime = classify_regime(sv)
+        regime = classify_regime_with_transitions(engine, sv, read_market_state_inputs(engine, sv.as_of_date))
 
         return {
             "available": True,
@@ -222,6 +222,10 @@ def get_regime_history(
 
         return {
             "history": history,
+            # Every row here is classified from the stored state vector alone, about every fifth day. The
+            # current classification (/regime) also reads the market-state record, so the two can differ.
+            # The daily history on the record's basis is what /regime's `transitions` block counts (#1306).
+            "input_basis": "state_vector",
             "count": len(history),
             "from": cutoff.isoformat(),
             "to": date.today().isoformat(),

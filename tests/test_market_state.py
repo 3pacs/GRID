@@ -1,4 +1,4 @@
-"""intelligence.regime.market_state: the standardized daily market-state record (market-state/3).
+"""intelligence.regime.market_state: the standardized daily market-state record (market-state/8).
 
 Fixture: real ``raw_series`` + ``source_catalog`` on in-memory SQLite, every row backfilled by one pull (the way
 griddb looks), plus a few rows pulled later to prove a later publication never changes an earlier record.
@@ -90,14 +90,17 @@ CAL = {"cpi": [date(2025, 6, 11), date(2025, 7, 15)], "fomc": [date(2025, 6, 18)
 def test_record_is_complete_and_every_reading_is_standardized(engine):
     _seed(engine)
     st = M.compute_market_state(engine, AS_OF, calendar=CAL).to_dict()
-    assert st["rule"] == "market-state/3" and st["baseline_rule"] == "trailing-robust/1"
+    assert st["rule"] == "market-state/8" and st["baseline_rule"] == "trailing-robust/1"
     assert st["freshness_rule"] == "max-age/1" and st["coverage"]["stale"] == 0
     missing = {k: v.get("reason") for k, v in st["variables"].items() if v["status"] != "ok"}
     # No vintages stored in this fixture: the three news variables are unavailable, not guessed. No DGS2 or KXFED
-    # rows either (tests/test_market_state_policy.py seeds those), so the policy-path variables are unavailable too.
+    # rows either (tests/test_market_state_policy.py seeds those), so the policy-path variables are unavailable too, and
+    # no TIINGO TLT rows (tests/test_market_state_cross_asset.py seeds them), so stock_bond_corr is unavailable, and
+    # no member closes (tests/test_market_state_breadth.py seeds them), so breadth is unavailable.
     assert set(missing) == {"short_volume_ratio", "news_uncertainty", "equity_news_uncertainty", "news_first_print",
                             "dix", "dix_change_5d", "dealer_gamma", "spot_vs_gamma_flip", "ust_2y_change_5d",
-                            "fed_path_next_meeting", "fed_path_change_5d", "fed_priced_move_next_meeting"}
+                            "fed_path_next_meeting", "fed_path_change_5d", "fed_priced_move_next_meeting",
+                            "stock_bond_corr", "breadth"}
     assert st["news_shock"]["status"] == "unavailable" and st["gamma_state"]["status"] == "unavailable"
     assert st["policy_response"]["status"] == "unknown" and st["policy_response"]["decision_use"] == "none"
     for k, v in st["variables"].items():
@@ -138,6 +141,50 @@ def test_net_liquidity_is_walcl_minus_tga_minus_rrp_in_millions_as_of_each_walcl
     assert M.net_liquidity(walcl, pd.Series(dtype=float), rrp).empty
 
 
+def test_record_carries_flow_events_beside_an_unchanged_events_block(engine):
+    """market-state/5 (#1310): the flow dates sit under their own key, so ``events`` still speaks of releases only."""
+    day = date(2025, 6, 20)                      # a quad witching: no release is scheduled in CAL that day
+    st = M.compute_market_state(engine, day, calendar=CAL).to_dict()
+    assert st["events"] == M.events_state(day, CAL) and st["events"]["scheduled_day"] is False
+    flow = st["flow_events"]
+    assert flow["rule"] == "flow-calendar/1" and flow["status"] == "ok"
+    assert flow["today"] == ["opex_monthly", "quad_witching"]
+    assert flow["release_coverage"]["covers_to"] == {k: max(v).isoformat() for k, v in CAL.items()}
+    json.dumps(st, default=str)                  # the block is plain JSON, like the rest of the record
+
+
+def test_a_flow_calendar_failure_reads_unavailable_and_never_sinks_the_record(engine, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("calendar")
+    monkeypatch.setattr(M.FC, "flow_state", boom)
+    st = M.compute_market_state(engine, AS_OF, calendar=CAL).to_dict()
+    assert st["flow_events"] == {"rule": "flow-calendar/1", "status": "unavailable", "reason": "error: RuntimeError"}
+    assert st["events"]["status"] == "ok" and st["coverage"]["total"] == len(M.VARIABLES)
+
+
+def test_record_carries_the_treasury_dates_only_after_the_day_they_were_entered(engine):
+    """market-state/7 (#1310): the refunding days sit under their own key; ``events`` and ``flow_events`` are unchanged."""
+    st = M.compute_market_state(engine, date(2026, 12, 28), calendar=CAL).to_dict()
+    block = st["treasury_events"]
+    assert (block["rule"], block["status"]) == ("treasury-calendar/1", "ok")
+    assert {k: v["date"] for k, v in block["next"].items()} == {
+        "treasury_borrowing_estimates": "2027-02-01", "treasury_quarterly_refunding": "2027-02-03"}
+    assert "treasury" not in json.dumps([st["events"], st["flow_events"]]).lower()
+    # A record for an earlier day never lists a date GRID did not hold then.
+    early = M.compute_market_state(engine, AS_OF, calendar=CAL).to_dict()["treasury_events"]
+    assert early["status"] == "unknown" and "next" not in early
+
+
+def test_a_treasury_calendar_failure_reads_unavailable_and_never_sinks_the_record(engine, monkeypatch):
+    def boom(*a, **k):
+        raise ValueError("schedule")
+    monkeypatch.setattr(M.TC, "load_schedule", boom)
+    st = M.compute_market_state(engine, AS_OF, calendar=CAL).to_dict()
+    assert st["treasury_events"] == {"rule": "treasury-calendar/1", "status": "unavailable",
+                                     "reason": "error: ValueError"}
+    assert st["flow_events"]["status"] == "ok" and st["coverage"]["total"] == len(M.VARIABLES)
+
+
 def test_events_today_next_and_coverage():
     ev = M.events_state(date(2025, 6, 11), CAL)
     assert ev["today"] == ["cpi"] and ev["scheduled_day"] is True
@@ -165,7 +212,7 @@ def test_storage_is_insert_only_unless_replace(engine):
     assert M.store_market_state(engine, st, replace=M.MarketStateReplacement("test: recompute", "test-run")) is True
     with engine.connect() as c:
         rows = c.execute(text("SELECT as_of_date, rule, record FROM market_state_daily")).fetchall()
-    assert len(rows) == 1 and rows[0][1] == "market-state/3"
+    assert len(rows) == 1 and rows[0][1] == "market-state/8"
     assert json.loads(rows[0][2])["as_of"] == AS_OF.isoformat()
 
 
@@ -398,7 +445,9 @@ def test_a_daily_input_that_stops_arriving_reads_stale_with_its_reading_kept(eng
     assert st["variables"]["vix_term"]["status"] == "stale"
     assert st["variables"]["hy_spread"]["status"] == "ok"
     assert st["variables"]["hy_spread"]["freshness"]["status"] == "fresh"
-    assert st["coverage"]["stale"] == 2 and st["coverage"]["ok"] == st["coverage"]["total"] - 14
+    # The variance risk premium reads VIX, so it goes stale with it; stock_bond_corr has no TLT rows here (unavailable).
+    assert st["variables"]["variance_risk_premium"]["status"] == "stale"
+    assert st["coverage"]["stale"] == 3 and st["coverage"]["ok"] == st["coverage"]["total"] - 17
 
 
 def test_a_monthly_input_past_its_next_release_reads_stale(engine):

@@ -262,6 +262,7 @@ class TestWorkerCompletion:
         monkeypatch.setattr(worker.time, "sleep", lambda s: None)
         monkeypatch.setattr(worker, "execute_job", lambda job, url: {"output": {"ok": 1}, "metrics": {}})
         posts, gets = [], []
+        job = {"id": 7, "job_type": "SIMULATION", "name": "x", "dispatched_at": "2026-12-29T10:04:06+00:00"}
 
         def post(url, **kwargs):
             posts.append(url)
@@ -269,26 +270,25 @@ class TestWorkerCompletion:
                 return _Resp()
             if len([u for u in posts if u.endswith("/complete")]) == 1:
                 raise worker.requests.exceptions.ReadTimeout("Read timed out")
-            return _Resp(400)
+            return _Resp(payload={"status": "already_recorded"})
 
         def get(url, **kwargs):
             gets.append(url)
-            state = "IN_PROGRESS" if len(gets) == 1 else "COMPLETED"
-            return _Resp(payload={"id": 7, "state": state})
+            return _Resp(payload={**job, "state": "COMPLETED", "assigned_worker": 1})
 
         monkeypatch.setattr(worker.requests, "post", post)
         monkeypatch.setattr(worker.requests, "get", get)
 
-        assert worker.run_claimed_job({"id": 7, "job_type": "SIMULATION", "name": "x"}, "http://c", 1) is True
+        assert worker.run_claimed_job(job, "http://c", 1) is True
         assert len([u for u in posts if u.endswith("/complete")]) == 2
-        assert gets == ["http://c/jobs/7", "http://c/jobs/7"]
+        assert gets == ["http://c/jobs/7"]
 
-    def test_job_already_recorded_false_when_probe_fails(self, monkeypatch):
+    def test_claim_status_unknown_when_probe_fails(self, monkeypatch):
         def get(url, **kwargs):
             raise RuntimeError("down")
 
         monkeypatch.setattr(worker.requests, "get", get)
-        assert worker.job_already_recorded("http://c", 1) is False
+        assert worker.claim_status("http://c", {"id": 1}, 1) == "unknown"
 
     def test_completion_timeout_widened(self):
         assert worker.COMPLETE_TIMEOUT_S >= 60

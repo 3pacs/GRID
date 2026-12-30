@@ -880,7 +880,45 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # moves inside the dict with no text change. No SEC, FINRA, options-
         # adapter, tick or dispatch change. Needs reviewer acceptance like the
         # prior pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','8671125f70c5d8ff82bbabad5c102f10aca731f6063e28dd470eb0252e0c0060'),(SCHED,'\nimport calendar\n','c5c72b6ce9e039eda5107157a4776cb21b27882c165f5bee4fd8034583b1f3a9')]:
+        # SCHED re-pinned c5c72b6c -> ee965eb8 (2026-12-15,
+        # claude/tiingo-prices-after-d-20261215, GRID #1129): the tiingo
+        # backstop is held 18:00-20:15 New York. New TIINGO_BACKSTOP_HOLD_ET and
+        # tiingo_backstop_held() before _cftc_cot_is_due, one early "not due"
+        # return for name == "tiingo" in SmartScheduler._is_due, and one comment
+        # line on the tiingo PULLER_REGISTRY entry. No SEC, FINRA, options-
+        # adapter, tick or dispatch change; no other puller's due rule changes.
+        # Needs reviewer acceptance like the prior pins.
+        # OPER re-pinned 8671125f -> c5a082a4 (GRID #1536): metadata-only
+        # Oracle forward receipt and its two existing result-count projections.
+        # No SEC/FINRA prefix, scheduler, cadence, or alert behavior changes.
+        # OPER re-pinned c5a082a4 -> 1ac895cc (2026-12-21,
+        # claude/todo-job-fixes-20261221): a timeout writes the 24 h cooldown
+        # entry only for the steps that read it (new TIMEOUT_GATED_STEPS:
+        # oracle_cycle, signal_classification, anomaly_narration,
+        # knowledge_mapping), in _run_with_timeout and in the cycle watchdog;
+        # docstrings that described the old entry follow. The unused
+        # maybe_run_pipeline import and PIPELINE_INTERVAL_HOURS are gone. No
+        # step's schedule, order, timeout or gate changes, and no SEC, FINRA
+        # or dispatch-prefix change. Needs reviewer acceptance like the prior
+        # pins.
+        # OPER re-pinned 1ac895cc -> 400f7dfe (2026-12-29,
+        # claude/trust-sync-short-writes-20261229): the only operator edit is
+        # two lines in _trust_cycle_summary that carry
+        # actor_trust_sync_incomplete, why the actor trust sync stopped early,
+        # when there is a reason. No step's schedule, order, timeout or gate
+        # changes, and no SEC, FINRA or dispatch-prefix change. Needs reviewer
+        # acceptance like the prior pins.
+        # SCHED re-pinned ee965eb8 -> 84a64897 (2026-12-29,
+        # claude/sffed-news-sentiment-20261229): one new PULLER_REGISTRY entry,
+        # sf_fed_news_sentiment (daily, 300 s), and its comment line. No other
+        # scheduler change. Needs reviewer acceptance like the prior pins.
+        # SCHED re-pinned 84a64897 -> ac92fa4a and OPER 400f7dfe -> 86a13c66
+        # (2026-12-29, claude/hyperliquid-funding-20261229): one new
+        # PULLER_REGISTRY entry, hyperliquid (every 4 h, 180 s), and its comment
+        # line; the operator drops the matching skip_runtime stub from
+        # _SOURCE_EXTRAS, since the class now fits the runner. No other change.
+        # Needs reviewer acceptance like the prior pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','86a13c66e230e49864a6652cc63fc634cc34a4058466208ac1ec469fa804901e'),(SCHED,'\nimport calendar\n','ac92fa4ab2b505ef922fc534ef6b0614bd73bc1c8b6f514ca9e8e4c6990b190a')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)
@@ -892,6 +930,7 @@ class CurrentSecDefaultTests(unittest.TestCase):
             (' or time.monotonic() >= cycle_deadline',''),
             ('if _stale_refresh_not_actionable(stale):','if False:'),
             ('if isinstance(verdict, hermes_repair_ledger.Refuse):','if False:'),
+            ('Oracle forward receipt {receipt}', 'mutated receipt {receipt}'),
             ('def git_pull() -> dict[str, Any]:','def unintended_git_pull() -> dict[str, Any]:'),
             ('_run_oracle_forward_step(engine, state, dry_run, cycle_result, cycle_deadline)',
              '_run_oracle_forward_step(engine, state, False, cycle_result, cycle_deadline)'),

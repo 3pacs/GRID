@@ -25,6 +25,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine
 
 from intelligence.people_events_pipeline.adapters import NEVER_A_CHANNEL, SIGNAL_SOURCE_COLUMNS, SOURCE_SPECS
+from store.institutional_holdings import REPORTED_HOLDINGS
 
 BACKUP_WINDOW_UTC = (time(3, 30), time(10, 30))
 STATEMENT_TIMEOUT_MS = 20_000
@@ -101,10 +102,32 @@ _SIGNAL_SOURCES_COUNT_SQL = """
 """
 _HOLDINGS_SQL = """
     SELECT id, cik, holder_name, ticker, cusip, shares_held, value_usd, report_date, filed_date, source, created_at
-    FROM institutional_holdings
+    FROM """ + REPORTED_HOLDINGS + """
     WHERE report_date >= :since
     ORDER BY id
     LIMIT :limit
+"""
+# Positions a replacement run changed and that was not undone (undo takes the mark
+# away). A row's archived identity and its present one both count: a correction
+# can change the CUSIP.
+_HAS_HOLDINGS_CORRECTIONS_SQL = """
+    SELECT count(*) AS n FROM information_schema.tables
+    WHERE table_schema = current_schema()
+      AND table_name IN ('institutional_holdings_replaced', 'institutional_holdings_checks')
+"""
+_HOLDINGS_CORRECTIONS_SQL = """
+    SELECT r.cik, r.holder_name, r.ticker, r.cusip, r.report_date, r.replaced_at AS corrected_at
+    FROM institutional_holdings_replaced r
+    JOIN institutional_holdings_checks c
+      ON c.run_id = r.run_id AND c.cik = r.cik AND c.report_date = r.report_date
+    WHERE r.report_date >= :since
+    UNION ALL
+    SELECT h.cik, h.holder_name, h.ticker, h.cusip, h.report_date, r.replaced_at AS corrected_at
+    FROM institutional_holdings_replaced r
+    JOIN institutional_holdings_checks c
+      ON c.run_id = r.run_id AND c.cik = r.cik AND c.report_date = r.report_date
+    JOIN institutional_holdings h ON h.id = r.row_id
+    WHERE r.report_date >= :since AND r.change = 'updated'
 """
 _IDENTIFIERS_SQL = """
     SELECT entity_id, id_scheme, id_value, valid_from, valid_to, is_primary, conflict_flag
@@ -214,6 +237,9 @@ def read_inputs(url: str, *, since: Any, limit_per_source: int, source_types: li
                                                else pd.DataFrame(columns=SIGNAL_SOURCE_COLUMNS))
             out["frames"]["institutional_holdings"] = _query(
                 conn, _HOLDINGS_SQL, {"since": holdings_since or since, "limit": limit_per_source})
+            if int(_query(conn, _HAS_HOLDINGS_CORRECTIONS_SQL, {}).iloc[0]["n"]) == 2:
+                out["frames"]["holdings_corrections"] = _stream(      # no cap: a missing one would backdate a change
+                    conn, _HOLDINGS_CORRECTIONS_SQL, {"since": holdings_since or since})
             out["frames"]["security_identifiers"] = _query(conn, _IDENTIFIERS_SQL, {})
             out["security_master"] = _query(conn, _MASTER_COUNT_SQL, {}).iloc[0].to_dict()
             out["people_events_counts"] = _query(conn, _PEOPLE_EVENTS_COUNT_SQL, {}).to_dict("records")

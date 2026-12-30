@@ -1,0 +1,25 @@
+- 2026-12-22 claude, branch `claude/setup-agents-runner-20261222`, base origin/main 5d5de422 (new package, docs and tests; nothing run on any server):
+  - Setup-hunting agents, phase 0: new `intelligence/setup_agents/`. `candidate.py` is `setup-candidate/1`, validated fail-closed: it refuses inputs known after `decision_ts` and a research candidate without a full lever and `search_count`; the gate verdict is outside the identity. `runner.py` sends one prompt through a subscription CLI (Haiku via `claude -p --tools ""`, Gemini CLI, Luna via `codex exec --sandbox read-only`), with ledger-derived pacing (min interval, rolling-window cap, doubling backoff after a usage-limit answer), a `STOP` / `STOP.<agent>` kill switch, a per-agent flock, and an fsynced `runs.jsonl` holding hashes, never text. `python -m intelligence.setup_agents probe|usage` for the soak.
+  - Docs: `docs/reference/SETUP_AGENTS.md`, plus a row in the CLAUDE.md reference index.
+  - Verified: 24 new tests pass locally; ruff with CI's rule set clean. One real `probe --agent haiku` on a workstation (scratch data dir) answered `ready` in 5 s under the owner's Claude subscription. Gemini and Luna not probed: the Gemini CLI is not installed yet; Luna was not run from this workstation.
+  - Left: the Gemini argv, confirmed after the owner installs and logs in the Gemini CLI on the host; soak-measured caps; the live scanner, the lever reader, routing to paper/texts/digest, and units (owner installs).
+  - 2026-12-22 later, security review of b6d67604 (automated) addressed:
+    - The CLI child gets only an env allowlist, so no API keys or credentials reach it.
+    - The child runs in its own process group, killed as a group on timeout.
+    - A `started` ledger row is written before each call and counts for pacing.
+    - Any caller exception is recorded as failed.
+    - Consecutive timeouts back off like usage limits.
+    - Ledger and log reasons are classified and never quote stderr or the answer (stderr is hashed).
+    - Gemini is refused until its flags are confirmed.
+    - Verified: 32 tests pass locally, including a real child that does not see a sentinel API key and a real timeout that kills a grandchild. Haiku re-probed `ok` under the minimal environment.
+  - Review of b6d67604: ACCEPT_WITH_NOTES (fresh-Claude reviewer). A second automated security pass also ran. Addressed:
+    - Limit matching ignores the echoed prompt.
+    - Haiku runs with `--safe-mode`. Only it receives `CLAUDE_CODE_OAUTH_TOKEN`.
+    - Luna is refused, because Codex's read-only sandbox can still read local secrets.
+    - The timeout drain is bounded at 5 s.
+    - Spec and agent names must match.
+    - Candidates: inputs need `ref`; every long/short needs `invalidation`; nested unknown keys and non-JSON values are refused (as `ValueError`); timestamps are normalised to UTC before hashing; the missing-`cited_flags` round trip is fixed; there is an optional system `received_ts` outside the identity.
+    - Subscription prices were removed from a code comment.
+    - Verified: 49 tests pass locally. Haiku re-probed `ok` with `--safe-mode`.
+  - Still open: ledger rotation; `horizon` is free text; the decision/receipt check uses the agent's own times plus a caller-stamped receipt.
+  - Third security pass: model-authored text no longer feeds the limit check. Haiku uses `--output-format json`, and its `is_error` / `api_error_status` fields decide. An exit-0 answer is always `ok`. Verified: 55 tests pass locally; Haiku re-probed `ok` through the JSON path.

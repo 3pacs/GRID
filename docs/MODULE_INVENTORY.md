@@ -273,6 +273,13 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `collections`, `datetime`, `ingestion`, `intelligence`, `loguru`, `sqlalchemy`, `typing`
 **Imported by:** `intelligence/adapters/__init__.py`
 
+#### `intelligence/admin_confidence.py` — 232 LOC
+**Docstring:** Admin-only confidence cells: what the raw confidence has earned over every forecast.
+**Functions:** `build_admin_cells`, `read_admin_cells`
+**Reads:** `confidence_admin_cells`, `confidence_admin_builds`, `oracle_predictions` (private-use forecasts included, through `raw_confidence.fairly_graded_calls`)
+**Writes:** `confidence_admin_cells`, `confidence_admin_builds` (nothing a forecast reads)
+**Imported by:** `api/routers/oracle.py` (the admin-only route), `intelligence/confidence_calibration.py` (the nightly build)
+
 #### `intelligence/api_precompute.py` — 877 LOC
 **Docstring:** Background precompute for GRID's slowest read endpoints (W3-2).
 **Functions:** `Output`, `BuildContext`, `Job`, `build_regime_analogs`, `build_globe`, `build_influence`, `build_signals_snapshot`, `build_smart_heatmap`, `build_associations`, `build_cross_reference_narrative`, `build_architecture`, `build_patterns`, `build_money_map`, `build_levers`, `build_oracle_evidence`, `build_options_100x`, `job_for_key`, `due_reason`, `run_job`, `run_due`, `enabled`, `start_background_tick`, `describe`
@@ -382,7 +389,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `dataclasses`, `datetime`, `features`, `loguru`, `scripts`, `sqlalchemy`, `typing`
 **Imported by:** `intelligence/signal_provenance.py`
 
-#### `intelligence/confidence_calibration.py` — 392 LOC
+#### `intelligence/confidence_calibration.py` — 405 LOC
 **Docstring:** Per-model confidence reliability curves.
 **Functions:** `ensure_tables`, `CalibrationCurve`, `invalidate_cache`, `calibrate_confidence`, `calibrate_confidence_default`, `build_reliability_curves`, `main`
 **Reads:** `__future__`, `argparse`, `dataclasses`, `db`, `loguru`, `sqlalchemy`, `sys`, `typing`
@@ -636,7 +643,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 
 #### `intelligence/holder_deal_overlap.py` — 611 LOC
 **Docstring:** Holder / deal overlap detector — "pre-positioning" cross-reference.
-**Functions:** `OverlapRow`, `find_deals`, `detect_overlap_for_deal`, `upsert_rows`, `RunStats`, `run`, `fetch_overlaps_for_actor`
+**Functions:** `OverlapRow`, `find_deals`, `detect_overlap_for_deal`, `store_deal`, `plan_removal`, `apply_removal`, `restore_removed`, `RunStats`, `run`, `fetch_overlaps_for_actor`
 **Reads:** `__future__`, `contracts`, `dataclasses`, `datetime`, `loguru`, `sqlalchemy`, `typing`, `uuid`
 **Imported by:** `api/routers/actor_detail.py`
 
@@ -926,6 +933,11 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `argparse`, `collections`, `config`, `db`, `json`, `loguru`, `numpy`, `os`, `requests`, `sentence_transformers`, `sklearn`, `sqlalchemy`, `sys`, `time`, `typing`
 **Imported by:** `intelligence/causation_graph.py`, `intelligence/causation_scoring.py`, `intelligence/forensics.py`, `intelligence/postmortem.py`, `intelligence/sleuth.py`, `intelligence/thesis_tracker.py`
 
+#### `intelligence/raw_confidence.py` — 284 LOC
+**Docstring:** What the Oracle's raw confidence has earned: a diagnostic that changes no call.
+**Functions:** `invalidate_cache`, `measured_rate`, `confidence_context`, `GradedCall`, `Cell`, `judge_cells`, `fairly_graded_calls`, `build_raw_cells`
+**Imported by:** `intelligence/admin_confidence.py`, `intelligence/confidence_calibration.py`, `oracle/engine.py`, `oracle/forecaster_adapter.py`
+
 #### `intelligence/reasoning_bank.py` — 623 LOC
 **Docstring:** GRID Intelligence — ReasoningBank-style memory layer.
 **Functions:** `ReasoningLesson`, `write_reasoning_lesson`, `retrieve_lessons`, `lesson_count`, `build_fingerprint_from_decision_data`, `LessonEvidence`, `memory_lesson_evidence`, `memory_lesson_conviction_multiplier`
@@ -938,7 +950,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 
 #### `intelligence/regime/classifier.py` — 435 LOC
 **Docstring:** Regime classification engine.
-**Functions:** `RegimeLabel`, `RegimeClassification`, `classify_regime`, `classify_regime_with_history`
+**Functions:** `RegimeLabel`, `RegimeClassification`, `classify_regime`, `classify_regime_with_transitions`, `daily_state_history`, `regime_transitions`, `transition_state`
 **Reads:** `__future__`, `dataclasses`, `datetime`, `intelligence`, `numpy`, `sqlalchemy`, `typing`
 **Imported by:** `api/routers/intelligence_regime.py`, `intelligence/api_precompute.py`, `intelligence/regime/__init__.py`
 
@@ -1085,12 +1097,6 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Functions:** `SignalType`, `Direction`, `RegisteredSignal`, `make_signal_id`, `SignalRegistry`
 **Reads:** `__future__`, `dataclasses`, `datetime`, `enum`, `json`, `loguru`, `sqlalchemy`, `typing`, `uuid`
 **Imported by:** `alpha_research/adapters/signal_adapter.py`, `api/routers/signal_registry.py`, `intelligence/adapters/ai_trader_adapter.py`, `intelligence/adapters/base.py`, `intelligence/adapters/cross_reference_adapter.py`, `intelligence/adapters/dollar_flows_adapter.py`, `intelligence/adapters/earnings_adapter.py`, `intelligence/adapters/feature_adapter.py`, … (+9)
-
-#### `intelligence/signal_weight_overrides.py` — 154 LOC
-**Docstring:** Per-signal conviction multipliers derived from the auto-improve corpus.
-**Functions:** `get_override`, `set_enabled`
-**Reads:** `__future__`, `loguru`, `os`, `typing`
-**Imported by:** `intelligence/signal_provenance.py`, `oracle/engine.py`
 
 #### `intelligence/sleuth.py` — 1309 LOC
 **Docstring:** GRID Intelligence — Investigative Research Engine (Sleuth).
@@ -1418,10 +1424,10 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `config`, `dataclasses`, `datetime`, `db`, `ingestion`, `loguru`, `requests`, `sqlalchemy`, `time`, `typing`
 **Imported by:** `intelligence/scheduler.py`
 
-#### `ingestion/altdata/credit_index_proxies.py` — 581 LOC
+#### `ingestion/altdata/credit_index_proxies.py` — 690 LOC
 **Docstring:** GRID credit-index proxy ingestion module (CAT-7 / CAT-13 / CAT-42).
-**Functions:** `CreditProxySnapshot`, `CreditIndexBasis`, `compute_ig_hy_basis`, `CreditIndexProxiesPuller`, `run_credit_index_proxies_puller`
-**Reads:** `__future__`, `config`, `dataclasses`, `datetime`, `db`, `ingestion`, `json`, `loguru`, `requests`, `sqlalchemy`, `typing`
+**Functions:** `CreditProxySnapshot`, `CreditIndexBasis`, `compute_ig_hy_basis`, `ig_hy_basis_unavailable`, `CreditIndexProxiesPuller`, `run_credit_index_proxies_puller`
+**Reads:** `__future__`, `config`, `dataclasses`, `datetime`, `db`, `ingestion`, `json`, `loguru`, `requests`, `sqlalchemy`, `store`, `typing`
 **Imported by:** `intelligence/scheduler.py`
 
 #### `ingestion/altdata/crypto_etf_flows.py` — 122 LOC
@@ -1888,7 +1894,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 
 #### `ingestion/altdata/sec_13f_live.py` — 1012 LOC
 **Docstring:** Live SEC 13F-HR ingestor for the ``institutional_holdings`` table.
-**Functions:** `CusipTickerMap`, `parse_infotable_xml`, `LatestFiling`, `list_recent_13f_filings`, `find_latest_13f`, `fetch_infotable`, `FilerResult`, `SEC13FLiveIngestor`, `run`
+**Functions:** `CusipTickerMap`, `LatestFiling`, `list_recent_13f_filings`, `find_latest_13f`, `FilerResult`, `SEC13FLiveIngestor`, `run`
 **Reads:** `__future__`, `csv`, `dataclasses`, `datetime`, `db`, `edgar`, `glob`, `ingestion`, `loguru`, `os`, `requests`, `sqlalchemy`, `threading`, `time`, `typing`, `xml`
 **Imported by:** `ingestion/scheduler.py`
 
@@ -4603,11 +4609,6 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Functions:** `on_regime_transition`
 **Reads:** `__future__`, `contracts`, `json`, `loguru`, `sqlalchemy`, `typing`
 
-#### `contracts/handlers/oracle_signals.py` — 126 LOC
-**Docstring:** Oracle SignalFired fanout handler (SYNTH-24..27).
-**Functions:** `on_signal_fired`
-**Reads:** `__future__`, `contracts`, `datetime`, `json`, `loguru`, `sqlalchemy`, `typing`
-
 #### `contracts/handlers/oracle_weights.py` — 59 LOC
 **Docstring:** Oracle weight evolver handlers (SYNTH-20, SYNTH-23).
 **Functions:** `on_prediction_scored`, `on_postmortem_completed`
@@ -4623,9 +4624,9 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Functions:** `on_options_trade_outcome`
 **Reads:** `__future__`, `contracts`, `loguru`, `oracle`, `sqlalchemy`, `typing`
 
-#### `contracts/handlers/trust.py` — 249 LOC
+#### `contracts/handlers/trust.py` — 92 LOC
 **Docstring:** Trust scorer handlers for dispatched contract events.
-**Functions:** `on_prediction_scored`, `on_postmortem_completed`, `on_signal_fired`, `on_edge_validated`
+**Functions:** `on_prediction_scored`, `on_postmortem_completed`
 **Reads:** `__future__`, `contracts`, `intelligence`, `loguru`, `sqlalchemy`, `typing`
 
 #### `contracts/observability.py` — 107 LOC
