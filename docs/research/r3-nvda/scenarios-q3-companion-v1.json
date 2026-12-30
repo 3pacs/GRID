@@ -1,0 +1,872 @@
+{
+ "assumed": {
+  "by_scenario": {
+   "base": {
+    "commitments_taken": {
+     "kind": "assumed",
+     "value": 0.81,
+     "why": "the share Q3's purchases imply (share_of_commitments_taken)"
+    },
+    "gross_margin": {
+     "kind": "assumed",
+     "value": [
+      0.715,
+      0.715,
+      0.715,
+      0.715
+     ],
+     "why": "midpoint of the outlook, held"
+    },
+    "multiple": {
+     "kind": "assumed",
+     "value": 28.0,
+     "why": "frozen v2's multiple; not measured"
+    },
+    "prepayments_not_replaced": {
+     "kind": "assumed",
+     "value": 0.0,
+     "why": "new customer prepayments replace what is earned"
+    },
+    "q4_revenue": {
+     "kind": "assumed",
+     "value": 130000.0,
+     "why": "midpoint of NVIDIA's outlook"
+    },
+    "receivable_days": {
+     "kind": "assumed",
+     "value": [
+      63.65,
+      63.65,
+      63.65,
+      63.65
+     ],
+     "why": "Q3's days, held"
+    },
+    "supply_slip": {
+     "kind": "assumed",
+     "value": 0.0,
+     "why": "purchases arrive in the quarter they are due"
+    },
+    "weekly_growth": {
+     "kind": "assumed",
+     "value": [
+      0.06,
+      0.04,
+      0.03
+     ],
+     "why": "frozen v2's growth after its guided quarter, applied per week"
+    }
+   },
+   "bear": {
+    "commitments_taken": {
+     "kind": "assumed",
+     "value": 1.0,
+     "why": "nothing can be cut: the 10-Q says NVIDIA 'may be unable to reduce these commitments'"
+    },
+    "gross_margin": {
+     "kind": "assumed",
+     "value": [
+      0.71,
+      0.7,
+      0.69,
+      0.68
+     ],
+     "why": "low end of the outlook, then one point lower each quarter; assumption"
+    },
+    "multiple": {
+     "kind": "assumed",
+     "value": 20.0,
+     "why": "frozen v2's multiple; not measured"
+    },
+    "prepayments_not_replaced": {
+     "kind": "assumed",
+     "value": 2738,
+     "why": "current deferred revenue is earned and not replaced"
+    },
+    "q4_revenue": {
+     "kind": "assumed",
+     "value": 126100.0,
+     "why": "low end of NVIDIA's outlook"
+    },
+    "receivable_days": {
+     "kind": "assumed",
+     "value": [
+      67.65,
+      71.65,
+      75.65,
+      79.65
+     ],
+     "why": "four more days each quarter, the rise NVIDIA reported for Q3"
+    },
+    "supply_slip": {
+     "kind": "assumed",
+     "value": 0.0,
+     "why": "purchases arrive in the quarter they are due"
+    },
+    "weekly_growth": {
+     "kind": "assumed",
+     "value": [
+      0.0,
+      -0.05,
+      -0.1
+     ],
+     "why": "frozen v2's growth after its guided quarter, applied per week"
+    }
+   },
+   "bull": {
+    "commitments_taken": {
+     "kind": "assumed",
+     "value": 0.81,
+     "why": "as in base; higher revenue uses more of it"
+    },
+    "gross_margin": {
+     "kind": "assumed",
+     "value": [
+      0.72,
+      0.73,
+      0.74,
+      0.748
+     ],
+     "why": "high end of the outlook, then back to Q3's level"
+    },
+    "multiple": {
+     "kind": "assumed",
+     "value": 35.0,
+     "why": "frozen v2's multiple; not measured"
+    },
+    "prepayments_not_replaced": {
+     "kind": "assumed",
+     "value": 0.0,
+     "why": "as in base"
+    },
+    "q4_revenue": {
+     "kind": "assumed",
+     "value": 133900.0,
+     "why": "high end of NVIDIA's outlook"
+    },
+    "receivable_days": {
+     "kind": "assumed",
+     "value": [
+      62.65,
+      61.65,
+      60.65,
+      59.65
+     ],
+     "why": "back to Q2's 60 days over four quarters"
+    },
+    "supply_slip": {
+     "kind": "assumed",
+     "value": 0.0,
+     "why": "purchases arrive in the quarter they are due"
+    },
+    "weekly_growth": {
+     "kind": "assumed",
+     "value": [
+      0.1,
+      0.08,
+      0.06
+     ],
+     "why": "frozen v2's growth after its guided quarter, applied per week"
+    }
+   }
+  },
+  "in_every_scenario": {
+   "capital_spending": "Q4: capital commitments due in FY2027. After that, Q3's share of revenue",
+   "inventory": "never drawn below its Q3 level, so purchases are at least the cost of revenue",
+   "non_cash_costs": "Q3's depreciation and stock compensation per week, held. Stock compensation is added back as in the cash bridge, although it dilutes holders",
+   "operating_expenses": "Q4 outlook, then 3% more per week each quarter",
+   "payables": "Q3's days of purchases, held",
+   "supply_timing": "FY2028 commitments fall due evenly over its four quarters; the 10-Q gives years only",
+   "supply_use": "all cost of revenue is met from purchases under these commitments. That makes the inventory build smaller than if some costs came on top",
+   "tax": "Q3's effective rate, paid in the quarter it is expensed; a repeat of the Q2 timing swing is left out"
+  }
+ },
+ "built_at": "2026-12-30T01:47:19Z",
+ "conversion": {
+  "cash_calls_outside_free_cash_flow": {
+   "equity_investments": {
+    "formula": "rest of FY2027 + three quarters of FY2028",
+    "kind": "derived",
+    "value": 13250.0
+   },
+   "note": "Not deducted from value: they buy stakes, which are left out of net cash too. Guarantees of up to $118.0B are contingent and are left out."
+  },
+  "customer_side": {
+   "at_most_covered_by_disclosed_contracts": {
+    "formula": "12-month share of long contracts + current deferred revenue",
+    "kind": "derived",
+    "limit": "an upper bound, because the two overlap",
+    "value": 4298.0
+   },
+   "customer_orders": {
+    "kind": "unknown",
+    "missing": [
+     "NVIDIA does not disclose its order book"
+    ],
+    "status": "UNAVAILABLE",
+    "value": null
+   },
+   "ledger_commitments_tied_to_revenue": {
+    "kind": "unknown",
+    "missing": [
+     "a delivery lot with NVIDIA dollars"
+    ],
+    "status": "UNAVAILABLE",
+    "value": null
+   },
+   "share_of_revenue_covered_at_most": {
+    "base": 0.008139,
+    "bear": 0.009456,
+    "bull": 0.007475
+   }
+  },
+  "supply_side": {
+   "cost_of_revenue_in_four_quarters": {
+    "base": 150508.57,
+    "bear": 138217.31,
+    "bull": 152281.04
+   },
+   "due_in_four_quarters": {
+    "formula": "rest of FY2027 + three quarters of FY2028",
+    "kind": "derived",
+    "value": 221250.0
+   },
+   "revenue_that_would_use_it_all": {
+    "base": 776315.79,
+    "bear": 727609.19,
+    "bull": 835353.39
+   }
+  }
+ },
+ "inputs": {
+  "frozen_v2_scenarios": "19215c253633e570dff8322da8abfc1ec95e1aabbec25d78102ceaa70133bb88",
+  "q2_10q": "318cab6d5d4180917258f9678db08e618ad37c233902ba9a3330fc2d05b63b82",
+  "q3_10q": "09d9f5be348132d9ace40504a0b98f7f3258fa8725159a838fce4b42af80e2d4",
+  "q3_bridge": "3f01a8fc1f295c112bae47a708fa177def972e273f07b1832a10909847ab1fbb",
+  "q3_report_comparison": "c136475266b09adfdef2fc0b04468b7e62c5eba606915dd9c9d7fdfc6eddbd84"
+ },
+ "label": "Conditional calculations, not forecasts. No recommendation or trade signal.",
+ "observed": {
+  "as_of": "2026-10-25",
+  "capex": {
+   "formula": "capital spending in the quarter",
+   "kind": "derived",
+   "value": 4422
+  },
+  "commitments": {
+   "capital_expenditures": {
+    "accession": "0001045810-26-000101",
+    "by_year": {
+     "2027_remainder": 6000,
+     "2028": 0,
+     "2029": 0,
+     "2030": 0,
+     "2031": 0,
+     "2032_and_after": 0
+    },
+    "kind": "observed",
+    "row_text": "Capital expenditures 6 — — — — — 6",
+    "total": 6000
+   },
+   "cloud_services": {
+    "accession": "0001045810-26-000101",
+    "by_year": {
+     "2027_remainder": 2000,
+     "2028": 7000,
+     "2029": 7000,
+     "2030": 6000,
+     "2031": 4000,
+     "2032_and_after": 2000
+    },
+    "kind": "observed",
+    "row_text": "Cloud service agreements 2 7 7 6 4 2 28",
+    "total": 28000
+   },
+   "equity_investments": {
+    "accession": "0001045810-26-000101",
+    "by_year": {
+     "2027_remainder": 5000,
+     "2028": 11000,
+     "2029": 2000,
+     "2030": 2000,
+     "2031": 0,
+     "2032_and_after": 0
+    },
+    "kind": "observed",
+    "row_text": "Equity investments 5 11 2 2 — — 20",
+    "total": 20000
+   },
+   "neocloud_services": {
+    "accession": "0001045810-26-000101",
+    "by_year": {
+     "2027_remainder": 0,
+     "2028": 6000,
+     "2029": 7000,
+     "2030": 6000,
+     "2031": 5000,
+     "2032_and_after": 8000
+    },
+    "kind": "observed",
+    "row_text": "Neocloud cloud service agreements (1) $ — $ 6 $ 7 $ 6 $ 5 $ 8 $ 32",
+    "total": 32000
+   },
+   "supply_and_capacity": {
+    "accession": "0001045810-26-000101",
+    "by_year": {
+     "2027_remainder": 69000,
+     "2028": 203000,
+     "2029": 92000,
+     "2030": 10000,
+     "2031": 8000,
+     "2032_and_after": 8000
+    },
+    "kind": "observed",
+    "row_text": "Supply and capacity $ 69 $ 203 $ 92 $ 10 $ 8 $ 8 $ 390",
+    "total": 390000
+   }
+  },
+  "deferred_revenue_current": {
+   "accession": "0001045810-26-000101",
+   "filed": "2026-12-09",
+   "kind": "observed",
+   "period_end": "2026-10-25",
+   "period_start": null,
+   "row_text": "Deferred revenue (2) 2,738 1,379",
+   "value": 2738
+  },
+  "diluted_shares": {
+   "accession": "0001045810-26-000101",
+   "filed": "2026-12-09",
+   "kind": "observed",
+   "period_end": "2026-10-25",
+   "period_start": "2026-07-27",
+   "row_text": "Diluted 24,186 24,483 24,287 24,542",
+   "value": 24186
+  },
+  "gross_margin": {
+   "formula": "gross_profit / revenue",
+   "kind": "derived",
+   "value": 0.748213
+  },
+  "inventory": {
+   "accession": "0001045810-26-000101",
+   "filed": "2026-12-09",
+   "kind": "observed",
+   "period_end": "2026-10-25",
+   "period_start": null,
+   "row_text": "Inventories 39,724 21,403",
+   "value": 39724
+  },
+  "net_cash": {
+   "as_of": "2026-10-25",
+   "formula": "cash + marketable debt securities - total debt",
+   "kind": "derived",
+   "parts": {
+    "cash": {
+     "accession": "0001045810-26-000101",
+     "filed": "2026-12-09",
+     "kind": "observed",
+     "period_end": "2026-10-25",
+     "period_start": null,
+     "row_text": "Cash and cash equivalents $ 29,089 $ 10,605",
+     "value": 29089
+    },
+    "marketable_debt_securities": {
+     "accession": "0001045810-26-000101",
+     "filed": "2026-12-09",
+     "kind": "observed",
+     "period_end": "2026-10-25",
+     "period_start": null,
+     "row_text": "Marketable debt securities 24,423 39,065",
+     "value": 24423
+    },
+    "total_debt": {
+     "accession": "0001045810-26-000101",
+     "filed": "2026-12-09",
+     "kind": "observed",
+     "period_end": "2026-10-25",
+     "period_start": null,
+     "row_text": "Long-term debt 32,371 7,469",
+     "value": 32371
+    }
+   },
+   "value": 21141
+  },
+  "non_cash_costs": {
+   "formula": "depreciation + stock compensation",
+   "kind": "derived",
+   "value": 3342
+  },
+  "obligations_due_in_12_months": {
+   "formula": "40% of remaining obligations on contracts over a year",
+   "kind": "derived",
+   "value": 1560.0
+  },
+  "outlook_q4": {
+   "gross_margin_range": [
+    0.71,
+    0.72
+   ],
+   "operating_expenses": 11000.0,
+   "quotes": [
+    "Revenue is expected to be $130.0 billion, plus or minus 3%.",
+    "GAAP and non-GAAP gross margins are expected to be between 71.0% and 72.0%.",
+    "opex ≈$11.0B GAAP"
+   ],
+   "revenue": 130000.0,
+   "revenue_range": 0.03,
+   "source_file_sha256": "c136475266b09adfdef2fc0b04468b7e62c5eba606915dd9c9d7fdfc6eddbd84"
+  },
+  "payable_days": {
+   "formula": "accounts payable / purchases x 91 days",
+   "kind": "derived",
+   "value": 51.39
+  },
+  "payables": {
+   "accession": "0001045810-26-000101",
+   "filed": "2026-12-09",
+   "kind": "observed",
+   "period_end": "2026-10-25",
+   "period_start": null,
+   "row_text": "Accounts payable $ 21,074 $ 9,812",
+   "value": 21074
+  },
+  "purchases": {
+   "formula": "cost of revenue + rise in inventory",
+   "kind": "derived",
+   "value": 37317
+  },
+  "receivable_days": {
+   "formula": "receivables / revenue x 91 days",
+   "kind": "derived",
+   "value": 63.65
+  },
+  "receivables": {
+   "accession": "0001045810-26-000101",
+   "filed": "2026-12-09",
+   "kind": "observed",
+   "period_end": "2026-10-25",
+   "period_start": null,
+   "row_text": "Accounts receivable, net 81,033 38,466",
+   "value": 81033
+  },
+  "revenue": {
+   "accession": "0001045810-26-000101",
+   "filed": "2026-12-09",
+   "kind": "observed",
+   "period_end": "2026-10-25",
+   "period_start": "2026-07-27",
+   "row_text": "Revenue $ 115,844 $ 57,006 $ 293,681 $ 147,811",
+   "value": 115844
+  },
+  "share_of_commitments_taken": {
+   "formula": "Q3 purchases / half of what was due in the second half of FY2027",
+   "kind": "derived",
+   "limit": "cost of revenue includes costs that are not supply purchases, and the split between the two quarters is assumed even",
+   "row_text": "Supply and capacity $ 92 $ 87 $ 88 $ 6 $ 5 $ 1 $ 279",
+   "value": 0.811239
+  },
+  "tax_rate": {
+   "formula": "income_tax_expense / pretax_income",
+   "kind": "derived",
+   "value": 0.17376
+  }
+ },
+ "scenarios": {
+  "base": {
+   "free_cash_flow": 227044.12,
+   "free_cash_flow_margin": 0.429926,
+   "gross_margin": 0.715,
+   "inventory_at_end": 68427.93,
+   "kind": "conditional calculation, not a forecast",
+   "operating_cash_flow_before_timing": 268453.43,
+   "path": [
+    {
+     "bought_beyond_commitments": 0.0,
+     "closing_inventory": 58564.0,
+     "closing_receivables": 84439.77,
+     "commitments_due": 69000,
+     "free_cash_flow": 51296.91,
+     "gross_profit": 92950.0,
+     "operating_cash_flow_before_timing": 65309.44,
+     "operating_profit": 81950.0,
+     "purchases": 55890.0,
+     "quarter": "Q4 FY2027",
+     "revenue": 130000.0,
+     "timing": {
+      "customer_prepayments": -0.0,
+      "inventory": -18840.0,
+      "payables": 8234.24,
+      "receivables": -3406.77
+     },
+     "timing_total": -14012.53,
+     "weeks": 14
+    },
+    {
+     "bought_beyond_commitments": 0.0,
+     "closing_inventory": 63203.71,
+     "closing_receivables": 89506.16,
+     "commitments_due": 50750.0,
+     "free_cash_flow": 49557.42,
+     "gross_profit": 91489.36,
+     "operating_cash_flow_before_timing": 65357.15,
+     "operating_profit": 80968.64,
+     "purchases": 41107.5,
+     "quarter": "Q1 FY2028",
+     "revenue": 127957.14,
+     "timing": {
+      "customer_prepayments": -0.0,
+      "inventory": -4639.71,
+      "payables": -6093.63,
+      "receivables": -5066.39
+     },
+     "timing_total": -15799.73,
+     "weeks": 13
+    },
+    {
+     "bought_beyond_commitments": 0.0,
+     "closing_inventory": 66384.72,
+     "closing_receivables": 93086.4,
+     "commitments_due": 50750.0,
+     "free_cash_flow": 61163.43,
+     "gross_profit": 95148.93,
+     "operating_cash_flow_before_timing": 67924.68,
+     "operating_profit": 84312.6,
+     "purchases": 41107.5,
+     "quarter": "Q2 FY2028",
+     "revenue": 133075.43,
+     "timing": {
+      "customer_prepayments": -0.0,
+      "inventory": -3181.0,
+      "payables": 0.0,
+      "receivables": -3580.25
+     },
+     "timing_total": -6761.25,
+     "weeks": 13
+    },
+    {
+     "bought_beyond_commitments": 0.0,
+     "closing_inventory": 68427.93,
+     "closing_receivables": 95878.99,
+     "commitments_due": 50750.0,
+     "free_cash_flow": 65026.36,
+     "gross_profit": 98003.4,
+     "operating_cash_flow_before_timing": 69862.16,
+     "operating_profit": 86841.97,
+     "purchases": 41107.5,
+     "quarter": "Q3 FY2028",
+     "revenue": 137067.69,
+     "timing": {
+      "customer_prepayments": -0.0,
+      "inventory": -2043.21,
+      "payables": 0.0,
+      "receivables": -2792.59
+     },
+     "timing_total": -4835.8,
+     "weeks": 13
+    }
+   ],
+   "revenue": 528100.26,
+   "timing": {
+    "customer_prepayments": 0.0,
+    "inventory": -28703.93,
+    "payables": 2140.61,
+    "receivables": -14845.99
+   },
+   "timing_total": -41409.31,
+   "value_per_share": 304.09,
+   "value_per_share_if_timing_repeats_every_year": 258.76
+  },
+  "bear": {
+   "free_cash_flow": 135709.58,
+   "free_cash_flow_margin": 0.298561,
+   "gross_margin": 0.695922,
+   "inventory_at_end": 122756.69,
+   "kind": "conditional calculation, not a forecast",
+   "operating_cash_flow_before_timing": 220493.92,
+   "path": [
+    {
+     "bought_beyond_commitments": 0.0,
+     "closing_inventory": 72155.0,
+     "closing_receivables": 87053.52,
+     "commitments_due": 69000,
+     "free_cash_flow": 38457.52,
+     "gross_profit": 89531.0,
+     "operating_cash_flow_before_timing": 62484.53,
+     "operating_profit": 78531.0,
+     "purchases": 69000.0,
+     "quarter": "Q4 FY2027",
+     "revenue": 126100.0,
+     "timing": {
+      "customer_prepayments": -684.5,
+      "inventory": -32431.0,
+      "payables": 15109.01,
+      "receivables": -6020.52
+     },
+     "timing_total": -24027.01,
+     "weeks": 14
+    },
+    {
+     "bought_beyond_commitments": 0.0,
+     "closing_inventory": 87777.14,
+     "closing_receivables": 92200.45,
+     "commitments_due": 50750.0,
+     "free_cash_flow": 28925.87,
+     "gross_profit": 81965.0,
+     "operating_cash_flow_before_timing": 57902.46,
+     "operating_profit": 71444.29,
+     "purchases": 50750.0,
+     "quarter": "Q1 FY2028",
+     "revenue": 117092.86,
+     "timing": {
+      "customer_prepayments": -684.5,
+      "inventory": -15622.14,
+      "payables": -7523.0,
+      "receivables": -5146.94
+     },
+     "timing_total": -28976.58,
+     "weeks": 13
+    },
+    {
+     "bought_beyond_commitments": 0.0,
+     "closing_inventory": 104043.3,
+     "closing_receivables": 92480.02,
+     "commitments_due": 50750.0,
+     "free_cash_flow": 36329.7,
+     "gross_profit": 76754.37,
+     "operating_cash_flow_before_timing": 53559.93,
+     "operating_profit": 65918.03,
+     "purchases": 50750.0,
+     "quarter": "Q2 FY2028",
+     "revenue": 111238.21,
+     "timing": {
+      "customer_prepayments": -684.5,
+      "inventory": -16266.15,
+      "payables": 0.0,
+      "receivables": -279.57
+     },
+     "timing_total": -17230.22,
+     "weeks": 13
+    },
+    {
+     "bought_beyond_commitments": 0.0,
+     "closing_inventory": 122756.69,
+     "closing_receivables": 87632.65,
+     "commitments_due": 50750.0,
+     "free_cash_flow": 31996.48,
+     "gross_profit": 68077.79,
+     "operating_cash_flow_before_timing": 46547.01,
+     "operating_profit": 56916.36,
+     "purchases": 50750.0,
+     "quarter": "Q3 FY2028",
+     "revenue": 100114.39,
+     "timing": {
+      "customer_prepayments": -684.5,
+      "inventory": -18713.39,
+      "payables": 0.0,
+      "receivables": 4847.37
+     },
+     "timing_total": -14550.52,
+     "weeks": 13
+    }
+   ],
+   "revenue": 454545.46,
+   "timing": {
+    "customer_prepayments": -2738.0,
+    "inventory": -83032.69,
+    "payables": 7586.01,
+    "receivables": -6599.65
+   },
+   "timing_total": -84784.34,
+   "value_per_share": 176.26,
+   "value_per_share_if_timing_repeats_every_year": 110.98
+  },
+  "bull": {
+   "free_cash_flow": 257662.62,
+   "free_cash_flow_margin": 0.448145,
+   "gross_margin": 0.735142,
+   "inventory_at_end": 66655.46,
+   "kind": "conditional calculation, not a forecast",
+   "operating_cash_flow_before_timing": 304061.43,
+   "path": [
+    {
+     "bought_beyond_commitments": 0.0,
+     "closing_inventory": 58122.0,
+     "closing_receivables": 85606.64,
+     "commitments_due": 69000,
+     "free_cash_flow": 53429.18,
+     "gross_profit": 96408.0,
+     "operating_cash_flow_before_timing": 68166.58,
+     "operating_profit": 85408.0,
+     "purchases": 55890.0,
+     "quarter": "Q4 FY2027",
+     "revenue": 133900.0,
+     "timing": {
+      "customer_prepayments": -0.0,
+      "inventory": -18398.0,
+      "payables": 8234.24,
+      "receivables": -4573.64
+     },
+     "timing_total": -14737.4,
+     "weeks": 14
+    },
+    {
+     "bought_beyond_commitments": 0.0,
+     "closing_inventory": 62301.79,
+     "closing_receivables": 92664.34,
+     "commitments_due": 50750.0,
+     "free_cash_flow": 54590.58,
+     "gross_profit": 99841.58,
+     "operating_cash_flow_before_timing": 71921.71,
+     "operating_profit": 89320.86,
+     "purchases": 41107.5,
+     "quarter": "Q1 FY2028",
+     "revenue": 136769.29,
+     "timing": {
+      "customer_prepayments": -0.0,
+      "inventory": -4179.79,
+      "payables": -6093.63,
+      "receivables": -7057.7
+     },
+     "timing_total": -17331.13,
+     "weeks": 13
+    },
+    {
+     "bought_beyond_commitments": 0.0,
+     "closing_inventory": 65004.48,
+     "closing_receivables": 98454.29,
+     "commitments_due": 50750.0,
+     "free_cash_flow": 70570.53,
+     "gross_profit": 109306.01,
+     "operating_cash_flow_before_timing": 79063.16,
+     "operating_profit": 98469.68,
+     "purchases": 41107.5,
+     "quarter": "Q2 FY2028",
+     "revenue": 147710.83,
+     "timing": {
+      "customer_prepayments": -0.0,
+      "inventory": -2702.68,
+      "payables": 0.0,
+      "receivables": -5789.95
+     },
+     "timing_total": -8492.64,
+     "weeks": 13
+    },
+    {
+     "bought_beyond_commitments": 0.0,
+     "closing_inventory": 66655.46,
+     "closing_receivables": 102640.96,
+     "commitments_due": 50750.0,
+     "free_cash_flow": 79072.32,
+     "gross_profit": 117116.96,
+     "operating_cash_flow_before_timing": 84909.98,
+     "operating_profit": 105955.54,
+     "purchases": 41107.5,
+     "quarter": "Q3 FY2028",
+     "revenue": 156573.48,
+     "timing": {
+      "customer_prepayments": -0.0,
+      "inventory": -1650.98,
+      "payables": 0.0,
+      "receivables": -4186.67
+     },
+     "timing_total": -5837.65,
+     "weeks": 13
+    }
+   ],
+   "revenue": 574953.59,
+   "timing": {
+    "customer_prepayments": 0.0,
+    "inventory": -26931.46,
+    "payables": 2140.61,
+    "receivables": -21607.96
+   },
+   "timing_total": -46398.82,
+   "value_per_share": 430.67,
+   "value_per_share_if_timing_repeats_every_year": 366.71
+  }
+ },
+ "schema": "r3-nvda-scenarios-q3/1",
+ "sensitivities_on_base": {
+  "free_cash_flow_by_commitments_taken_and_receivable_days": [
+   {
+    "commitments_taken": 0.6,
+    "days_+0": 250244.19,
+    "days_+10": 235181.8,
+    "days_-10": 265306.57
+   },
+   {
+    "commitments_taken": 0.8,
+    "days_+0": 228970.02,
+    "days_+10": 213907.64,
+    "days_-10": 244032.4
+   },
+   {
+    "commitments_taken": 1.0,
+    "days_+0": 190452.02,
+    "days_+10": 175389.64,
+    "days_-10": 205514.41
+   }
+  ],
+  "timing": {
+   "a_quarter_of_supply_one_quarter_late": {
+    "free_cash_flow": 237321.0,
+    "timing_total": -31132.44,
+    "value_per_share": 304.51
+   },
+   "all_commitments_taken_and_customers_late": {
+    "free_cash_flow": 179547.17,
+    "timing_total": -79869.54,
+    "value_per_share": 292.23
+   },
+   "as_base": {
+    "free_cash_flow": 227044.12,
+    "timing_total": -41409.31,
+    "value_per_share": 304.09
+   },
+   "customers_one_quarter_late": {
+    "free_cash_flow": 216139.27,
+    "timing_total": -43277.44,
+    "value_per_share": 293.74
+   }
+  },
+  "value_per_share_by_gross_margin_and_multiple": [
+   {
+    "20x": 203.51,
+    "28x": 284.96,
+    "35x": 356.24,
+    "gross_margin": 0.675
+   },
+   {
+    "20x": 210.31,
+    "28x": 294.6,
+    "35x": 368.35,
+    "gross_margin": 0.695
+   },
+   {
+    "20x": 216.96,
+    "28x": 304.09,
+    "35x": 380.32,
+    "gross_margin": 0.715
+   },
+   {
+    "20x": 223.61,
+    "28x": 313.56,
+    "35x": 392.27,
+    "gross_margin": 0.735
+   }
+  ]
+ },
+ "unit": "USD millions; value per share in USD",
+ "valuation": {
+  "against_the_market_price": {
+   "kind": "unknown",
+   "missing": [
+    "a dated price that passed the R1 checks"
+   ],
+   "status": "UNAVAILABLE",
+   "value": null
+  },
+  "rule": "multiple x operating cash flow for 52 weeks + working-capital timing once + net cash. That operating cash flow persists is an assumption of each scenario, not a finding."
+ }
+}
