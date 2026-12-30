@@ -25,6 +25,14 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from evaluation.prices import (
+    COMPLETED_CLOSE,
+    in_basis_of,
+    recorded_splits,
+    session_close,
+    session_has_closed,
+    session_on_or_before,
+)
 from evaluation.realized_outcomes import REASON_NO_PRICE, STATUS_PENDING, STATUS_VERDICT
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, VISIBLE_SNAPSHOTS, visible_sql
 
@@ -1052,7 +1060,7 @@ def score_contract_outcome(
         settle_f = _finite_positive(settle_spot)
         if settle_f is None:
             return {"status": "UNPRICED", "return": None, "value": None,
-                    "detail": "no underlying price near expiry"}
+                    "detail": "no completed close for the expiry session"}
         if direction == "CALL":
             value = max(0.0, settle_f - strike_f)
         else:
@@ -1068,26 +1076,34 @@ def score_contract_outcome(
 
 
 def _settlement_spot(
-    engine: Engine, ticker: str, expiry: date, as_of: date,
-) -> tuple[float, date] | None:
-    """Underlying spot on or shortly before ``expiry`` (never after ``as_of``).
+    engine: Engine, ticker: str, expiry: date, as_of: date, *, called_on: date | None = None,
+) -> tuple[float, date, str] | None:
+    """Close of the session ``expiry`` names (never after ``as_of``).
 
-    Same primary source as ``_get_price_at_date`` (options_daily_signals),
-    but bounded on both sides; no live-network fallback in the email path.
-    The capture is intraday, not the official close — callers label it.
+    The session is the latest NYSE session on or before ``expiry``, at most
+    ``_SETTLE_MAX_GAP_DAYS`` back. Its completed close when one was on record
+    by the end of ``as_of``, else ``None``: the caller reports UNPRICED. A
+    contract does not settle on an intraday capture, a disputed close or an
+    earlier session (``evaluation.prices``, "One session's close"), and the
+    email path makes no live fetch. ``called_on`` is the day the strike was
+    quoted: after a split the close goes back onto that day's shares.
+
+    Returns ``(price, session, basis)``.
     """
-    upper = min(expiry, as_of)
-    with engine.connect() as conn:
-        row = conn.execute(visible_sql("""
-            SELECT spot_price, signal_date FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-            WHERE ticker = :t AND signal_date <= :hi AND signal_date >= :lo
-              AND spot_price > 0
-            ORDER BY signal_date DESC LIMIT 1
-        """), {"t": ticker, "hi": upper,
-               "lo": expiry - timedelta(days=_SETTLE_MAX_GAP_DAYS)}).fetchone()
-    if row is None:
+    session = session_on_or_before(expiry, max_gap_days=_SETTLE_MAX_GAP_DAYS)
+    known_at = datetime.combine(as_of + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+    if session is None or session > as_of or not session_has_closed(session, known_at):
         return None
-    return float(row[0]), row[1]
+    with engine.connect() as conn:
+        close = session_close(conn, ticker, session, as_of_ts=known_at)
+        if close.value is None:
+            return None
+        if called_on is None or called_on >= session:
+            return close.value, session, COMPLETED_CLOSE
+        splits = recorded_splits(conn, ticker, start=called_on, end=session, as_of_ts=known_at)
+    if splits is None:
+        return None
+    return in_basis_of(close.value, session, called_on, splits), session, COMPLETED_CLOSE
 
 
 def _contract_mark(
@@ -1158,7 +1174,7 @@ def load_digest_track_record(
         emailed_on = emailed_at.date() if hasattr(emailed_at, "date") else emailed_at
         settle = mark = None
         if expiry < as_of:
-            settle = _settlement_spot(engine, ticker, expiry, as_of)
+            settle = _settlement_spot(engine, ticker, expiry, as_of, called_on=emailed_on)
         else:
             mark = _contract_mark(engine, ticker, direction, expiry, float(strike),
                                   emailed_on, as_of)
@@ -1172,6 +1188,7 @@ def load_digest_track_record(
             ticker=ticker, direction=direction, expiry=expiry, strike=float(strike),
             entry=float(ask) if ask is not None else None, emailed_at=emailed_at,
             score=score, priced_on=(settle or mark or (None, None))[1],
+            priced_basis=settle[2] if settle else None,
         )
         scored.append(out)
 

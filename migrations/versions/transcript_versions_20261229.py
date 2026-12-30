@@ -1,7 +1,7 @@
 """Keep every received version of an earnings-call transcript.
 
 Revision ID: transcript_versions_20261229
-Revises: confidence_admin_cells_20261229
+Revises: risk_real_cap_20261229
 
 Why
 ---
@@ -20,7 +20,7 @@ downgrade() does nothing: the table is the only copy of a replaced version.
 from alembic import op
 
 revision = "transcript_versions_20261229"
-down_revision = "confidence_admin_cells_20261229"
+down_revision = "risk_real_cap_20261229"
 branch_labels = None
 depends_on = None
 

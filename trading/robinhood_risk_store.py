@@ -46,7 +46,9 @@ from sqlalchemy.engine import Engine
 #: idempotency purposes. A rejected/blocked attempt never got as far as a
 #: real (dry-run or live) order, so it must not permanently burn the key —
 #: the same automated decision can retry once whatever guard tripped clears.
-_CONSUMED_STATUSES = ("dry_run", "submitted")
+#: ``unknown`` means the answer to a live order never came: it may have gone
+#: through, so it must not be sent again.
+_CONSUMED_STATUSES = ("dry_run", "submitted", "unknown")
 
 #: Order-log statuses that count toward a REAL cost basis. Only orders that
 #: actually reached Robinhood — a dry-run "fill" never bought anything, so a
@@ -56,7 +58,7 @@ _REAL_FILL_STATUSES = ("submitted",)
 
 
 def _cost_basis_statuses(include_simulated: bool) -> tuple[str, ...]:
-    return _CONSUMED_STATUSES if include_simulated else _REAL_FILL_STATUSES
+    return ("dry_run", "submitted") if include_simulated else _REAL_FILL_STATUSES
 
 
 def _safe_float(value: Any) -> float:
