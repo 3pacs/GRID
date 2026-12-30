@@ -25,6 +25,7 @@ class FakeStore:
 
     def __init__(self, down: bool = False) -> None:
         self.row = BreakerState()
+        self.row.real_money_cap = 50_000.0
         self.row.order_book["opened"] = "2026-12-29T00:00:00+00:00"
         self.down = down
         self.write_down = False  # reads work, writes do not

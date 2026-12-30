@@ -265,6 +265,7 @@ def _kill_switch_in_memory(monkeypatch):
 
     breaker = risk.CircuitBreaker()
     breaker.change_order_book(lambda book: book.open_with(opening()), reason="nothing held", market="opening")
+    breaker.set_real_money_cap(50_000.0, reason="test", by="test")
     monkeypatch.setattr(risk, "_default_store", lambda: None)
     monkeypatch.setattr(risk, "_GLOBAL_BREAKER", breaker)
 

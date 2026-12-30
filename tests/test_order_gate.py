@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import io
 import json
 import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -74,10 +75,50 @@ class HttpError(Exception):
 
 def test_an_order_reserves_its_size_and_the_limit_counts_all_of_them(switch):
     order_gate.begin_order("a", "X", usd=30_000)
-    with pytest.raises(order_gate.OrderBlocked, match="exposure"):
+    with pytest.raises(order_gate.OrderBlocked, match="real money"):
         order_gate.begin_order("b", "Y", usd=20_001)
     order_gate.begin_order("b", "Y", usd=20_000)
     assert _book(switch).exposure() == 50_000
+
+
+def test_no_real_order_until_a_cap_is_set(switch, capsys, monkeypatch):
+    from oracle.breaker_store import BreakerStateUnavailable
+    from scripts import kill_switch
+
+    def cap(typed: str) -> int:
+        monkeypatch.setattr("sys.stdin", io.StringIO(typed + "\n"))
+        return kill_switch.main(["cap", "--by", "anik", "--reason", "checked"])
+
+    switch._store.row.real_money_cap = 0.0
+    with pytest.raises(order_gate.OrderBlocked, match="cap on real money"):
+        order_gate.begin_order("a", "X", usd=1)
+    assert order_gate.order_block_reason("paper") is None
+    order_gate.begin_order("a", "X", reduce_only=True).refused()
+    for bad in ("nan", "inf", "1e13", "-777", "777x", ""):
+        assert cap(bad) == 2
+    with monkeypatch.context() as broken:
+        broken.setattr(switch._store, "update", Mock(side_effect=BreakerStateUnavailable("commit unanswered")))
+        assert cap("777") == 2
+    assert "NOT KNOWN whether the cap changed" in capsys.readouterr().err
+    assert cap("777") == 0
+    order_gate.begin_order("a", "X", usd=777)
+    said = capsys.readouterr()
+    assert "777" not in said.out + said.err and '"real_money_cap_set": true' in said.out
+
+
+def test_the_cap_counts_orders_and_holdings_at_every_venue_but_no_paper(switch):
+    switch.set_real_money_cap(777.0, reason="test", by="test")
+    order_gate.begin_order("a", "X", usd=300).filled(1, 300.0, done=True)
+    order_gate.begin_order("b", "Y", usd=277)
+    with pytest.raises(order_gate.OrderBlocked, match="real money") as blocked:
+        order_gate.begin_order("c", "Z", usd=201)
+    assert "777" not in str(blocked.value), "the amount is private"
+    order_gate.begin_order("c", "Z", usd=200)
+    assert order_gate.order_block_reason("paper") is None
+    assert switch.check_recommendation("GROWTH", 0.5, "BUY", 20_000.0).passed, "a ticket is not real money"
+    order_gate.begin_order("a", "X", reduce_only=True)
+    order_gate.begin_order("a", "X", sell_qty=1, held=lambda: 1).filled(1, 300.0, done=True)
+    order_gate.begin_order("c", "V", usd=300)
 
 
 def test_only_a_definite_refusal_frees_the_reservation(switch):
@@ -175,7 +216,7 @@ def test_nothing_new_until_the_opening_holdings_are_entered(switch, tmp_path, ca
         assert kill_switch.main(command) == 2, bad
     file.write_text(json.dumps(good))
     assert kill_switch.main(command) == 0 and kill_switch.main(command) == 2
-    with pytest.raises(order_gate.OrderBlocked, match="exposure"):
+    with pytest.raises(order_gate.OrderBlocked, match="real money"):
         order_gate.begin_order("a", "X", usd=100)
     order_gate.begin_order("a", "X", usd=50)
 

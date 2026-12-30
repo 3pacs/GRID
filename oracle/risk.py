@@ -326,6 +326,7 @@ class CircuitBreaker:
             enable_kill_switch=rc.get("enable_kill_switch", True),
         )
         self._book = OrderBook()
+        self._real_money_cap = 0.0
         self._events: list[RiskEvent] = []
         self._last_halt_time: datetime | None = None
         log.info(
@@ -563,7 +564,10 @@ class CircuitBreaker:
             held = self._risk_mgr.get_positions_summary()["num_positions"] + len(self._book.markets() | {market})
             if held > self.config.max_positions:
                 raise OrderRefused(f"Max positions reached ({self.config.max_positions})")
-            check = self._check_loaded(market, "BUY", self._book.exposure() + usd, None)
+            at_risk = self._book.exposure() + usd
+            if at_risk > self._real_money_cap:  # the text goes to logs and API answers, so it names no amount
+                raise OrderRefused("it would pass the cap on real money (scripts/kill_switch.py cap)")
+            check = self._check_loaded(market, "BUY", at_risk, None)
             if not check.passed:
                 raise OrderRefused(check.reason)
             write(self._book)
@@ -572,6 +576,24 @@ class CircuitBreaker:
             if not self._refresh():
                 raise BreakerStateUnavailable(self._unreadable)
             self._change(change, BreakerEvent("order", reason, "order_gate", regime=market))
+
+    def set_real_money_cap(self, usd: float, *, reason: str, by: str) -> None:
+        """Set the most real money that orders and holdings may add up to, over all venues.
+
+        It counts the committed cost: orders at the most they can cost,
+        holdings at what they cost, and a leveraged position at its full size.
+        It is no promise about the largest loss: a short can lose more than
+        its size. 0 stops new real orders. The amount is private: it is in no
+        event, alert or status.
+        """
+        if not math.isfinite(usd) or not 0 <= usd < _ABSURD:
+            raise ValueError("the cap is not usable")
+
+        def change() -> None:
+            self._real_money_cap = float(usd)
+
+        with self._guard():
+            self._change(change, BreakerEvent("cap", reason, by))
 
     def change_order_book(self, step: Any, *, reason: str, market: str, by: str = "order_gate") -> None:
         """Run ``step`` on the saved order book and count the profit or loss it returns."""
@@ -664,6 +686,7 @@ class CircuitBreaker:
             "num_positions": summary["num_positions"],
             "unrealized_pnl": round(summary["unrealized_pnl"], 2),
             "events_count": len(self._events),
+            "real_money_cap_set": self._real_money_cap > 0,
             "orders_at_risk": round(self._book.exposure(), 2),
             "unresolved_order": self._book.unresolved(),
             "order_book": self._book.saved(),
@@ -689,6 +712,7 @@ class CircuitBreaker:
         self._last_halt_time = state.last_halt_at
         self._book = OrderBook(state.order_book)
         self._folder_ready = state.folder_ready
+        self._real_money_cap = state.real_money_cap
 
     @contextlib.contextmanager
     def _guard(self, adds_stop: bool = False) -> Iterator[None]:
@@ -815,6 +839,7 @@ class CircuitBreaker:
             return replace(
                 self._risk_mgr.snapshot(self._last_halt_time, event.by),
                 order_book=self._book.saved(), folder_ready=self._folder_ready,
+                real_money_cap=self._real_money_cap,
             )
 
         self._load(self._store.update(apply, event))

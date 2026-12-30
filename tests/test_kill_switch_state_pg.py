@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
 
 from oracle.breaker_pending import BreakerEvent, PendingEvents
 from oracle.breaker_store import BreakerStateUnavailable, BreakerStore
@@ -19,7 +20,7 @@ from tests.kill_switch_fakes import opening
 from oracle.risk import CircuitBreaker
 
 VERSIONS = Path(__file__).resolve().parents[1] / "migrations/versions"
-MIGRATIONS = ("risk_breaker_state_20261229", "risk_order_book_20261229")
+MIGRATIONS = ("risk_breaker_state_20261229", "risk_order_book_20261229", "risk_real_cap_20261229")
 
 
 @pytest.fixture(autouse=True)
@@ -170,8 +171,25 @@ def test_saved_values_that_make_no_sense_stop(migrated, bad):
     assert _new_process(engine).get_status()["state_readable"] is False
 
 
+@pytest.mark.parametrize("bad", ["'NaN'", "'Infinity'", "-1", "1e12"])
+def test_a_cap_that_makes_no_sense_is_refused_and_would_stop(migrated, bad):
+    engine, upgrade = migrated
+    upgrade()
+    statement = f"UPDATE risk_breaker_state SET real_money_cap = {bad}"
+    with pytest.raises(IntegrityError):
+        _run(engine, statement)
+    assert _new_process(engine).get_status()["state_readable"] is True
+    if bad != "1e12":  # even without the check, the reader does not take it
+        _run(engine, "ALTER TABLE risk_breaker_state DROP CONSTRAINT risk_breaker_state_real_money_cap_check")
+        _run(engine, statement)
+        assert _new_process(engine).get_status()["state_readable"] is False
+
+
 def _open_book(engine) -> None:
     _new_process(engine).change_order_book(lambda b: b.open_with(opening()), reason="nothing held", market="opening", by="anik")
+
+
+    _new_process(engine).set_real_money_cap(50_000.0, reason="test", by="anik")
 
 
 def _buy(engine, order_id: str, usd: float) -> bool:
@@ -194,6 +212,28 @@ def test_orders_sent_at_the_same_time_share_one_limit(migrated):
         sent = list(pool.map(lambda i: _buy(engine, str(uuid.uuid4()), 9_000.0), range(12)))
     assert sum(sent) == 5, "five times $9,000 fit under $50,000"
     assert _new_process(engine).get_status()["orders_at_risk"] == 45_000.0
+
+
+def test_a_lower_cap_holds_in_a_process_that_was_already_running(migrated):
+    engine, upgrade = migrated
+    upgrade()
+    _open_book(engine)
+    running = [_new_process(engine) for _ in range(8)]
+    assert all(p.get_status()["real_money_cap_set"] for p in running), "each has read the old cap"
+    _new_process(engine).set_real_money_cap(700.0, reason="lower", by="anik")
+
+    def buy(process) -> bool:
+        order = str(uuid.uuid4())
+        try:
+            process.reserve_order(
+                lambda book: book.open(order, venue="v", market="v:X", side="buy", usd=300.0, qty=0.0, ref=""),
+                usd=300.0, reason="open", market="v:X")
+        except OrderRefused:
+            return False
+        return True
+
+    with ThreadPoolExecutor(8) as pool:
+        assert sum(pool.map(buy, running)) == 2
 
 
 def test_an_order_step_is_saved_with_its_result(migrated):
