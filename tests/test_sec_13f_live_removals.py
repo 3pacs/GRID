@@ -1,4 +1,6 @@
-"""The live 13F writer deletes a row only when a restatement dropped it, and archives it first.
+"""The live 13F writer archives a stored row before it deletes or changes it.
+
+It deletes a row only when a restatement dropped it.
 
 ``Cases`` runs here on SQLite and in ``tests/test_replace_13f_holdings_pg.py`` on
 PostgreSQL with the migrations' own tables. The network is the fake EDGAR of
@@ -62,6 +64,10 @@ def archive(engine) -> list[dict]:
     return shared.table(engine, "institutional_holdings_replaced", "row_id")
 
 
+def deleted(engine) -> list[dict]:
+    return [r for r in archive(engine) if r["change"] == "deleted"]
+
+
 def tickers(engine, cik: str = s.CIK_ALPHA, report: date = REPORT) -> set[str]:
     return {r["ticker"] for r in rows(engine) if (r["cik"], r["report_date"]) == (cik, report.isoformat())}
 
@@ -99,8 +105,12 @@ class Cases:
         assert {r["filed_date"] for r in after.values() if touched(r)} == {RESTATED.isoformat()}
 
         copies = archive(engine)
-        assert [{k: c["row_id" if k == "id" else k] for k in gone[0]} for c in copies] == gone     # every field
-        assert {c["change"] for c in copies} == {"deleted"}
+        as_it_was = lambda c: {k: c["row_id" if k == "id" else k] for k in gone[0]}  # noqa: E731
+        assert [as_it_was(c) for c in copies if c["change"] == "deleted"] == gone                   # every field
+        # The four rows that stay are now from the restatement: their old filing date is only in the archive.
+        assert [as_it_was(c) for c in copies if c["change"] == "updated"] == [
+            r for r in before if touched(r) and r["ticker"] in KEPT_TICKERS]
+        assert len(copies) == 6 and result.rows_changed == 4
         assert len({c["run_id"] for c in copies}) == 1 and copies[0]["run_id"].startswith("13f-live-A-0R-")
 
         # The next run finds nothing left to do.
@@ -116,7 +126,7 @@ class Cases:
         result = ingest(engine, cusips={**CUSIPS, "FXMORE010": "MORE"})
         assert (result.status, result.rows_removed) == ("ok", 2)
         assert tickers(engine) == {*KEPT_TICKERS, "MORE"}
-        assert {c["ticker"] for c in archive(engine)} == DROPPED
+        assert {c["ticker"] for c in deleted(engine)} == DROPPED
 
     @pytest.mark.parametrize(("holdings", "knobs", "reason"), [
         (KEPT, {"infotable": "truncated"}, "entry_count_mismatch"),
@@ -270,8 +280,8 @@ class Cases:
         with engine.begin() as conn:
             assert conn.execute(live._DELETE_ARCHIVED_SQL, key).rowcount == 0
             for wrong in ({"cik": s.CIK_BETA}, {"report_date": BEFORE}):
-                assert conn.execute(live._ARCHIVE_REMOVED_SQL, {**key, **wrong, "replaced_at": shared.NOW}).rowcount == 0
-            assert conn.execute(live._ARCHIVE_REMOVED_SQL, {**key, "replaced_at": shared.NOW}).rowcount == 1
+                assert conn.execute(live._ARCHIVE_ROW_SQL, {**key, "change": "deleted", **wrong, "replaced_at": shared.NOW}).rowcount == 0
+            assert conn.execute(live._ARCHIVE_ROW_SQL, {**key, "change": "deleted", "replaced_at": shared.NOW}).rowcount == 1
             for wrong in ({"cik": s.CIK_BETA}, {"report_date": BEFORE}, {"run_id": "13f-live-y"}):
                 assert conn.execute(live._DELETE_ARCHIVED_SQL, {**key, **wrong}).rowcount == 0
             assert conn.execute(live._DELETE_ARCHIVED_SQL, key).rowcount == 1
@@ -283,20 +293,68 @@ class Cases:
         shown = ingest(engine, dry_run=True)
         assert rows(engine) == before and archive(engine) == []
         done = ingest(engine)
-        assert (shown.status, shown.rows_written, shown.removed) == (done.status, done.rows_written, done.removed)
-        assert shown.rows_removed == 2
+        assert (shown.status, shown.rows_written, shown.removed, shown.rows_changed) == (
+            done.status, done.rows_written, done.removed, done.rows_changed)
+        assert (shown.rows_removed, shown.rows_changed) == (2, 4)
 
-    def test_a_removal_is_known_from_when_it_was_made(self, engine, edgar):
-        """GRID held the dropped position until then, whatever day the restatement was filed."""
+    def test_a_row_overwritten_in_place_leaves_its_old_version_in_the_archive(self, engine, edgar):
+        """GRID held other numbers until now, so the new ones do not take over the old row's age."""
+        ingest(engine)
+        change(engine, "UPDATE institutional_holdings SET created_at = '2026-01-02 03:04:05'")
+        before = {r["ticker"]: r for r in rows(engine) if r["report_date"] == REPORT.isoformat()}
+        restate(edgar, {**BOOK, "FXBK00010": ("BOOK 0 CORP", 77_000, 700)})
+        result = ingest(engine)
+        assert (result.status, result.rows_removed, result.rows_changed) == ("ok", 0, 6)
+
+        after = {r["ticker"]: r for r in rows(engine) if r["report_date"] == REPORT.isoformat()}
+        old = {c["ticker"]: c for c in archive(engine)}
+        assert (old["T0"]["shares_held"], old["T0"]["value_usd"]) == (1_000, 40_000)
+        assert (after["T0"]["shares_held"], after["T0"]["value_usd"]) == (700, 77_000)
+        assert {c["change"] for c in old.values()} == {"updated"}
+        assert len({c["run_id"] for c in old.values()}) == 1
+        for ticker, row in before.items():
+            assert (old[ticker]["row_id"], old[ticker]["created_at"], old[ticker]["filed_date"]) == (
+                row["id"], "2026-01-02 03:04:05", FILED.isoformat())
+            assert after[ticker]["id"] == row["id"]
+            assert after[ticker]["created_at"] == old[ticker]["replaced_at"]
+
+    def test_only_a_row_that_changes_is_archived_and_dated_again(self, engine, edgar):
+        ingest(engine)
+        change(engine, "UPDATE institutional_holdings SET created_at = '2026-01-02 03:04:05'")
+        lines = [({"cusip": c, "shares": shares, "value": value}, CUSIPS[c]) for c, (_n, value, shares) in BOOK.items()]
+        lines[1][0]["shares"] += 1
+        filing = live.LatestFiling(accession="A-0", filing_date=FILED, report_date=REPORT, form="13F-HR")
+        write = live.SEC13FLiveIngestor(engine=engine, cusip_map=live.CusipTickerMap(data_dirs=[]))._write_quarter(
+            FILER, filing, lines)
+        assert (write.rows, write.changed, write.kept) == (6, 1, None)
+        assert [c["ticker"] for c in archive(engine)] == ["T1"]
+        assert {r["ticker"] for r in rows(engine) if r["created_at"] != "2026-01-02 03:04:05"} == {"T1"}
+
+    def test_a_stated_zero_is_stored_as_zero_and_an_unknown_as_null(self, engine, edgar):
+        filing = live.LatestFiling(accession="A-0", filing_date=FILED, report_date=REPORT, form="13F-HR")
+        lines = [({"cusip": "FXBK00010", "shares": 0, "value": 0}, "T0"),
+                 ({"cusip": "FXBK10010", "shares": None, "value": None}, "T1"),
+                 ({"cusip": "FXBK20010", "shares": 5, "value": 500}, "T2"),
+                 ({"cusip": "FXBK20010", "shares": None, "value": 500}, "T2")]
+        live.SEC13FLiveIngestor(engine=engine, cusip_map=live.CusipTickerMap(data_dirs=[]))._write_quarter(
+            FILER, filing, lines)
+        assert {r["ticker"]: (r["shares_held"], r["value_usd"]) for r in rows(engine)} == {
+            "T0": (0, 0), "T1": (None, None), "T2": (None, 1_000)}
+
+    def test_an_amended_position_is_known_from_when_it_was_changed_here(self, engine, edgar):
+        """GRID held the old version until then, whatever day the restatement was filed."""
         from intelligence.people_events_pipeline import readonly
 
         ingest(engine)
         restate(edgar, KEPT)
-        ingest(engine)
+        # T0 is restated under another CUSIP: the old identity and the new one were both corrected.
+        edgar.filings[s.CIK_ALPHA][-1].holdings["FXBK09990"] = edgar.filings[s.CIK_ALPHA][-1].holdings.pop("FXBK00010")
+        ingest(engine, cusips={**CUSIPS, "FXBK09990": "T0"})
         with engine.connect() as conn:
             found = conn.execute(text(readonly.guard_sql(readonly._HOLDINGS_CORRECTIONS_SQL)), {"since": BEFORE}).mappings().all()
-        assert {(r["cik"], r["ticker"], str(r["report_date"])[:10]) for r in found} == {
-            (s.CIK_ALPHA, t, REPORT.isoformat()) for t in DROPPED}
+        assert {(r["cik"], str(r["report_date"])[:10]) for r in found} == {(s.CIK_ALPHA, REPORT.isoformat())}
+        assert {(r["ticker"], r["cusip"]) for r in found} == {
+            *((t, c) for c, t in CUSIPS.items()), ("T0", "FXBK09990")}
         assert {str(r["corrected_at"])[:19] for r in found} == {c["replaced_at"] for c in archive(engine)}
 
 
@@ -315,6 +373,6 @@ def test_the_scheduler_summary_names_removed_rows(monkeypatch):
     known._map = dict(CUSIPS)
     monkeypatch.setattr(live, "CusipTickerMap", lambda *_a, **_k: known)
     summary = live.run(engine, filers=[FILER])
-    assert summary["rows_removed"] == 2
+    assert (summary["rows_removed"], summary["rows_changed"]) == (2, 4)
     assert summary["quarters_with_removed_rows"] == [
         {"filer": FILER.key, "quarter": f"{REPORT}: 2 rows not in A-0R (T4, T5)"}]

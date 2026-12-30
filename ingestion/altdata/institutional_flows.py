@@ -733,6 +733,11 @@ def _add_new_holdings(
     may be an addition or a correction, and the form does not say which: it is
     reported as disagreeing and the caller withholds the quarter. An option
     stated with other totals is added instead, because no comparison reads it.
+
+    A filing whose value unit is not settled has no dollars to compare. Then the
+    values as the two filings print them decide (``reported_value``, which only
+    ``sec_13f_live`` keeps): the same shares at the same printed number are the
+    same line. The held line stays, with its dollars unknown.
     """
     def positions(lines: list[dict[str, Any]]) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
         grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
@@ -743,9 +748,9 @@ def _add_new_holdings(
             grouped.setdefault(key, []).append(h)
         return grouped
 
-    def totals(lines: list[dict[str, Any]]) -> tuple[float, float] | None:
+    def totals(lines: list[dict[str, Any]], value_key: str = "value_usd") -> tuple[float, float] | None:
         shares = [_parse_share_count(h.get("shares")) for h in lines]
-        values = [h.get("value_usd") for h in lines]
+        values = [h.get(value_key) for h in lines]
         if None in shares or None in values:
             return None
         return sum(shares), sum(values)
@@ -757,8 +762,10 @@ def _add_new_holdings(
     for key, lines in positions(supplement).items():
         cusip, put_call, _share_type = key
         if key in already:
-            listed = totals(lines)
-            same = listed is not None and listed == totals(already[key])
+            in_dollars = totals(lines) is not None and totals(already[key]) is not None
+            value_key = "value_usd" if in_dollars else "reported_value"
+            listed = totals(lines, value_key)
+            same = listed is not None and listed == totals(already[key], value_key)
             if same or not put_call:
                 (relisted if same else disagreeing).append(cusip)
                 continue
