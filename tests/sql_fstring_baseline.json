@@ -95,9 +95,6 @@
     "{feed_source_id_sql('s.source_id')}": [1, "constant"],
     "{schema}": [1, "checked-name"]
   },
-  "inference/timesfm_service.py": {
-    "{FORECAST_TTL_HOURS}": [1, "constant"]
-  },
   "ingestion/altdata/quiverquant_transactions.py": {
     "{COMMIT_TIMEOUT_MS}": [1, "constant"],
     "{LOCK_TIMEOUT_MS}": [1, "constant"],
