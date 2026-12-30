@@ -19,6 +19,10 @@ created empty. Nothing is written to it by this migration, by a deploy or by a
 service; ``scripts/note_gateway_decisions.py`` fills it when an operator runs it
 with ``--apply``.
 
+A note names its decision by id and hash together: a foreign key on both, over a
+new unique index on ``gateway_decision_records (id, record_sha256)``. No decision
+row changes.
+
 UPDATE, DELETE and TRUNCATE raise, as on the decision table. A note that turns
 out wrong is answered by another note with its own code.
 
@@ -39,16 +43,22 @@ depends_on = None
 def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("SET LOCAL statement_timeout = '60s'")
+    op.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_gateway_decision_records_id_sha "
+        "ON gateway_decision_records (id, record_sha256)"
+    )
     op.execute("""
         CREATE TABLE IF NOT EXISTS gateway_decision_notes (
             id                 BIGSERIAL PRIMARY KEY,
-            decision_record_id BIGINT NOT NULL REFERENCES gateway_decision_records (id),
-            record_sha256      TEXT NOT NULL CHECK (record_sha256 ~ '^[0-9a-f]{64}$'),
+            decision_record_id BIGINT NOT NULL,
+            record_sha256      TEXT NOT NULL,
             note_code          TEXT NOT NULL CHECK (note_code ~ '^[a-z0-9_]+$'),
             affected_path      TEXT NOT NULL CHECK (affected_path <> ''),
             detail             TEXT NOT NULL CHECK (detail <> ''),
             noted_at           TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-            UNIQUE (decision_record_id, note_code)
+            UNIQUE (decision_record_id, note_code),
+            FOREIGN KEY (decision_record_id, record_sha256)
+                REFERENCES gateway_decision_records (id, record_sha256)
         )
     """)
     op.execute("""
@@ -96,3 +106,4 @@ def downgrade() -> None:
             raise RuntimeError(f"downgrade refused: gateway_decision_notes holds {rows} notes")
     op.execute("DROP TABLE IF EXISTS gateway_decision_notes")
     op.execute("DROP FUNCTION IF EXISTS grid_reject_gateway_decision_note_mutation()")
+    op.execute("DROP INDEX IF EXISTS uq_gateway_decision_records_id_sha")
