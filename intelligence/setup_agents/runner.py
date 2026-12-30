@@ -1,10 +1,11 @@
 """Run one prompt through a subscription CLI, paced, with a kill switch and a ledger.
 
-Two roles, kept apart in code (the owner's rule, 2026-12-29): a ``runner``
+Two roles (the owner's rule, 2026-12-29): a ``runner``
 (Haiku, Gemini, Luna) fetches, reads, formats and drafts; a ``reasoner`` (a frontier
 model: Opus) judges and decides. A caller whose job is a judgement asks for
-``role="reasoner"`` and a runner is refused. Reasoning that proves itself is
-then written as code, which needs neither.
+``role="reasoner"`` and a runner is refused. A caller that names no role is not
+checked. Reasoning that proves itself is then written as code, which needs
+neither.
 
 The setup-hunting agents use the owner's subscriptions, not per-token API keys:
 Claude Haiku and Opus through the Claude Code CLI, Gemini through the Antigravity CLI

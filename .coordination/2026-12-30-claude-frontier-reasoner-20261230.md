@@ -8,7 +8,8 @@
   - `run(role=...)` and `ask --role` refuse an agent whose role does not fit, before any call;
   - `opus` (`claude-opus-5-6`, high effort) runs through the same locked-down CLI call as Haiku;
   - a Claude answer counts only if the CLI's usage report names the model that was asked for.
-- Not changed: callers that pass no role; Luna stays refused; nothing schedules itself.
+- Not changed: callers that pass no role are not checked; Luna stays refused; nothing schedules itself.
 - Verified: runner and candidate tests; on the host, Opus answered a made-up selector question in 8 s and
   the usage report named it.
-- Left: the caller outside this repository moves to `--agent opus --role reasoner`.
+- Left: the caller outside this repository moves to `--agent opus --role reasoner`; after that,
+  `ask` can require `--role`.

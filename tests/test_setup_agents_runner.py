@@ -1062,6 +1062,19 @@ def test_opus_is_as_locked_down_as_haiku() -> None:
 
 
 @pytest.mark.unit
+def test_opus_stops_at_thirty_calls_in_five_hours(tmp_path: Path) -> None:
+    clock = _Clock()
+    call = _caller(answer=_claude_json(modelUsage={"claude-opus-5-6": {}}))
+    statuses = []
+    for _ in range(31):
+        statuses.append(R.run("opus", "judge", task="t", data_dir=tmp_path, role=R.REASONER, caller=call, now=clock).status)
+        clock.t += 60
+    assert statuses == ["ok"] * 30 + ["skipped"] and len(call.calls) == 30
+    clock.t += 5 * 3600
+    assert R.run("opus", "judge", task="t", data_dir=tmp_path, role=R.REASONER, caller=call, now=clock).status == "ok"
+
+
+@pytest.mark.unit
 def test_another_models_answer_is_not_the_reasoners(tmp_path: Path) -> None:
     def said(**kw):
         return R.classify(0, _claude_json(**kw), "", "p", "claude_json", "claude-opus-5-6")[:2]

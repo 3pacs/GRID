@@ -22,9 +22,12 @@ new setups, written as levers. They run on the owner's subscriptions, not per-to
 - **Runners do the legwork.** They gather, format and draft. They do not decide.
 - **Frontier models reason.** A caller whose job is a judgement passes `role="reasoner"` (`ask --role
   reasoner`), and a runner is refused before any call. A new agent is a runner unless its spec says otherwise.
+  A caller that names no role is not checked, so a review of a new caller asks which role its job needs.
+  Once every caller names one, `ask` will require it.
 - **Reasoning that works becomes code.** A reason is worth keeping only as a rule that can be checked
-  without a model: which play, for or against, under which measurable conditions. Code scores that rule on
-  days after it was written. One that holds up is proposed as a change to the coded rules, by pull request.
+  without a model: which play, for or against, under which measurable conditions. Code tries that rule on
+  past days whose results were already read, then scores it on days after it was written. One that holds up
+  on both is proposed as a change to the coded rules, by pull request.
 
 Every candidate becomes a paper trade (`trading/paper_engine.py`) plus a text or a digest line, and
 is graded later.
