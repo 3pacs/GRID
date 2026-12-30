@@ -12,7 +12,8 @@ keeps the amount out of the public repository.
 
 upgrade() adds the column at 0, which means that no new real order goes out
 until the owner sets it (``scripts/kill_switch.py cap``), and allows the new
-event kind ``cap``. downgrade() keeps the column.
+event kind ``cap``. A check refuses a negative, NaN, infinite or absurd amount
+typed straight into the table. downgrade() keeps the column.
 """
 
 from alembic import op
@@ -24,6 +25,9 @@ depends_on = None
 
 STATEMENTS = (
     "ALTER TABLE risk_breaker_state ADD COLUMN IF NOT EXISTS real_money_cap DOUBLE PRECISION NOT NULL DEFAULT 0",
+    "ALTER TABLE risk_breaker_state DROP CONSTRAINT IF EXISTS risk_breaker_state_real_money_cap_check",
+    "ALTER TABLE risk_breaker_state ADD CONSTRAINT risk_breaker_state_real_money_cap_check "
+    "CHECK (real_money_cap >= 0 AND real_money_cap < 1e12)",
     "ALTER TABLE risk_breaker_events DROP CONSTRAINT IF EXISTS risk_breaker_events_kind_check",
     "ALTER TABLE risk_breaker_events ADD CONSTRAINT risk_breaker_events_kind_check "
     "CHECK (kind IN ('stop', 'reset', 'outcome', 'folder', 'order', 'cap'))",

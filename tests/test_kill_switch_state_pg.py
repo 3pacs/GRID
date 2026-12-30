@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
 
 from oracle.breaker_pending import BreakerEvent, PendingEvents
 from oracle.breaker_store import BreakerStateUnavailable, BreakerStore
@@ -159,8 +160,6 @@ def test_a_loss_whose_commit_answer_was_lost_counts_once(migrated):
     """positions = '{"a": {"size": 1}}'""",
     "pnl_day = 'infinity'",
     "total_pnl = 'infinity'",
-    "real_money_cap = 'NaN'",
-    "real_money_cap = -1",
     """order_book = '{"orders": {}}'""",
     """order_book = '{"orders": {}, "holdings": {"a:b": {"qty": 1, "cost": -5}}, "clocks": {}, "opened": ""}'""",
     "order_book = '{}'", "order_book = 'null'", "order_book = '[]'", "order_book = 'false'",
@@ -170,6 +169,20 @@ def test_saved_values_that_make_no_sense_stop(migrated, bad):
     upgrade()
     _run(engine, f"UPDATE risk_breaker_state SET {bad.replace(':', chr(92) + ':')}")
     assert _new_process(engine).get_status()["state_readable"] is False
+
+
+@pytest.mark.parametrize("bad", ["'NaN'", "'Infinity'", "-1", "1e12"])
+def test_a_cap_that_makes_no_sense_is_refused_and_would_stop(migrated, bad):
+    engine, upgrade = migrated
+    upgrade()
+    statement = f"UPDATE risk_breaker_state SET real_money_cap = {bad}"
+    with pytest.raises(IntegrityError):
+        _run(engine, statement)
+    assert _new_process(engine).get_status()["state_readable"] is True
+    if bad != "1e12":  # even without the check, the reader does not take it
+        _run(engine, "ALTER TABLE risk_breaker_state DROP CONSTRAINT risk_breaker_state_real_money_cap_check")
+        _run(engine, statement)
+        assert _new_process(engine).get_status()["state_readable"] is False
 
 
 def _open_book(engine) -> None:

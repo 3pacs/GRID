@@ -3,15 +3,18 @@
     python scripts/kill_switch.py status
     python scripts/kill_switch.py on  --by anik --reason "why"
     python scripts/kill_switch.py off --by anik --reason "why"
-    python scripts/kill_switch.py cap USD --by anik --reason "why"
+    python scripts/kill_switch.py cap --by anik --reason "why"
     python scripts/kill_switch.py opening --receipt FILE --by anik --reason "why"
     python scripts/kill_switch.py settle KEY --pnl -12.50 --by anik --reason "why"
 
 ``cap`` is the most real money that orders and holdings may add up to over all
 venues, at cost, and a leveraged position at its full size. Until it is set, or
 at 0, no new real order goes out. A lower cap counts from the next order on.
-The amount is private: don't write it in ``--reason``. ``status`` only says
-whether a cap is set.
+The amount is private, so it is no argument, which would end up in the shell's
+history and the process list: the command asks for it without showing it, or
+reads it from standard input. Don't write it in ``--reason``. ``status`` only
+says whether a cap is set. If the answer is NOT KNOWN, run it again: setting
+the same cap twice does no harm.
 
 ``opening`` is needed once, before the first real order: FILE is JSON with
 what each venue shows, read within the last hour. Every venue has to be there,
@@ -41,6 +44,7 @@ this server is stopped.
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import sys
 from pathlib import Path
@@ -50,6 +54,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from oracle.breaker_store import BreakerStateUnavailable  # noqa: E402
 from oracle.order_book import OrderRefused  # noqa: E402
 from oracle.risk import StopNotConfirmed, get_global_circuit_breaker  # noqa: E402
+
+
+def _private_usd() -> float:
+    """The amount, asked for without showing it. An error never repeats what was typed."""
+    typed = getpass.getpass("Cap in USD (not shown): ") if sys.stdin.isatty() else sys.stdin.readline()
+    try:
+        return float(typed.strip())
+    except ValueError:
+        raise ValueError("the cap is not a number") from None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -66,7 +79,6 @@ def main(argv: list[str] | None = None) -> int:
     settle.add_argument("--by", required=True)
     settle.add_argument("--reason", required=True)
     cap = sub.add_parser("cap")
-    cap.add_argument("usd", type=float)
     cap.add_argument("--by", required=True)
     cap.add_argument("--reason", required=True)
     opening = sub.add_parser("opening")
@@ -82,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "off":
             breaker.reset_kill_switch(args.reason, by=args.by)
         elif args.command == "cap":
-            breaker.set_real_money_cap(args.usd, reason=args.reason, by=args.by)
+            breaker.set_real_money_cap(_private_usd(), reason=args.reason, by=args.by)
         elif args.command == "opening":
             receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
             breaker.change_order_book(
@@ -96,6 +108,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"NOT CHANGED: {exc}", file=sys.stderr)
         return 2
     except BreakerStateUnavailable as exc:
+        if args.command == "cap":  # the commit's answer may have been lost
+            print(f"NOT KNOWN whether the cap changed: {exc}. Run the same command again.", file=sys.stderr)
+            return 2
         print(exc if args.command == "on" else f"NOT CHANGED: {exc}", file=sys.stderr)
         return 3 if args.command == "on" and not isinstance(exc, StopNotConfirmed) else 2
     status = breaker.get_status()

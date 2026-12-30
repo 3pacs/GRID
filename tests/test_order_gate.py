@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import io
 import json
 import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -80,18 +81,26 @@ def test_an_order_reserves_its_size_and_the_limit_counts_all_of_them(switch):
     assert _book(switch).exposure() == 50_000
 
 
-def test_no_real_order_until_a_cap_is_set(switch, capsys):
+def test_no_real_order_until_a_cap_is_set(switch, capsys, monkeypatch):
+    from oracle.breaker_store import BreakerStateUnavailable
     from scripts import kill_switch
+
+    def cap(typed: str) -> int:
+        monkeypatch.setattr("sys.stdin", io.StringIO(typed + "\n"))
+        return kill_switch.main(["cap", "--by", "anik", "--reason", "checked"])
 
     switch._store.row.real_money_cap = 0.0
     with pytest.raises(order_gate.OrderBlocked, match="cap on real money"):
         order_gate.begin_order("a", "X", usd=1)
     assert order_gate.order_block_reason("paper") is None
     order_gate.begin_order("a", "X", reduce_only=True).refused()
-    command = ["--by", "anik", "--reason", "checked"]
-    for bad in ("nan", "inf", "1e13"):
-        assert kill_switch.main(["cap", bad, *command]) == 2
-    assert kill_switch.main(["cap", "777", *command]) == 0
+    for bad in ("nan", "inf", "1e13", "-777", "777x", ""):
+        assert cap(bad) == 2
+    with monkeypatch.context() as broken:
+        broken.setattr(switch._store, "update", Mock(side_effect=BreakerStateUnavailable("commit unanswered")))
+        assert cap("777") == 2
+    assert "NOT KNOWN whether the cap changed" in capsys.readouterr().err
+    assert cap("777") == 0
     order_gate.begin_order("a", "X", usd=777)
     said = capsys.readouterr()
     assert "777" not in said.out + said.err and '"real_money_cap_set": true' in said.out
