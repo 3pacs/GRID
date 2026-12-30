@@ -5,7 +5,8 @@ close, and daily SPY bars. Pure functions: no database, no network, no writes. `
 inputs and saves them, so another person can rebuild the same panel from the same file.
 
 What a row holds
-* **Implied side**, measured from one capture, known at that capture's ``registered_at``: at-the-forward volatility and
+* **Implied side**, measured from one capture and the longer expiry kept from the same provider response, known once
+  both were registered: at-the-forward volatility and
   25-delta skew per expiry and at fixed tenors, and the total implied variance to the end of each target window.
 * **Realized side**, for each horizon ``h``: the sum of squared log returns of the next ``h`` sessions, with the
   overnight and intraday parts apart. The window opens at this session's close, after every implied value was known.
@@ -33,8 +34,8 @@ from scipy.special import ndtr
 from analysis.factory_options import implied_vols
 from analysis.options_eod_greeks import implied_forward
 
-VERSION = "spy-vol-panel/2"
-INPUTS_SCHEMA = "spy-vol-panel-inputs/2"
+VERSION = "spy-vol-panel/3"
+INPUTS_SCHEMA = "spy-vol-panel-inputs/3"
 SYMBOL = "SPY"
 
 DEFINITIONS: dict[str, Any] = {
@@ -49,6 +50,14 @@ DEFINITIONS: dict[str, Any] = {
         "rule": "the highest-ordinal capture completed at or before the session's cash close",
         "max_lead_seconds": 600, "max_spot_age_seconds": 60, "max_quote_age_seconds": 60,
         "quote_clock": "the provider's own quote time per contract; a capture without it is excluded",
+    },
+    "long_expiry": {
+        "rule": "the one batch from source that names the chosen capture in companion_of, with the same clocks, spot"
+                " and provider and no expiry in common, adds its expiry to that capture's; it is never the capture",
+        "source": "options_closing_long_expiry",
+        "known_at": "the later of the two registered_at values, at or before the session's cash close",
+        "when_refused": "the capture is measured without it and the row states why",
+        "not_added_to": "open interest, which stays the chosen capture's own",
     },
     "quote": {
         "bid": "above 0", "ask": "at or above the bid", "max_relative_spread": 0.5, "min_tick_spread_allowed": 0.05,
@@ -141,9 +150,36 @@ def scheduled_ex_dividend(day: date, calendar: Any) -> bool:
 
 
 def select_capture(captures: Sequence[Mapping[str, Any]], closes: datetime) -> Mapping[str, Any] | None:
-    """The highest-ordinal capture completed at or before ``closes``. The rule sees clocks only, never a quote."""
-    eligible = [c for c in captures if (done := _instant(c.get("completed_at"))) is not None and done <= closes]
+    """The highest-ordinal capture completed at or before ``closes``. The rule sees clocks and the batch's kind only,
+    never a quote."""
+    eligible = [c for c in captures if not is_long_expiry(c) and (done := _instant(c.get("completed_at"))) is not None and done <= closes]
     return max(eligible, key=lambda c: c["ordinal"]) if eligible else None
+
+
+def is_long_expiry(capture: Mapping[str, Any]) -> bool:
+    """Whether this batch is the extra expiry of another capture. Such a batch never stands for a session itself."""
+    return capture.get("source") == DEFINITIONS["long_expiry"]["source"] or capture.get("companion_of") is not None
+
+
+def long_expiries_of(chosen: Mapping[str, Any], captures: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The batches that name ``chosen`` as the capture they belong to."""
+    return [c for c in captures if c.get("companion_of") == chosen["batch_id"]]
+
+
+def long_expiry_problem(extra: Mapping[str, Any], chosen: Mapping[str, Any], closes: datetime, as_of: datetime) -> str | None:
+    """Why ``extra`` can't be measured together with ``chosen``, an admitted capture, or None."""
+    if extra.get("source") != DEFINITIONS["long_expiry"]["source"]:
+        return "wrong_source"
+    problem = capture_problem(extra, closes, as_of)
+    if problem:
+        return problem
+    clocks = ("started_at", "completed_at", "spot_at")
+    if any(_instant(extra[k]) != _instant(chosen[k]) for k in clocks) or any(
+            extra.get(k) != chosen.get(k) for k in ("day", "spot", "provider")):
+        return "not_the_same_response"
+    if {c["expiry"] for c in extra["contracts"]} & {c["expiry"] for c in chosen["contracts"]}:
+        return "expiry_already_in_the_capture"
+    return None
 
 
 def capture_problem(capture: Mapping[str, Any], closes: datetime, as_of: datetime) -> str | None:
@@ -308,12 +344,14 @@ def _tenor_vol(days: int, done: datetime, rows: Sequence[tuple[datetime, dict[st
     return None if w is None else math.sqrt(w * 365.0 / days)
 
 
-def measure_capture(capture: Mapping[str, Any], rate: float, calendar: Any) -> dict[str, Any]:
-    """Every implied measurement of an admitted capture."""
+def measure_capture(capture: Mapping[str, Any], rate: float, calendar: Any,
+                    extra: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+    """Every implied measurement of an admitted capture, with the contracts of its admitted longer expiry (``extra``)."""
     done = _instant(capture["completed_at"])
     dropped: Counter[str] = Counter()
     by_expiry: dict[str, list[Mapping[str, Any]]] = {}
-    for contract in capture["contracts"]:
+    contracts = [*capture["contracts"], *extra]
+    for contract in contracts:
         problem = contract_problem(contract, done, calendar)
         if problem:
             dropped[problem] += 1
@@ -340,7 +378,7 @@ def measure_capture(capture: Mapping[str, Any], rate: float, calendar: Any) -> d
         "expiries": expiries, "tenors": tenors, "curve": curve,
         "term_slope_30_7": None if short is None or long is None else long - short,
         "calendar_violations": sum(b[1] < a[1] for a, b in zip(curve, curve[1:])),
-        "contracts": len(capture["contracts"]), "dropped_quotes": dict(sorted(dropped.items())),
+        "contracts": len(contracts), "dropped_quotes": dict(sorted(dropped.items())),
         "open_interest": None if any(o is None for o in ois) else int(sum(ois)),
     }
 
@@ -467,10 +505,12 @@ def build_panel(inputs: Mapping[str, Any], calendar: Any) -> dict[str, Any]:
         if day > end or session.closes > as_of:
             break
         row: dict[str, Any] = {"day": day.isoformat(), "closes": session.closes.isoformat(), "reason": None,
-                               "provider": None, "features_known_at": None, "lead_seconds": None, "implied": None}
+                               "provider": None, "features_known_at": None, "lead_seconds": None, "long_expiry": None,
+                               "implied": None}
         chosen = select_capture(captures.get(row["day"], []), session.closes)
         if chosen is None:
-            row["reason"] = "no_capture_before_close" if row["day"] in captures else "no_capture"
+            stored = [c for c in captures.get(row["day"], []) if not is_long_expiry(c)]
+            row["reason"] = "no_capture_before_close" if stored else "no_capture"
         else:
             row["provider"] = chosen.get("provider") or "not recorded"
             row["lead_seconds"] = round((session.closes - _instant(chosen["completed_at"])).total_seconds())
@@ -482,9 +522,19 @@ def build_panel(inputs: Mapping[str, Any], calendar: Any) -> dict[str, Any]:
                 row["reason"] = "rate_not_available"
         curve: list[tuple[datetime, float]] = []
         if row["reason"] is None:
-            implied = measure_capture(chosen, rate["value"], calendar)
+            used = [chosen]
+            extras = long_expiries_of(chosen, captures[row["day"]])
+            if len(extras) > 1:
+                row["long_expiry"] = "more_than_one"
+            elif extras:
+                row["long_expiry"] = long_expiry_problem(extras[0], chosen, session.closes, as_of) or "used"
+                used += extras if row["long_expiry"] == "used" else []
+            else:
+                row["long_expiry"] = "none_stored"
+            implied = measure_capture(chosen, rate["value"], calendar, [c for e in used[1:] for c in e["contracts"]])
             curve = implied.pop("curve")
-            row.update(implied={**implied, "rate": rate}, features_known_at=_instant(chosen["registered_at"]).isoformat())
+            row.update(implied={**implied, "rate": rate},
+                       features_known_at=max(_instant(c["registered_at"]) for c in used).isoformat())
             if not curve:
                 row["reason"] = "no_usable_expiry"
         row["horizons"] = {}
@@ -537,6 +587,7 @@ def manifest(panel: Mapping[str, Any], inputs: Mapping[str, Any], calendar: Any)
         "providers": _tally(r["provider"] for r in rows),
         "contracts_read": sum(r["implied"]["contracts"] for r in measured),
         "dropped_quotes": dict(sorted(dropped.items())), "refused_expiries": dict(sorted(refused.items())),
+        "long_expiry": _tally(r["long_expiry"] for r in rows),
         "stale_rates": sum(r["implied"]["rate"]["stale"] for r in measured),
         "tenors_measured": tenors, "horizons": horizons,
         "executable_quotes": False, "use": DEFINITIONS["use"],

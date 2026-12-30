@@ -61,7 +61,7 @@ def capture(day: date, *, lead: int = 360, ordinal: int = 1, batch: str = "b1", 
             "started_at": (done - timedelta(seconds=10)).isoformat(), "completed_at": done.isoformat(),
             "registered_at": (done + timedelta(seconds=1)).isoformat(), "row_count": len(contracts),
             "spot": kw.get("spot", SPOT), "spot_at": (done - timedelta(seconds=3)).isoformat(), "provider": "cboe",
-            "backfilled": False, "contracts": contracts,
+            "backfilled": False, "source": "options_closing", "companion_of": None, "contracts": contracts,
             "rate": {"series": "DTB3", "day": (day - timedelta(days=3)).isoformat(), "percent": RATE * 100,
                      "received_at": (done - timedelta(days=2)).isoformat()}}
 
@@ -395,6 +395,84 @@ def test_missing_and_mixed_bars():
     assert only_row(data)["horizons"]["1"]["realized"]["reason"] == "bar_missing"
 
 
+# ── The longer expiry kept from the same response ────────────────────────────
+
+FAR = date(2027, 1, 15)                      # 39 days out; DAY's own capture ends on 12-17
+
+
+def longer(main: dict, **change) -> dict:
+    """The companion batch that ``ingestion/options_long_expiry.py`` stores: same clocks, lower ordinal, registered later."""
+    done = datetime.fromisoformat(main["completed_at"])
+    contracts = chain(DAY, done, [FAR], batch="long")
+    return {**main, "batch_id": "long", "ordinal": main["ordinal"] - 1, "source": SOURCE, "companion_of": main["batch_id"],
+            "registered_at": (done + timedelta(seconds=9)).isoformat(), "row_count": len(contracts),
+            "contracts": contracts, "rate": None, **change}
+
+
+SOURCE = svp.DEFINITIONS["long_expiry"]["source"]
+
+
+def test_the_longer_expiry_makes_the_long_window_and_tenor_measurable():
+    main = capture(DAY)
+    alone, both = only_row(inputs(captures=[main])), only_row(inputs(captures=[longer(main), main]))
+    assert (alone["long_expiry"], both["long_expiry"]) == ("none_stored", "used")
+    assert alone["implied"]["tenors"]["30"]["atm_vol"] is None and alone["horizons"]["21"]["implied_variance"] is None
+    assert both["implied"]["tenors"]["30"]["atm_vol"] == pytest.approx(0.18, abs=5e-4)
+    end, done = CAL.for_date(days_from(DAY, 22)[21]).closes, datetime.fromisoformat(main["completed_at"])
+    assert both["horizons"]["21"]["implied_variance"] == pytest.approx(
+        0.18 ** 2 * (end - done).total_seconds() / (365 * 86400), rel=0.01)
+    # What the closing capture measured by itself does not move.
+    assert {k: v for k, v in both["implied"]["expiries"].items() if k != FAR.isoformat()} == alone["implied"]["expiries"]
+    assert both["implied"]["tenors"]["7"] == alone["implied"]["tenors"]["7"]
+    assert both["horizons"]["1"] == alone["horizons"]["1"]
+    assert both["implied"]["open_interest"] == alone["implied"]["open_interest"]
+    # Known only once the later of the two batches was registered.
+    assert datetime.fromisoformat(both["features_known_at"]) == datetime.fromisoformat(longer(main)["registered_at"])
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"registered_at": "2026-12-07T21:00:01+00:00"}, "registered_after_window_start"),
+    ({"spot": 601.0}, "not_the_same_response"),
+    ({"provider": "schwab"}, "not_the_same_response"),
+    ({"completed_at": "2026-12-07T20:54:01+00:00"}, "not_the_same_response"),
+    ({"row_count": 1}, "partial_capture"),
+    ({"source": "options_dedicated"}, "wrong_source"),
+    ({"backfilled": True}, "backfilled_capture"),
+])
+def test_a_longer_expiry_that_does_not_belong_is_left_out_and_named(change, reason):
+    main = capture(DAY)
+    alone, row = only_row(inputs(captures=[main])), only_row(inputs(captures=[longer(main, **change), main]))
+    assert row == {**alone, "long_expiry": reason}
+
+
+def test_an_expiry_the_capture_already_holds_and_a_second_batch_are_left_out():
+    main = capture(DAY)
+    done = datetime.fromisoformat(main["completed_at"])
+    same = chain(DAY, done, days_from(DAY, 3)[2:], batch="long")
+    held = longer(main, contracts=same, row_count=len(same))
+    assert only_row(inputs(captures=[held, main]))["long_expiry"] == "expiry_already_in_the_capture"
+    twice = [longer(main), {**longer(main), "ordinal": 7}, main]
+    row = only_row(inputs(captures=twice))
+    assert row["long_expiry"] == "more_than_one" and FAR.isoformat() not in row["implied"]["expiries"]
+
+
+def test_the_longer_expiry_never_stands_in_for_the_capture():
+    """Whatever its ordinal: alone it is no capture, and it goes only with the capture it names."""
+    main = capture(DAY)
+    late = longer(main, ordinal=main["ordinal"] + 5)
+    assert only_row(inputs(captures=[late]))["reason"] == "no_capture"
+    row = only_row(inputs(captures=[main, late]))
+    assert (row["reason"], row["long_expiry"]) == (None, "used")
+    other = longer(main, companion_of="an earlier capture")
+    assert only_row(inputs(captures=[main, other]))["long_expiry"] == "none_stored"
+
+
+def test_the_source_name_is_the_writers_own():
+    from ingestion.options_long_expiry import CAPTURE_SOURCE
+
+    assert SOURCE == CAPTURE_SOURCE
+
+
 # ── Panel and manifest ───────────────────────────────────────────────────────
 
 
@@ -439,7 +517,7 @@ def test_inputs_outside_the_contract_are_refused(over):
 
 def test_definitions_are_pinned_to_the_version():
     """Changing a definition changes what every row means: raise VERSION and this hash together."""
-    assert (svp.VERSION, svp.digest(svp.DEFINITIONS)) == ("spy-vol-panel/2", PINNED)
+    assert (svp.VERSION, svp.digest(svp.DEFINITIONS)) == ("spy-vol-panel/3", PINNED)
 
 
-PINNED = "7f9cdc8b21e6ac380d3923fc2667a3c4527a696355b46eefc908851ce4779755"
+PINNED = "66f331b8a7e993d331dccc6114ddf0b2fc2f041649e0a5698bb847ff8e80b410"
