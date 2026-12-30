@@ -1056,7 +1056,6 @@ _SOURCE_EXTRAS: dict[str, dict[str, Any]] = {
     # ── skip_runtime stubs (ctor/method signature mismatch — needs wrapper
     # or _resolve_puller upgrade before they can actually run).
     "crypto_etf_flows":   {"mod": "ingestion.altdata.crypto_etf_flows",   "cls": "CryptoETFPuller",     "interval_h": 24, "skip_runtime": "engine= ctor / pull() method mismatch"},
-    "hyperliquid_puller": {"mod": "ingestion.altdata.hyperliquid_puller", "cls": "HyperliquidPuller",   "interval_h": 1,  "skip_runtime": "engine= ctor / pull() method mismatch"},
     "onchain_rpc":        {"mod": "ingestion.altdata.onchain_rpc",        "cls": "OnChainRPCPoller",    "interval_h": 1,  "skip_runtime": "engine= ctor / pull() method mismatch"},
     "whale_alert":        {"mod": "ingestion.altdata.whale_alert",        "cls": "WhaleAlertPuller",    "interval_h": 1,  "skip_runtime": "engine= ctor / pull() method mismatch"},
 }

@@ -23,6 +23,8 @@ from fastapi.responses import StreamingResponse
 from loguru import logger as log
 from sqlalchemy import text
 
+from store.availability import measured_or_none
+from store.options_age import options_day_status
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 from api.auth import require_auth, require_stream_auth
@@ -1261,18 +1263,24 @@ def _grid_decision_stack(
     })
 
     options_points = 0.0
-    if options:
+    # A day that is not current is shown with its date and scores nothing.
+    options_day = options.get("date") if options else None
+    options_status = options_day_status(options_day)
+    if options_status == "ok":
         options_points += 5
-        pcr = options.get("put_call_ratio")
-        if pcr and pcr > 1.2:
+        pcr = measured_or_none(options.get("put_call_ratio"))
+        if pcr is not None and pcr > 1.2:
             options_points -= 2
             blockers.append(f"Options put/call ratio is elevated at {pcr:.2f}.")
     score += options_points
     cards.append({
         "source": "GRID options",
-        "state": "watch" if options else "missing",
+        "state": "watch" if options_status == "ok" else "missing",
         "points": round(options_points, 1),
-        "detail": f"Latest options date {options.get('date')}" if options else "No options_daily_signals row.",
+        "detail": (
+            "No options_daily_signals row." if not options
+            else f"Latest options date {options_day}" + ("" if options_status == "ok" else f" ({options_status}, not scored)")
+        ),
     })
 
     signal_points = 0.0

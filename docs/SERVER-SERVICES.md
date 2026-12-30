@@ -25,6 +25,44 @@ services (Postgres, llama.cpp, Crucix, Hermes Operator, Coordinator, Worker), an
 `grid-api` only if you're intentionally bypassing the automated deploy (e.g. local
 debugging on the server).
 
+## Going back to an older release
+
+Dispatch `.github/workflows/deploy.yml` on `main` with `rollback_to` set to the full commit of the
+release to go to. It needs the owner's word, like any release. It builds nothing and runs no database
+migration (the restarted services read and write as usual). It:
+
+1. **Compares** the older release with the live one (`scripts/release_switch.py preflight`) and
+   refuses, changing nothing, when switching files would leave a difference: database changes the
+   older code does not know or needs and lacks (or an unreadable database), Python package files
+   (all releases share the installed packages), services the usual restarts skip, or a deploy that
+   never finished. The refusal prints the list and a code. Once each line has been checked, run it
+   again with `rollback_accept=<code>`. The code is bound to that list, the database revision, the
+   package files and the exact deploy records, so any change needs a new look and a new code.
+2. **Switches** `/data/grid_v4/grid_release` under the deploy lock
+   (`scripts/deploy_release_rollback.sh --switch`), after comparing once more. A deploy, a marker or
+   anything else that changed in between makes it refuse.
+3. **Restarts and checks** the same services as a deploy, each against the older commit.
+4. **Moves the rest.** Another service set to the live path that ran the abandoned release is
+   restarted too. One pinned to that release (grid-scheduler, grid-intelligence, grid-realtime)
+   stays on it with a warning, as does one the deploy steps skip because it is disabled (a held
+   grid-worker is never restarted without its drain), and one that already ran another release is named and left alone. The
+   run fails unless every other service that was running is up on the older release. A grid-worker too
+   busy to be drained fails it, for example; dispatch the same rollback again once it is idle. A
+   service that died in the first try is listed in the second, and has to be started by hand or
+   accepted as down.
+
+It can go to the release before the live one, and forward again to the release it left (same
+dispatch, with that commit), without a rebuild.
+
+**The next merge deploys `main` again**, with whatever was rolled back. Hold merges, or merge a
+revert first. A normal deploy of the abandoned commit itself can also refuse (exit 5) while a
+service is pinned to its directory; use `rollback_to` to go forward to it.
+
+Run by itself, `deploy_release_rollback.sh` only moves the link and restarts nothing.
+
+After every deploy the workflow also warns about services set to the live path that still run an
+older release. Nothing restarts those: that is a restart by hand.
+
 ## Deploy Path (grid-hermes)
 
 **A push to `main` deploys Hermes too.** After the API check passes,
@@ -500,6 +538,34 @@ item: items 4 and 5 were installed on 2026-12-15 and 2026-12-16, and item 6 (the
 - **Stop.** `sudo systemctl disable --now <unit>.timer`.
 - **Morning check** (proposed, NOT installed): `grid-d1-morning-check`, 07:00 New York time on weekdays, checks the previous
   session's D1 runs, reading only, and texts through `/home/grid/bin/push-anik` on red. Not a producer. Timers doc §11.
+
+## S&P 500 member list refresh (host timer)
+
+GRID #1311. Templates `deploy/systemd/grid-sp500-membership.{service,timer}.template`; NOT installed until the
+operator installs them (the service template's header has the lines). Rule and readers:
+`docs/reference/MARKET_STATE_RECORD.md`, "Member file".
+
+| Unit (`.service` + `.timer`) | Runs | When (UTC) |
+|---|---|---|
+| `grid-sp500-membership` | `scripts/build_sp500_membership.py --runtime` | 21:05 and 22:35, every day |
+
+- **What it does.** Two public downloads: the member-list change history and the current list of members. Only
+  when the current list equals the history's last member set does it append any new change and move
+  `checked_through` to today in the runtime file named by `GRID_SP500_MEMBERSHIP_PATH`. No database, no provider
+  key. It never writes the committed `config/sp500_membership.json`, and refuses a path in a release tree, the
+  releases directory or a checkout.
+- **How it runs.** `User=grid`, from `/data/grid_v4/grid_release`, on `grid_venv-314` (named in the unit, so there
+  is no `py314.conf` drop-in). `GRID_SP500_MEMBERSHIP_PATH` goes in the repo `.env`, which the market-state units
+  read too: the same line turns the refresh on and points breadth at its file.
+- **Reading the result.** `journalctl -u grid-sp500-membership.service -n 5`: one JSON line per run with `outcome`
+  (`written`, `already_current`, `source_unreachable`, `source_refused`, `unconfirmed`, `not_configured`,
+  `committed_unreadable`, `write_failed`). Exit 0 for the first two; 2, 3, 4 or 5 otherwise, and the runtime file
+  is then left as it was. `unconfirmed` (5) means the two sources name different members: the line lists the names
+  on each side, and the checked day stays where it was until a run finds them equal. Several such days in a row
+  mean one source has stopped being kept up; breadth then reads `stale`, which is the honest answer. The next
+  market-state record shows which file breadth read: `source_lineage.member_panel.membership.origin`.
+- **Stop.** `sudo systemctl disable --now grid-sp500-membership.timer`. Blank the setting to send breadth back to
+  the committed file.
 
 ## Cron Jobs
 

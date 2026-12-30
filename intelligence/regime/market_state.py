@@ -168,13 +168,16 @@ class VarSpec:
 
 def raw_selection_receipt(observations: list, selected: pd.Series, *, series_id: str,
                           as_of: date, start: date, status: str = "read",
-                          as_of_ts: datetime | None = None) -> dict[str, Any]:
+                          as_of_ts: datetime | None = None, lag: PublicationLag | None = None,
+                          source: str | None = None) -> dict[str, Any]:
     """Hash exactly the finite, date-collapsed raw inputs consumed, including their clocks.
 
     This is a selection fingerprint, not immutable byte custody or PIT qualification.
     No arbitrary raw_payload is copied. Modeled publication dates remain modeled.
     ``as_of_ts`` (the provisional record's cutoff, #1312) is recorded only when the read was cut at an instant.
+    ``lag`` and ``source`` name the read's own policy when it isn't the one in :data:`LAGS` and :data:`SOURCES`.
     """
+    lag = lag if lag is not None else LAGS.get(series_id)
     by_date = {o.obs_date: o for o in observations if o.value is not None}
     rows = []
     for d in selected.index:
@@ -189,11 +192,11 @@ def raw_selection_receipt(observations: list, selected: pd.Series, *, series_id:
     cut = {"as_of_ts": as_of_ts.isoformat()} if as_of_ts is not None else {}
     return {"schema": "market-state-raw-selection/1", "status": status,
             "series_id": series_id, "as_of": as_of.isoformat(), **cut, "start": start.isoformat(),
-            "source_filter": SOURCES.get(series_id),
-            "publication_policy": {**asdict(LAGS[series_id]),
-                "release_overrides": [[a.isoformat(), b.isoformat()] for a, b in LAGS[series_id].release_overrides],
-                "unpublished_dates": sorted(d.isoformat() for d in LAGS[series_id].unpublished_dates)}
-                if series_id in LAGS else None,
+            "source_filter": source if source is not None else SOURCES.get(series_id),
+            "publication_policy": {**asdict(lag),
+                "release_overrides": [[a.isoformat(), b.isoformat()] for a, b in lag.release_overrides],
+                "unpublished_dates": sorted(d.isoformat() for d in lag.unpublished_dates)}
+                if lag is not None else None,
             "rows": len(rows), "selected_rows_sha256": hashlib.sha256(encoded).hexdigest(),
             "row_hash_fields": ["series_id", "obs_date", "value", "source", "pull_timestamp",
                                 "known_at", "known_at_basis"],
@@ -204,6 +207,58 @@ def raw_selection_receipt(observations: list, selected: pd.Series, *, series_id:
             "source_names": sorted({row["source"] for row in rows if row["source"]}),
             "pit_qualified": False,
             "limitation": "fingerprint only; modeled lag cannot reconstruct revised vintages"}
+
+
+def _plain(x: Any) -> Any:
+    """A stored cell for a receipt row: ISO clocks and days, floats, and a non-finite number by its name."""
+    if x is None or isinstance(x, (str, bool)):
+        return x
+    if isinstance(x, (date, datetime)):
+        return x.isoformat()
+    v = float(x)
+    return v if np.isfinite(v) else str(v)
+
+
+def table_selection_receipt(rows: list[dict[str, Any]], *, schema: str, clock: str, as_of: date,
+                            known_by: datetime | None, limitation: str,
+                            mutable: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Fingerprint of the rows one table read used, with the write clock its table keeps (``clock``) (#1191).
+
+    ``rows`` are in the read's own order, oldest first; the last is reported in full. ``written_after_as_of`` counts
+    rows whose clock is past the end of ``as_of``'s UTC day: a record computed later than that day used them, so
+    they are not evidence of what GRID held then. A clock that is absent or malformed is None and counts in
+    ``unknown_clocks``. ``selected_rows_sha256`` covers every field the read used. ``mutable`` names fields the store
+    changes in place; ``stable_rows_sha256`` leaves them out, so the same versions can be recognized later.
+    Like :func:`raw_selection_receipt` it is a fingerprint, not custody.
+    """
+    end = datetime.combine(as_of + timedelta(days=1), time(0), tzinfo=timezone.utc)
+    clocks = [r[clock] for r in rows]
+    plain = [{k: _plain(v) for k, v in r.items()} for r in rows]
+
+    def sha(items: list[dict[str, Any]]) -> str:
+        encoded = json.dumps(items, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        return hashlib.sha256(encoded).hexdigest()
+
+    stable = {"stable_rows_sha256": sha([{k: v for k, v in r.items() if k not in mutable} for r in plain]),
+              "mutable_fields": list(mutable)} if mutable else {}
+    known = [c for c in clocks if c is not None]
+    return {"schema": schema, "status": "read", "as_of": as_of.isoformat(),
+            **({"known_by": known_by.isoformat()} if known_by is not None else {}),
+            "rows": len(rows), "selected_rows_sha256": sha(plain), **stable,
+            "row_hash_fields": sorted(plain[0]) if plain else [], "clock": clock,
+            "latest_row": plain[-1] if plain else None,
+            "newest_clock": max(known).isoformat() if known else None,
+            "unknown_clocks": len(clocks) - len(known), "written_after_as_of": sum(c >= end for c in known),
+            "pit_qualified": False, "limitation": limitation}
+
+
+def _receipt_or_reason(build: Callable[[], dict[str, Any]], what: str) -> dict[str, Any]:
+    """A receipt describes a read that already happened, so failing to build one never changes the values."""
+    try:
+        return build()
+    except Exception as exc:
+        log.warning("market_state: {w} receipt failed: {e}", w=what, e=str(exc))
+        return {"status": "receipt_failed", "reason": f"error: {type(exc).__name__}", "pit_qualified": False}
 
 
 class _Reads:
@@ -228,6 +283,9 @@ class _Reads:
         self.spy_basis: str | None = None
         self.first_print_obs: dict[str, date | None] = {}
         self.raw_lineage: dict[str, dict[str, Any]] = {}
+        self.vintage_lineage: dict[str, dict[str, Any]] = {}
+        self.gex_lineage: dict[str, Any] | None = None
+        self.spy_lineage: dict[str, Any] | None = None
 
     def series(self, series_id: str) -> pd.Series:
         if series_id not in self._memo:
@@ -300,12 +358,26 @@ class _Reads:
             cut = {"fetched_by": self.known_by} if self.known_by is not None else {}
             try:
                 df = FV.load(self.engine, series_id, self.as_of - timedelta(days=NEWS_LOOKBACK_DAYS), self.as_of,
-                             self.as_of, **cut)
+                             self.as_of, with_fetched_at=True, **cut)
+                self.vintage_lineage[series_id] = _receipt_or_reason(lambda: self._vintage_receipt(df), series_id)
             except Exception as exc:  # table absent before the first fetch
                 log.warning("market_state: no vintages for {s}: {e}", s=series_id, e=str(exc))
                 df = pd.DataFrame(columns=["obs_date", "realtime_start", "realtime_end", "value"])
+                self.vintage_lineage[series_id] = {"status": "unreadable", "reason": f"error: {type(exc).__name__}",
+                                                   "pit_qualified": False}
             self._memo[key] = df
         return self._memo[key]
+
+    def _vintage_receipt(self, df: pd.DataFrame) -> dict[str, Any]:
+        # realtime_end picks which version was live on a day, so it is part of what this read used.
+        fields = ["obs_date", "realtime_start", "realtime_end", "value", "fetched_at"]
+        used = df.sort_values(["obs_date", "realtime_start"])
+        rows = [dict(zip(fields, r)) for r in zip(*(used[f].tolist() for f in fields))]
+        return table_selection_receipt(
+            rows, schema="market-state-vintage-selection/1", clock="fetched_at", as_of=self.as_of,
+            known_by=self.known_by, mutable=("realtime_end",),
+            limitation="realtime_end is the stored end, which a refresh extends in place, or under a cutoff the end "
+                       "rebuilt from the versions known then. Fingerprint only")
 
     def gex_rows(self) -> pd.DataFrame:
         """``dealer_gex_daily`` SPY rows up to as_of. A row for day d comes from a capture completed by the end of d
@@ -314,17 +386,22 @@ class _Reads:
             params = {"t": "SPY", "a": self.as_of - timedelta(days=self.lookback_days), "b": self.as_of}
             try:
                 with self.engine.connect() as conn:
-                    if self.known_by is None:
-                        rows = conn.execute(_GEX_SQL, params).fetchall()
-                    else:
-                        # A row without a creation clock is not known at the cutoff.
-                        rows = [r[:6] for r in conn.execute(_GEX_CREATED_SQL, params).fetchall()
-                                if (t := _instant(r[6])) is not None and t <= self.known_by]
+                    stored = [(r[:6], _clock_or_none(r[6])) for r in conn.execute(_GEX_SQL, params).fetchall()]
+                if self.known_by is not None:
+                    # A row without a creation clock is not known at the cutoff.
+                    stored = [(r, t) for r, t in stored if t is not None and t <= self.known_by]
+                self.gex_lineage = _receipt_or_reason(lambda: table_selection_receipt(
+                    [{**dict(zip(_GEX_COLUMNS, r)), "obs_date": str(r[0])[:10], "created_at": t} for r, t in stored],
+                    schema="market-state-dealer-gex-selection/1", clock="created_at", as_of=self.as_of,
+                    known_by=self.known_by,
+                    limitation="created_at is the row's write clock, not the option capture's own. Fingerprint only"),
+                    "dealer_gex_daily")
             except Exception as exc:
                 log.warning("market_state: dealer_gex_daily unreadable: {e}", e=str(exc))
-                rows = []
-            df = pd.DataFrame(rows, columns=["obs_date", "net_gex_usd_m", "spot_to_flip_pct", "gamma_flip_strike",
-                                             "gex_regime", "spot_price"])
+                stored = []
+                self.gex_lineage = {"status": "unreadable", "reason": f"error: {type(exc).__name__}",
+                                    "pit_qualified": False}
+            df = pd.DataFrame([r for r, _ in stored], columns=_GEX_COLUMNS)
             df["obs_date"] = [x if isinstance(x, date) else date.fromisoformat(str(x)[:10]) for x in df["obs_date"]]
             self._memo["__gex__"] = df.set_index("obs_date").sort_index() if len(df) else df
         return self._memo["__gex__"]
@@ -341,10 +418,10 @@ class _Reads:
         """
         if "__breadth__" not in self._memo:
             from features import true_breadth as TB
-            from ingestion.altdata.finra_dix import MEMBERSHIP_PATH, Membership
+            from ingestion import sp500_membership as MF
+            from ingestion.altdata.finra_dix import Membership
 
             start = self.as_of - timedelta(days=BREADTH_LOOKBACK_DAYS)
-            path = self.membership_path or MEMBERSHIP_PATH
             receipt: dict[str, Any] = {
                 "schema": MEMBER_PANEL_SCHEMA, "status": "unreadable", "as_of": self.as_of.isoformat(),
                 **({"as_of_ts": self.known_by.isoformat()} if self.known_by is not None else {}),
@@ -353,15 +430,25 @@ class _Reads:
                 "pit_qualified": False,
             }
             self.member_lineage = receipt
-            raw = path.read_bytes()
-            doc = json.loads(raw)
+            if self.membership_path is None:
+                # The refreshed runtime file when it is sound and not behind the committed one, else the committed
+                # file; the receipt says which, and why (ingestion/sp500_membership.py).
+                chosen = MF.select()
+                raw, doc, which = chosen.raw, chosen.doc, chosen.receipt()
+            else:                                   # a caller's own file: read as given, no choice to make
+                raw = self.membership_path.read_bytes()
+                doc = json.loads(raw)
+                which = {"file": self.membership_path.name, "origin": "explicit",
+                         "sha256": hashlib.sha256(raw).hexdigest()}
             membership = Membership(doc)
             receipt["membership"] = {
-                "file": "config/sp500_membership.json" if self.membership_path is None else path.name,
-                "sha256": hashlib.sha256(raw).hexdigest(), "version": doc.get("version"),
+                **which, "version": doc.get("version"),
                 "base_date": membership.base_date, "covers_to": membership.covers_to,
-                "checked_through": membership.checked_through, "view": "current",
-                "limitation": MEMBERSHIP_LIMITATION,
+                "checked_through": membership.checked_through,
+                # How that day was confirmed: the builder's own note (a hand run names the history source only;
+                # the daily refresh also names the current list it matched, with both hashes).
+                "checked": doc.get("checked") if isinstance(doc.get("checked"), dict) else None,
+                "view": "current", "limitation": MEMBERSHIP_LIMITATION,
             }
             _, _, days, calendar_id = xnys_sessions()
             sessions = [d for d in days if start <= d <= self.as_of]
@@ -432,6 +519,25 @@ class _Reads:
                 alt = TB.compute_true_breadth_panel(pd.DataFrame(without_jumps, index=sessions, dtype=float),
                                                     members_on=members_on, as_of=reported, sessions=sessions)
                 jump_estimate = _breadth_row(alt, reported)
+            # A session after the member file's last known day has no members and no value. The receipt, never
+            # the variable, also says what breadth would be there had the index not changed since that day.
+            carried = None
+            try:
+                last_known = MF.last_known_day(doc)
+            except ValueError:
+                last_known = None
+            past = [d for d in panel.index if last_known is not None and d > last_known]
+            if past:
+                def carried_on(d: date) -> Any:
+                    return membership.on(d) if d > last_known else members_on(d)
+
+                held = TB.compute_true_breadth_panel(frame, members_on=carried_on, as_of=self.as_of,
+                                                     sessions=sessions)
+                # The newest such session, with or without a value: its row says which (coverage, reason).
+                carried = {"assumes": f"no index change after {last_known.isoformat()}, the member file's "
+                                      "last known day; not confirmed",
+                           "sessions_past_last_known_day": len(past),
+                           "session": _breadth_row(held, past[-1])}
             receipt.update({
                 "status": "read", "calendar": calendar_id, "sessions": len(sessions),
                 "first_session": sessions[0].isoformat() if sessions else None,
@@ -457,6 +563,7 @@ class _Reads:
                 },
                 "latest_session": _breadth_row(panel),
                 "reported_session": _breadth_row(panel, reported) if reported is not None else None,
+                "unconfirmed_estimate": carried,
             })
             self._memo["__breadth__"] = panel
         return self._memo["__breadth__"]
@@ -479,6 +586,13 @@ class _Reads:
             resolved = None if self.known_by is not None else _fetch_resolved_spy_full(self.engine, self.as_of, start)
             resolved = resolved if resolved is not None else pd.Series(dtype=float)
             prices, basis = resolved, ("spy_full" if len(resolved) else None)
+            # _fetch_resolved_spy_full answers None both for a failed read and for no closes, so neither is claimed.
+            spy_full = ({"status": "not_read", "closes": None} if self.known_by is not None else
+                        {"status": "read", "closes": len(resolved)} if len(resolved) else
+                        {"status": "unreadable_or_empty", "closes": None})
+            yf_close: dict[str, Any] = {"status": "not_read", "closes": None}
+            selection = (_receipt_or_reason(lambda: self._resolved_spy_receipt(resolved), "spy_full")
+                         if len(resolved) else None)
             if len(resolved) < SPY_NEED_OBS:
                 try:
                     with self.engine.connect() as conn:
@@ -487,11 +601,27 @@ class _Reads:
                     raw = pd.Series({o.obs_date: o.value for o in obs if o.value is not None}, dtype=float).sort_index()
                 except Exception as exc:
                     log.debug("market_state: raw SPY read failed: {e}", e=str(exc))
-                    raw = pd.Series(dtype=float)
+                    obs, raw = [], pd.Series(dtype=float)
+                    yf_close = {"status": "unreadable", "closes": None, "reason": f"error: {type(exc).__name__}"}
+                else:
+                    yf_close = {"status": "read", "closes": len(raw)}
                 if len(raw) > len(resolved):
                     prices, basis = raw, "YF:SPY:close"
+                    selection = _receipt_or_reason(lambda: raw_selection_receipt(
+                        obs, raw, series_id="YF:SPY:close", as_of=self.as_of, start=start, lag=SPY_CLOSE_LAG,
+                        source="yfinance", **self._cut_kw()), "YF:SPY:close")
             self._memo["__spy__"], self.spy_basis = prices, basis
+            self.spy_lineage = {"basis": basis, "candidates": {"spy_full": spy_full, "YF:SPY:close": yf_close},
+                                "selection": selection}
         return self._memo["__spy__"]
+
+    def _resolved_spy_receipt(self, closes: pd.Series) -> dict[str, Any]:
+        """``spy_full`` through the PIT store: its rows carry no write clock, so the receipt says none is known."""
+        rows = [{"obs_date": str(d)[:10], "value": float(v), "written_at": None} for d, v in closes.items()]
+        return table_selection_receipt(
+            rows, schema="market-state-resolved-selection/1", clock="written_at", as_of=self.as_of,
+            known_by=self.known_by,
+            limitation="resolved_series keeps no write clock, so when GRID stored these closes is unknown")
 
 
 # ── Transforms (each returns the variable's whole known history, so the baseline reads from it) ──
@@ -764,12 +894,9 @@ def news_shock(reading: dict[str, Any], obs_date: date | None, calendar: dict[st
 
 # ── DIX and dealer gamma ──
 
+_GEX_COLUMNS = ["obs_date", "net_gex_usd_m", "spot_to_flip_pct", "gamma_flip_strike", "gex_regime", "spot_price"]
+# created_at cuts a read at an instant (#1312) and goes in every read's receipt (#1191).
 _GEX_SQL = text(
-    "SELECT obs_date, net_gex_usd_m, spot_to_flip_pct, gamma_flip_strike, gex_regime, spot_price "
-    "FROM dealer_gex_daily WHERE ticker = :t AND obs_date >= :a AND obs_date <= :b ORDER BY obs_date"
-)
-# The same read with each row's creation clock, for a read cut at an instant (#1312).
-_GEX_CREATED_SQL = text(
     "SELECT obs_date, net_gex_usd_m, spot_to_flip_pct, gamma_flip_strike, gex_regime, spot_price, created_at "
     "FROM dealer_gex_daily WHERE ticker = :t AND obs_date >= :a AND obs_date <= :b ORDER BY obs_date"
 )
@@ -781,6 +908,14 @@ def _instant(raw: Any) -> datetime | None:
         return None
     ts = raw if isinstance(raw, datetime) else datetime.fromisoformat(str(raw))
     return ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts.astimezone(timezone.utc)
+
+
+def _clock_or_none(raw: Any) -> datetime | None:
+    """:func:`_instant`, or None for a malformed clock: a bad clock is unknown and never costs the row its value."""
+    try:
+        return _instant(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 def _gex_col(col: str) -> Callable[["_Reads"], pd.Series]:
@@ -1397,7 +1532,9 @@ def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, lis
     ``GRID_DESK_STATE_DB`` from settings; None means not configured. Either way a missing file leaves the group
     unavailable and the record still builds.
 
-    ``membership_path``: the S&P 500 member file ``breadth`` reads (``config/sp500_membership.json`` by default).
+    ``membership_path``: the S&P 500 member file ``breadth`` reads. By default the refreshed runtime file named by
+    ``GRID_SP500_MEMBERSHIP_PATH`` when it is sound and not behind ``config/sp500_membership.json``, else that
+    committed file (``ingestion.sp500_membership.select``); a path given here is read as it is.
     """
     if known_by is not None:
         if known_by.utcoffset() is None:
@@ -1476,6 +1613,9 @@ def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, lis
         "raw_series": reads.raw_lineage,
         "kxfed": reads.kxfed_lineage,
         "member_panel": reads.member_lineage,
+        "fred_vintages": reads.vintage_lineage,
+        "dealer_gex_daily": reads.gex_lineage,
+        "spy_closes": reads.spy_lineage,
         "unqualified_read_paths": ["ALFRED vintage selection/capture", "dealer-gamma capture",
                                    "S&P 500 member list (a current view: the file keeps only its newest state)",
                                    "SPY resolved/raw selected window", "calendar publication/capture",

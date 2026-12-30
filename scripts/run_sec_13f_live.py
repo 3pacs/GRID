@@ -10,6 +10,7 @@ Usage:
     python scripts/run_sec_13f_live.py --limit 10          # first 10
     python scripts/run_sec_13f_live.py --filers berkshire_hathaway,soros_fund
     python scripts/run_sec_13f_live.py --verbose
+    python scripts/run_sec_13f_live.py --dry-run           # report only, change nothing
 """
 
 from __future__ import annotations
@@ -56,6 +57,11 @@ def _parse_args() -> argparse.Namespace:
         action="store_true",
         help="Log per-filer position detail.",
     )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Read EDGAR and the database, report what would be written and removed, change nothing.",
+    )
     return parser.parse_args()
 
 
@@ -76,7 +82,7 @@ def main() -> int:
                 return 2
             filters.append(f)
 
-    ingestor = SEC13FLiveIngestor(engine=engine)
+    ingestor = SEC13FLiveIngestor(engine=engine, dry_run=args.dry_run)
     results = ingestor.run(filers=filters, limit=args.limit, verbose=args.verbose)
 
     ok = sum(1 for r in results if r.status == "ok")
@@ -88,9 +94,10 @@ def main() -> int:
     coverage = (100.0 * match_pos / total_pos) if total_pos else 0.0
 
     print()
-    print("SEC 13F live ingest summary:")
+    print("SEC 13F live ingest summary" + (" (DRY RUN, nothing was changed):" if args.dry_run else ":"))
     print(f"  filers ok/current: {ok}/{current} of {len(results)}")
     print(f"  rows written: {rows}")
+    print(f"  rows removed: {sum(r.rows_removed for r in results)} (dropped by a restatement, archived)")
     print(f"  positions   : {match_pos}/{total_pos} matched ({coverage:.1f}% CUSIP coverage)")
 
     # Per-filer breakdown
@@ -109,6 +116,7 @@ def main() -> int:
             f"rows={r.rows_written} matched={r.positions_matched}/{r.positions_total}"
             + (f"  error={r.error}" if r.error else "")
             + (f"  withheld={'; '.join(r.withheld)}" if r.withheld else "")
+            + (f"  removed={'; '.join(r.removed)}" if r.removed else "")
             + (f"  stored without values={'; '.join(r.unpriced)}" if r.unpriced else "")
         )
 

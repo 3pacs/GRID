@@ -571,8 +571,9 @@ def test_sentiment_scorer_uses_signed_darkpool_and_etf_when_directional():
 # ── Defect 3: Put/call ratio uses SPY only ────────────────────────────────
 
 
-def test_put_call_ratio_uses_spy_only_not_all_ticker_average():
+def test_put_call_ratio_uses_spy_only_not_all_ticker_average(monkeypatch):
     """SPY PCR (0.62 -> complacent -0.5) must not be averaged with single-stock PCRs."""
+    monkeypatch.setattr(sentiment_scorer, "_utc_today", lambda: date(2026, 11, 23))
     engine = _make_engine()
     obs_day = date(2026, 11, 20)
     schwab_day = date(2026, 11, 21)
