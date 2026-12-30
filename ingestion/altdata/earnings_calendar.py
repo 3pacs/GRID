@@ -435,7 +435,7 @@ class EarningsCalendarPuller(BasePuller):
                 # Counted only once the transaction has committed.
                 result["calendar_rows_upserted"] = upserted
 
-            # ── Calendar (revenue estimates) ──
+            # ── Calendar (next date, revenue estimate) ──
             try:
                 cal = stock.calendar
                 if cal is not None and isinstance(cal, dict):
@@ -447,12 +447,13 @@ class EarningsCalendarPuller(BasePuller):
                         for d in dates:
                             try:
                                 ed = d.date() if hasattr(d, "date") else d
-                                if rev_est is not None:
+                                # Two dates are Yahoo's guess at a window, not a date.
+                                if rev_est is not None or len(dates) == 1:
                                     with self.engine.begin() as conn:
                                         conn.execute(text("""
                                             INSERT INTO earnings_calendar AS ec
-                                                (ticker, earnings_date, revenue_estimate)
-                                            VALUES (:ticker, :edate, :rev_est)
+                                                (ticker, earnings_date, revenue_estimate, raw_payload)
+                                            VALUES (:ticker, :edate, :rev_est, :payload)
                                             ON CONFLICT (ticker, earnings_date)
                                             DO UPDATE SET
                                                 revenue_estimate = COALESCE(
@@ -465,11 +466,14 @@ class EarningsCalendarPuller(BasePuller):
                                                     WHEN """ + EARNINGS_CALENDAR_COPY_SQL + """ THEN NULL
                                                     ELSE ec.fiscal_quarter
                                                 END,
+                                                raw_payload = COALESCE(ec.raw_payload, EXCLUDED.raw_payload),
                                                 pull_timestamp = NOW()
                                         """), {
                                             "ticker": ticker,
                                             "edate": ed,
                                             "rev_est": rev_est,
+                                            "payload": json.dumps({"source": "yfinance_calendar",
+                                                                   "earnings_date": str(ed)}),
                                         })
                             except Exception as exc:
                                 log.warning("Earnings estimate upsert failed for {t}: {e}", t=ticker, e=exc)

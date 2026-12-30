@@ -425,6 +425,8 @@ SEEN = ("INSERT INTO earnings_calendar (ticker, earnings_date, fiscal_quarter, e
     (COPY, None, 2e9, (None, None, None, "pending", 0, 1)),                  # revenue estimate only
     (COPY, (1.5, NAN), 2e9, (None, 1.5, None, "pending", 0, 1)),
     (COPY, None, None, ("2026Q4", None, None, "pending", 1, 0)),             # the provider says nothing
+    (COPY, None, NAN, (None, None, None, "pending", 0, 1)),                   # a date without a revenue estimate
+    (SEEN, None, NAN, ("2026Q4", 1.0, 1.2, "beat", 1, 1)),
     (SEEN, (1.0, NAN), 2e9, ("2026Q4", 1.0, 1.2, "beat", 1, 1)),              # a real report stays reported
 ])
 def test_a_provider_date_on_a_copy_replaces_the_copys_flag(monkeypatch, stored, answer, revenue, expected):
@@ -450,3 +452,21 @@ def test_a_provider_date_on_a_copy_replaces_the_copys_flag(monkeypatch, stored, 
     assert (*row, seen) == expected
     if stored is SEEN:
         assert payload == '{"first": 1}'
+
+
+@pytest.mark.parametrize("dates, stored", [([DAY], 1), (DAY, 1), ([DAY, date(2027, 1, 4)], 0), ([], 0)])
+def test_a_single_date_without_an_estimate_is_stored_and_a_window_is_not(monkeypatch, dates, stored):
+    from sqlalchemy import text
+
+    engine = _stored_calendar("SELECT 1")
+    monkeypatch.setattr(ec, "yf", types.SimpleNamespace(Ticker=lambda t: types.SimpleNamespace(
+        earnings_dates=None, calendar={"Earnings Date": dates})))
+    puller = _puller(engine)
+    puller.pull_ticker_earnings("NVDA")
+    puller.pull_ticker_earnings("NVDA")                          # a second pull adds nothing
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT reported, eps_estimate, revenue_estimate, raw_payload "
+                                 "FROM earnings_calendar")).fetchall()
+    assert len(rows) == stored
+    for reported, eps, rev, payload in rows:
+        assert not reported and eps is None and rev is None and "yfinance_calendar" in str(payload)

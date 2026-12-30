@@ -1,0 +1,4 @@
+- 2026-12-30 claude, branch `claude/calendar-date-only-20261230`, built on #2027's head af77a74de (open the pull request after #2027 merges). GRID #1960. The case both reviews of #2027 left open. No migration.
+  - `ingestion/altdata/earnings_calendar.py`: a provider date seen only in Yahoo's `.calendar`, with no revenue estimate, was dropped. It is now stored as an unreported date with empty figures and a `raw_payload` naming its source, and it replaces an old fiscal-period copy on that day.
+  - Two dates are Yahoo's estimated window, so without a revenue estimate they are still not stored. With one, both dates are stored as before.
+  - Verified: see the pull request. No provider call was made.
