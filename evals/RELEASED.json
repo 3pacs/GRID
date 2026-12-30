@@ -245,6 +245,17 @@
       "released_in": "GRID #1766 (proposal; merge pending)",
       "approved_by": "Anik (owner) signed off 2026-12-17: E2 v3, the forward D1 rule d1.top_minus_declare_all.v1 and the d1_forward_v1 stream registration, at the reviewed head e453b645 (\"Yes, sign e453b645\", after the standing reviewer's accept); ruling 3 read as: a company that stops trading (acquired, delisted, unknown) is an UNAVAILABLE outcome exclusion, counted toward the cell's 10 % outcome limit and reported apart by cause; not activated: the decision-log writer, the adapter, the look triggers and any activation remain separate owner steps",
       "note": "E2 v3 (proposal): the forward D1 rule d1.top_minus_declare_all.v1 (D0 contract section 10.9 rule 8: top quintile minus declare-all, net of 10 bp per side, two-way cluster bootstrap by event week and issuer CIK, B 10 000, seed 20261107, one-sided 0.9875; total return entry open to exit close on raw bars, day +h the h-th session actually held; the five owner rulings of 2026-12-17 recorded, not the sign-off) and the d1_forward_v1 e2-stream-v1 decision-log registration (prereg = revision 10 signed body abf712c4). Sibling of evals/e2 (e2-v1, live) and evals/e2v2 (e2-v2), both unchanged; v3 imports e2-v1's splitmix64 and manifest code and verifies the e2-v1 manifest. No ledger writer, no run command, no adapter wired, no file read or written."
+    },
+    {
+      "seq": 19,
+      "kind": "suite",
+      "suite": "e2",
+      "version": "e2-v4",
+      "path": "evals/e2v4",
+      "manifest_sha256": "6c0e736ba86ea8ef9d893a64ee1544dda09bcaf2cc19affb8dc0d2915a16b938",
+      "released_in": "GRID issue #1131 (proposal; pull request pending)",
+      "approved_by": "PENDING: a proposal for independent review and the owner's sign-off before W0; not activated",
+      "note": "E2 v4 (proposal): d1.controls.v1, D0 contract section 5.1's +/-60-session placebo and shuffled-relationship control for the forward D1 cells (owner ruling 4 of 2026-12-17), reported and never judged; and the reader of the d1_forward_v1 log that e2-v3 left to a later version (chain verification, window membership, rule 7's capture clock and look trigger, 8-Ks missing from the log counted late, one cluster per security). The judged rule stays e2-v3's, unchanged. Sibling of evals/e2 (e2-v1, live), evals/e2v2 and evals/e2v3; it imports e2-v1 and e2-v3 and verifies both manifests. Writes nothing, no run command, no activation."
     }
   ]
 }
