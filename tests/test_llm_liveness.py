@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -23,6 +24,8 @@ class FakeLlama:
         self.hang = False
         self.slots_status = 200
         self.processing = [False, False]
+        self.slots: object = None  # overrides the /slots body
+        self.reply: object = {"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]}
         self.requests: list[str] = []
         self._release = threading.Event()
         fake = self
@@ -37,9 +40,11 @@ class FakeLlama:
                     fake._release.wait(10)
                     return
                 if self.path == "/slots":
-                    status, body = fake.slots_status, [{"is_processing": p} for p in fake.processing]
+                    status, body = fake.slots_status, fake.slots
+                    if body is None:
+                        body = [{"is_processing": p} for p in fake.processing]
                 elif self.path == "/v1/chat/completions":
-                    body = {"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]}
+                    body = fake.reply
                 elif self.path == "/props":
                     body = {"default_generation_settings": {"n_ctx": 8192}}
                 payload = json.dumps(body).encode()
@@ -117,11 +122,29 @@ def test_it_comes_back_once_it_answers(servers):
     assert servers[0].url not in lc._SUSPECT_ENDPOINTS
 
 
-def test_a_server_that_hides_its_slots_keeps_the_old_rule(servers):
-    client = _hung_client(servers[0])
+def test_a_server_that_hides_its_slots_must_answer_too(servers, monkeypatch):
+    server = servers[0]
+    client = _hung_client(server)
+    server.hang, server.slots_status = False, 501
+    server.reply = {"choices": []}
     lc._ENDPOINT_BACKOFF_UNTIL.clear()
-    servers[0].hang, servers[0].slots_status = False, 501
+    assert client.chat(_MESSAGES) is None
+    assert server.url in lc._SUSPECT_ENDPOINTS and server.url in lc._ENDPOINT_BACKOFF_UNTIL
+
+    server.reply = {"choices": [{"message": {"content": "ok"}}]}
+    lc._ENDPOINT_BACKOFF_UNTIL.clear()
     assert client.chat(_MESSAGES) == "ok"
+
+
+def test_a_busy_suspect_is_left_alone_for_a_minute_and_stays_suspect(servers):
+    server = servers[0]
+    client = _hung_client(server)
+    lc._ENDPOINT_BACKOFF_UNTIL.clear()
+    server.hang, server.processing, server.requests = False, [True, True], []
+    assert client.chat(_MESSAGES) is None
+    assert "/v1/chat/completions" not in server.requests
+    assert server.url in lc._SUSPECT_ENDPOINTS
+    assert 0 < lc._ENDPOINT_BACKOFF_UNTIL[server.url] - time.time() <= 60
 
 
 def test_a_check_cut_short_by_the_caller_does_not_extend_the_backoff(servers, monkeypatch):
@@ -175,6 +198,21 @@ def test_check_llama_server_states(servers):
     server.slots_status, server.processing = 200, [True, False]
     assert liveness.check_llama_server(server.url, "m") == liveness.ANSWERING
 
+    # A /slots reply that doesn't say is no sign of a free slot.
+    for odd in ([], {}, ["x"], [{"is_processing": 1}], [{"id": 0}]):
+        server.slots, server.requests = odd, []
+        assert liveness.check_llama_server(server.url, "m") == liveness.UNSURE
+        assert server.requests == ["/slots"]
+    server.slots = None
+
+    # Only a token counts as an answer.
+    for reply in ({"choices": [{}]}, {"choices": [{"message": {"content": ""}}]}, [], {}):
+        server.reply = reply
+        with pytest.raises(ValueError):
+            liveness.check_llama_server(server.url, "m")
+    server.reply = {"choices": [{"message": {"content": ""}}], "usage": {"completion_tokens": 1}}
+    assert liveness.check_llama_server(server.url, "m") == liveness.ANSWERING
+
     server.hang = True
     with pytest.raises(requests.Timeout):
         liveness.check_llama_server(server.url, "m")
@@ -196,6 +234,50 @@ def test_monitor_stores_the_state_of_every_enabled_node(servers):
     servers[0].hang = False
     liveness.check_nodes(settings)
     assert liveness.health_state()["state"] == "available"
+
+
+def test_addresses_of_one_gpu_are_checked_in_turn_and_once_each(monkeypatch):
+    settings = SimpleNamespace(
+        LLM_LOCAL_PROVIDER="llamacpp", LLAMACPP_SAME_GPU_URLS="http://z4:8080,http://proxy:8086",
+        LLAMACPP_ENABLED=True, LLAMACPP_BASE_URL="http://proxy:8086",
+        LLAMACPP_QUICK_ENABLED=True, LLAMACPP_QUICK_BASE_URL="http://z4:8080",
+        LLAMACPP_Z4_ENABLED=True, LLAMACPP_Z4_BASE_URL="http://z4:8080/",
+    )
+    active, calls = [], []
+
+    def check(url, _model, **_kwargs):
+        assert not active
+        active.append(url)
+        calls.append(url)
+        time.sleep(0.05)
+        active.remove(url)
+        return liveness.ANSWERING
+
+    monkeypatch.setattr(liveness, "check_llama_server", check)
+    monkeypatch.setattr(liveness, "_snapshot", None)
+    nodes = liveness.check_nodes(settings)["nodes"]
+    assert set(nodes) == {"llamacpp", "llamacpp_quick", "llamacpp_z4"}
+    assert sorted(calls) == ["http://proxy:8086", "http://z4:8080"]
+
+
+@pytest.mark.parametrize(("value", "used"), [
+    (300, 300), (1, 30), (1e9, 3600), (0, 0), (-5, 0), (float("inf"), 300), (float("nan"), 300), ("x", 300),
+])
+def test_interval_is_always_usable(value, used):
+    assert liveness._interval_s(SimpleNamespace(LLM_LIVENESS_INTERVAL_SECONDS=value)) == used
+
+
+def test_monitor_starts_once_and_stops(monkeypatch):
+    checked = threading.Event()
+    monkeypatch.setenv("TESTING", "false")
+    monkeypatch.setattr(liveness, "check_nodes", lambda _settings: checked.set())
+    monkeypatch.setattr(liveness, "_monitor", None)
+    assert liveness.start_monitor() is True
+    assert liveness.start_monitor() is False
+    assert checked.wait(5)
+    liveness.stop_monitor()
+    liveness._monitor.join(5)
+    assert not liveness._monitor.is_alive()
 
 
 def test_monitor_is_off_in_tests_and_at_interval_zero(monkeypatch):

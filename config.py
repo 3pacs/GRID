@@ -543,7 +543,8 @@ class Settings(BaseSettings):
     LLM_CONNECT_TIMEOUT_SECONDS: float = 2.0  # clamped to (0, 30] by the router
     LLM_PROVIDER_COOLDOWN_SECONDS: float = 120.0  # clamped to [0, 3600] by the router
     # How often grid-api checks that the local model servers really answer
-    # (llm/liveness.py, shown by /api/v1/system/health). 0 switches it off.
+    # (llm/liveness.py, shown by /api/v1/system/health). 0 switches it off;
+    # other values are kept between 30 and 3600.
     LLM_LIVENESS_INTERVAL_SECONDS: float = 300.0
     # llama-server addresses that lead to one GPU: commas within a group,
     # semicolons between groups. When one hangs, the others in its group must

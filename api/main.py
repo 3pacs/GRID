@@ -176,6 +176,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     log.info("GRID API shutting down")
+    try:
+        from llm.liveness import stop_monitor
+        stop_monitor()
+    except Exception:
+        pass
     if hasattr(app.state, "loop_watchdog"):
         app.state.loop_watchdog.stop()
     try:

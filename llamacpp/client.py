@@ -25,7 +25,7 @@ from urllib3.exceptions import ReadTimeoutError
 from urllib3.util import Timeout
 
 from knowledge.loader import inject_knowledge, load_all_knowledge_docs, load_knowledge_doc
-from llm.liveness import UNSURE, check_llama_server
+from llm.liveness import BUSY, check_llama_server, same_gpu_urls
 
 # Module-level cached singleton
 _client_instance: LlamaCppClient | None = None
@@ -41,6 +41,10 @@ _UNANSWERED_LOCK = threading.Lock()
 # and stays 200 while the GPU is locked up (gridz4, 2026-12-29), so these must
 # show that they can still answer before they are trusted again.
 _SUSPECT_ENDPOINTS: set[str] = set()
+# A suspect that is busy is left alone this long, then checked again.
+_BUSY_SUSPECT_BACKOFF_SECONDS = 60.0
+# How long a suspect that hides its slots gets for one token, behind real work.
+_PROOF_TIMEOUT_SECONDS = 60.0
 # Live clients, so a hang seen on one route also reaches cached clients of the
 # other routes to the same GPU.
 _CLIENTS: weakref.WeakSet[LlamaCppClient] = weakref.WeakSet()
@@ -116,18 +120,12 @@ def _timed_out(exc: Exception) -> bool:
 
 
 def _same_gpu_urls(base_url: str) -> set[str]:
-    """Other base_urls that reach the same GPU (``LLAMACPP_SAME_GPU_URLS``)."""
+    """Other base_urls that reach the same GPU, or none if config can't be read."""
     try:
         from config import settings
-
-        raw = str(getattr(settings, "LLAMACPP_SAME_GPU_URLS", "") or "")
     except Exception:
         return set()
-    for group in raw.split(";"):
-        urls = {url.strip().rstrip("/") for url in group.split(",") if url.strip()}
-        if base_url in urls:
-            return urls - {base_url}
-    return set()
+    return same_gpu_urls(settings, base_url)
 
 
 def _budget_ended_it(exc: Exception, deadline: float | None) -> bool:
@@ -288,13 +286,15 @@ class LlamaCppClient:
     def _answers_again(self, deadline: float | None) -> bool:
         """Make an endpoint that hung prove it can answer (seconds, not a full timeout).
 
-        Still hung: back off again. Cut short by the caller's ``deadline``: it
-        stays suspect and the next call checks again.
+        Only a written token clears it. Still hung: back off again. Busy: a short
+        backoff, so callers use another node meanwhile. Cut short by the caller's
+        ``deadline``: it stays suspect and the next call checks again.
         """
         try:
             state = check_llama_server(
                 self.base_url, self.model, connect_timeout=self.connect_timeout,
                 make_timeout=lambda connect, read: _http_timeout(connect, read, deadline),
+                prove_if_unsure_s=_PROOF_TIMEOUT_SECONDS,
             )
         except Exception as exc:
             if not _budget_ended_it(exc, deadline):
@@ -304,9 +304,11 @@ class LlamaCppClient:
                     url=self.base_url, e=str(exc)[:200],
                 )
             return False
+        if state == BUSY:
+            _ENDPOINT_BACKOFF_UNTIL[self._backoff_key] = time.time() + _BUSY_SUSPECT_BACKOFF_SECONDS
+            return False
         _SUSPECT_ENDPOINTS.discard(self._backoff_key)
-        if state != UNSURE:
-            log.info("llama.cpp endpoint answers again — {url}", url=self.base_url)
+        log.info("llama.cpp endpoint answers again — {url}", url=self.base_url)
         return True
 
     def _refresh_ctx_size(self, deadline: float | None = None) -> None:

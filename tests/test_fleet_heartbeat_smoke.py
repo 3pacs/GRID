@@ -90,7 +90,12 @@ def test_a_gpu_that_needs_a_reset_is_down_although_it_is_listed(monkeypatch):
         ("gridz4:gpu", "gpu", "down", locked, None),
     ]
 
+    odd = "0, NVIDIA RTX PRO 4000 Blackwell, 18999 MiB, [N/A]"
+    monkeypatch.setattr(mod, "_ssh", lambda *_a, **_k: (0, odd))
+    assert mod.probe_gpus()[1][2:4] == ("degraded", f"temperature unreadable: {odd}")
+
     # Reloading the driver of a locked card can hang the host, so --heal leaves it alone.
     monkeypatch.setattr(mod, "_ssh", lambda *_a, **_k: pytest.fail("no command on a locked card"))
     assert mod._heal("gridz4:gpu", "gpu", locked) == (
         False, "needs a reboot of the node (GPU requires reset)")
+    assert mod._heal("gridz4:gpu", "gpu", f"temperature unreadable: {odd}")[0] is False

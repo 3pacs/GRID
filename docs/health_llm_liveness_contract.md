@@ -12,15 +12,17 @@ and it did not change when gridz4's GPU locked up on 2026-12-29.
 ## The check
 
 `llm/liveness.py` starts one thread in grid-api. Every
-`LLM_LIVENESS_INTERVAL_SECONDS` (300; 0 switches it off) it asks each enabled
-llama-server:
+`LLM_LIVENESS_INTERVAL_SECONDS` (300; 0 switches it off, other values are kept between 30 and 3600) it asks each
+enabled llama-server. Addresses of one GPU are asked in turn, each address once.
+grid-api runs as one process; with more workers each would run its own check.
 
 1. `GET /slots`, 5 s. No reply means the main loop is stuck. `/health` can't
    show this: it stays 200 while the GPU is locked.
 2. Every slot generating: `busy`. Nothing more is sent.
 3. A free slot: one token through `/v1/chat/completions`, 10 s.
 
-A server started without `--slots` (501) is `unsure`: busy and stuck look the
+Only a written token counts as an answer. A server started without `--slots` (501)
+or with a `/slots` reply that doesn't tell is `unsure`: busy and stuck look the
 same from outside, and a request that is given up on would count as a stall in
 the host's GPU watch. grid-svr's 3090 (127.0.0.1:18081) is in this state.
 
@@ -45,9 +47,10 @@ false. The first check starts with grid-api and takes at most about 20 seconds.
 ## The same check in the router
 
 After a request to a llama-server hangs, `llamacpp/client.py` backs off for 300 s
-as before. It then runs steps 1 to 3 before it trusts the server again, so a
-locked GPU costs seconds per retry, not a full 120 to 300 s timeout. `unsure`
-counts as before: `/health` decides.
+as before. It then runs steps 1 to 3 before it trusts the server again, and only a
+written token clears it. A locked gridz4 costs seconds per retry, not a full 120 to
+300 s timeout. If the server is busy, it is left alone for 60 s. If it is `unsure`,
+it gets 60 s to write one token.
 
 `LLAMACPP_SAME_GPU_URLS` names addresses that lead to one GPU. When one hangs, the
 others must pass the check before their next use. They get no backoff, because the

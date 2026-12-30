@@ -203,6 +203,9 @@ def probe_nodes() -> list[tuple]:
     return results
 
 
+_UNREADABLE = "temperature unreadable"
+
+
 def probe_gpus() -> list[tuple]:
     results = []
     for node, cfg in FLEET.items():
@@ -229,9 +232,13 @@ def probe_gpus() -> list[tuple]:
             continue
         # A locked-up card is still listed with exit code 0; its temperature
         # then reads "[GPU requires reset]" (gridz4, 2026-12-29).
+        needs_reset = [c for c in cards if "requires reset" in c.lower()]
         unreadable = [c for c in cards if not c.rsplit(",", 1)[-1].strip().isdigit()]
-        if unreadable:
-            results.append((f"{node}:gpu", "gpu", "down", "; ".join(unreadable)[:300], None))
+        if needs_reset:
+            results.append((f"{node}:gpu", "gpu", "down", "; ".join(needs_reset)[:300], None))
+        elif unreadable:
+            results.append((f"{node}:gpu", "gpu", "degraded",
+                            f"{_UNREADABLE}: {'; '.join(unreadable)}"[:300], None))
         else:
             results.append((f"{node}:gpu", "gpu", "up",
                             f"{len(cards)} cards ok", None))
@@ -408,6 +415,8 @@ def _heal(entity: str, kind: str, detail: str) -> tuple[bool, str]:
             return False, "heal disabled for node"
         if "requires reset" in detail.lower():
             return False, "needs a reboot of the node (GPU requires reset)"
+        if detail.startswith(_UNREADABLE):
+            return False, "sensor unreadable; that alone is no reason to reload the driver"
         # stop ollama (frees module refs), reload nvidia stack, re-probe
         seq = ("sudo -n systemctl stop ollama 2>/dev/null; sleep 2; "
                "sudo -n timeout 30 modprobe -r nvidia_uvm nvidia_drm nvidia_modeset nvidia; "

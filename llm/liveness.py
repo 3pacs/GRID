@@ -12,6 +12,7 @@ users need the truth:
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
@@ -27,7 +28,6 @@ ANSWERING = "answering"
 BUSY = "busy"
 NOT_ANSWERING = "not_answering"
 UNSURE = "unsure"
-DISABLED = "disabled"
 
 # The server's main loop answers /slots, so a locked GPU leaves it unanswered.
 _SLOTS_TIMEOUT_S = 5.0
@@ -45,12 +45,49 @@ _LLAMA_PROVIDERS = {
 }
 
 
+def same_gpu_urls(settings: Any, base_url: str) -> set[str]:
+    """Other base_urls that reach the same GPU (``LLAMACPP_SAME_GPU_URLS``)."""
+    for group in str(getattr(settings, "LLAMACPP_SAME_GPU_URLS", "") or "").split(";"):
+        urls = {url.strip().rstrip("/") for url in group.split(",") if url.strip()}
+        if base_url in urls:
+            return urls - {base_url}
+    return set()
+
+
+def _slots_state(resp: requests.Response) -> str | None:
+    """``busy``, None when a slot is free, ``unsure`` when the reply doesn't say."""
+    if resp.status_code in (401, 403, 404, 501):
+        return UNSURE
+    if resp.status_code != 200:
+        raise ValueError(f"/slots: HTTP {resp.status_code}")
+    try:
+        slots = resp.json()
+        processing = [slot["is_processing"] for slot in slots]
+    except (ValueError, TypeError, KeyError):
+        return UNSURE
+    if not processing or any(type(value) is not bool for value in processing):
+        return UNSURE
+    return BUSY if all(processing) else None
+
+
+def _wrote_a_token(body: Any) -> bool:
+    """True if a chat reply holds text or counts at least one written token."""
+    try:
+        message = body["choices"][0]["message"]
+        if message.get("content") or message.get("reasoning_content"):
+            return True
+        return body["usage"]["completion_tokens"] >= 1
+    except (AttributeError, IndexError, KeyError, TypeError):
+        return False
+
+
 def check_llama_server(
     base_url: str,
     model: str,
     *,
     connect_timeout: float = 2.0,
     make_timeout: Callable[[float, float], Any] | None = None,
+    prove_if_unsure_s: float | None = None,
 ) -> str:
     """Return ``answering``, ``busy`` or ``unsure``; raise if it gives no answer.
 
@@ -58,10 +95,10 @@ def check_llama_server(
     is generating, the server is alive and one more request would only queue.
     With a free slot it has to write one token.
 
-    ``unsure``: the server hides ``/slots`` (llama-server without ``--slots``
-    answers 501), so a busy server and a stuck one look alike. No request is
-    sent then: it would queue behind real work, and giving up on it leaves a
-    "cancel task" line, which the GPU watch on the host counts as a stall.
+    ``unsure``: ``/slots`` doesn't tell (llama-server without ``--slots`` answers
+    501), so a busy server and a stuck one look alike. No request is sent then:
+    it would queue behind real work, and giving up on it leaves a "cancel task"
+    line, which the GPU watch on the host counts as a stall.
 
     Args:
         base_url: Server root, without a trailing slash.
@@ -69,23 +106,21 @@ def check_llama_server(
         connect_timeout: TCP connect timeout in seconds.
         make_timeout: ``(connect, read) -> requests timeout``; lets a caller keep
             the check inside its own deadline.
+        prove_if_unsure_s: Ask for the token after all when ``unsure``, and wait
+            this long. For a caller that needs proof.
 
     Raises:
         requests.RequestException: The server did not reply in time.
         ValueError: It replied, but not with an answer.
     """
     timeout = make_timeout or (lambda connect, read: (connect, read))
-    slots_resp = requests.get(f"{base_url}/slots", timeout=timeout(connect_timeout, _SLOTS_TIMEOUT_S))
-    if slots_resp.status_code in (401, 403, 404, 501):
-        return UNSURE
-    if slots_resp.status_code != 200:
-        raise ValueError(f"/slots: HTTP {slots_resp.status_code}")
-    slots = slots_resp.json()
-    if isinstance(slots, list) and slots and all(
-        isinstance(slot, dict) and slot.get("is_processing") is True for slot in slots
-    ):
-        return BUSY
+    state = _slots_state(
+        requests.get(f"{base_url}/slots", timeout=timeout(connect_timeout, _SLOTS_TIMEOUT_S))
+    )
+    if state == BUSY or (state == UNSURE and prove_if_unsure_s is None):
+        return state
 
+    wait_s = _ANSWER_TIMEOUT_S if state is None else prove_if_unsure_s
     resp = requests.post(
         f"{base_url}/v1/chat/completions",
         json={
@@ -96,13 +131,12 @@ def check_llama_server(
             "stream": False,
             "chat_template_kwargs": {"enable_thinking": False},
         },
-        timeout=timeout(connect_timeout, _ANSWER_TIMEOUT_S),
+        timeout=timeout(connect_timeout, wait_s),
     )
     if resp.status_code != 200:
         raise ValueError(f"HTTP {resp.status_code}")
-    body = resp.json()
-    if not (isinstance(body, dict) and body.get("choices")):
-        raise ValueError("reply without choices")
+    if not _wrote_a_token(resp.json()):
+        raise ValueError("reply without a token")
     return ANSWERING
 
 
@@ -111,38 +145,50 @@ def check_llama_server(
 # ---------------------------------------------------------------------------
 _snapshot: dict[str, Any] | None = None
 _monitor: threading.Thread | None = None
+_monitor_stop = threading.Event()
 _monitor_lock = threading.Lock()
 
 
-def _node_state(settings: Any, provider: str) -> str:
-    """State of one provider's server; failures of any kind are ``not_answering``."""
-    prefix = _LLAMA_PROVIDERS[provider]
-    base_url = (getattr(settings, f"{prefix}_BASE_URL", "") or "").strip().rstrip("/")
-    if not getattr(settings, f"{prefix}_ENABLED", False) or not base_url:
-        return DISABLED
-    try:
-        from llm.router import _connect_timeout
+def _check_gpu(settings: Any, group: list[tuple[str, str]]) -> dict[str, str]:
+    """Check the addresses of one GPU one after another, each address once."""
+    from llm.router import _connect_timeout
 
-        return check_llama_server(
-            base_url,
-            getattr(settings, f"{prefix}_CHAT_MODEL", ""),
-            connect_timeout=_connect_timeout(settings, f"{prefix}_CONNECT_TIMEOUT_SECONDS"),
-        )
-    except Exception as exc:
-        log.debug("LLM liveness: {p} gave no answer: {e}", p=provider, e=str(exc))
-        return NOT_ANSWERING
+    by_url: dict[str, str] = {}
+    states = {}
+    for provider, base_url in group:
+        if base_url not in by_url:
+            prefix = _LLAMA_PROVIDERS[provider]
+            try:
+                by_url[base_url] = check_llama_server(
+                    base_url,
+                    getattr(settings, f"{prefix}_CHAT_MODEL", ""),
+                    connect_timeout=_connect_timeout(settings, f"{prefix}_CONNECT_TIMEOUT_SECONDS"),
+                )
+            except Exception as exc:
+                log.debug("LLM liveness: {p} gave no answer: {e}", p=provider, e=str(exc))
+                by_url[base_url] = NOT_ANSWERING
+        states[provider] = by_url[base_url]
+    return states
 
 
 def check_nodes(settings: Any) -> dict[str, Any]:
-    """Check every enabled llama-server once and store the result for health."""
+    """Check every enabled llama-server once and store the result for health.
+
+    Different GPUs are checked side by side, addresses of one GPU in turn.
+    """
     global _snapshot
     from llm.router import _gemma_or_default
 
+    groups: dict[frozenset[str], list[tuple[str, str]]] = {}
+    for provider, prefix in _LLAMA_PROVIDERS.items():
+        base_url = (getattr(settings, f"{prefix}_BASE_URL", "") or "").strip().rstrip("/")
+        if getattr(settings, f"{prefix}_ENABLED", False) and base_url:
+            gpu = frozenset({base_url} | same_gpu_urls(settings, base_url))
+            groups.setdefault(gpu, []).append((provider, base_url))
+    nodes: dict[str, str] = {}
     with ThreadPoolExecutor(max_workers=len(_LLAMA_PROVIDERS)) as pool:
-        states = dict(zip(
-            _LLAMA_PROVIDERS, pool.map(lambda p: _node_state(settings, p), _LLAMA_PROVIDERS), strict=True,
-        ))
-    nodes = {name: state for name, state in states.items() if state != DISABLED}
+        for states in pool.map(lambda group: _check_gpu(settings, group), groups.values()):
+            nodes.update(states)
     before = (_snapshot or {}).get("nodes", {})
     for name, state in nodes.items():
         if state == NOT_ANSWERING and before.get(name) != NOT_ANSWERING:
@@ -182,34 +228,44 @@ def health_state() -> dict[str, object]:
 
 
 def _interval_s(settings: Any) -> float:
+    """Seconds between checks: 0 (off) or 30 to 3600; anything unusable means 300."""
     try:
-        return float(getattr(settings, "LLM_LIVENESS_INTERVAL_SECONDS", 300.0))
+        value = float(getattr(settings, "LLM_LIVENESS_INTERVAL_SECONDS", 300.0))
     except (TypeError, ValueError):
         return 300.0
+    if not math.isfinite(value):
+        return 300.0
+    return min(max(value, 30.0), 3600.0) if value > 0 else 0.0
 
 
-def _monitor_loop(settings: Any, interval_s: float) -> None:
-    while True:
+def _monitor_loop(settings: Any, interval_s: float, stop: threading.Event) -> None:
+    while not stop.is_set():
         try:
             check_nodes(settings)
         except Exception as exc:
             log.warning("LLM liveness check failed: {e}", e=str(exc))
-        time.sleep(interval_s)
+        stop.wait(interval_s)
 
 
 def start_monitor() -> bool:
     """Start the monitor once per process. Off under tests and at interval 0."""
-    global _monitor
+    global _monitor, _monitor_stop
     from config import settings
 
     interval_s = _interval_s(settings)
-    if not interval_s > 0 or os.environ.get("TESTING", "").lower() == "true":
+    if not interval_s or os.environ.get("TESTING", "").lower() == "true":
         return False
     with _monitor_lock:
-        if _monitor is not None and _monitor.is_alive():
+        if _monitor is not None and _monitor.is_alive() and not _monitor_stop.is_set():
             return False
+        _monitor_stop = threading.Event()
         _monitor = threading.Thread(
-            target=_monitor_loop, args=(settings, max(interval_s, 30.0)), name="llm-liveness", daemon=True,
+            target=_monitor_loop, args=(settings, interval_s, _monitor_stop), name="llm-liveness", daemon=True,
         )
         _monitor.start()
     return True
+
+
+def stop_monitor() -> None:
+    """End the monitor after the check it is in, if any (grid-api shutdown)."""
+    _monitor_stop.set()
