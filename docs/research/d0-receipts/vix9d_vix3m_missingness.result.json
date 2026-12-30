@@ -1,0 +1,50 @@
+{
+ "query_sha256": "a77ca2d6cbc945b856a0f6b3cb29233053257835d9bfc7f97beefa41ae4c331d",
+ "code_sha256": "3a827cbd7f02ef3f7b99b5aabaae8fc6925f14aaa9689eb993bb98cf57753d31",
+ "rows_csv_sha256": "14dd4d4fb8c3506558915e29f723175a631b7d6880d59c6e7f2e9f87936d86d7",
+ "calendar": "exchange_calendars 4.13.4 XNYS",
+ "accepted": {
+  "source_id": 5,
+  "pull_status": "SUCCESS"
+ },
+ "backfill_day_utc": "2026-03-26",
+ "limit": "What is stored now, not what GRID held on those days.",
+ "series": {
+  "CBOE:VIX9D": {
+   "all_rows_by_status": {
+    "SUCCESS": 4019
+   },
+   "all_rows_by_source": {
+    "5 (CBOE)": 4019
+   },
+   "first_date": "2011-01-04",
+   "last_date": "2026-12-28",
+   "observed_dates": 4019,
+   "expected_sessions": 4019,
+   "missing_sessions": [],
+   "non_session_dates": [],
+   "dates_with_more_than_one_row": 0,
+   "dates_with_differing_values": 0,
+   "rows_dated_after_their_pull": 0,
+   "dates_first_pulled_in_the_backfill": 3828
+  },
+  "CBOE:VIX3M": {
+   "all_rows_by_status": {
+    "SUCCESS": 4345
+   },
+   "all_rows_by_source": {
+    "5 (CBOE)": 4345
+   },
+   "first_date": "2009-09-18",
+   "last_date": "2026-12-28",
+   "observed_dates": 4345,
+   "expected_sessions": 4345,
+   "missing_sessions": [],
+   "non_session_dates": [],
+   "dates_with_more_than_one_row": 0,
+   "dates_with_differing_values": 0,
+   "rows_dated_after_their_pull": 0,
+   "dates_first_pulled_in_the_backfill": 4154
+  }
+ }
+}
