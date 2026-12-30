@@ -405,6 +405,11 @@ def test_trust_price_sees_nothing_pulled_after_as_of(db):
     assert trust_price(db, "SPY", MON) == 600.0
 
 
+def test_a_date_names_the_same_session_whether_or_not_it_has_closed():
+    assert prices.session_on_or_before(SATURDAY, ticker="SPY") == BLACK_FRIDAY
+    assert prices.session_on_or_before(SATURDAY, ticker="BTC-USD") == SATURDAY
+
+
 @pytest.mark.parametrize("ticker", ["BTC-USD", "BTC"])
 def test_a_24_7_pair_is_priced_on_utc_days(db, ticker):
     midnight = datetime(2026, 11, 29, 0, 0, tzinfo=UTC)
@@ -473,6 +478,81 @@ def test_an_unusable_entry_is_left_pending(db, monkeypatch, own):
     assert _score(db, monkeypatch, own) == ("PENDING", None)
 
 
+def _score_at(engine: Any, monkeypatch: Any, now: datetime) -> tuple[str, float | None]:
+    """Run the scorer as of ``now`` over the one stored signal and return its grade."""
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(trust_scorer, "datetime", Clock)
+    monkeypatch.setattr(trust_scorer, "_ensure_tables", lambda _engine: None)
+    trust_scorer.score_pending_signals(engine)
+    with engine.connect() as conn:
+        return tuple(conn.execute(text("SELECT outcome, outcome_return FROM signal_sources")).one())
+
+
+def _pending(engine: Any, source_type: str, ticker: str, day: date) -> None:
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE signal_sources (id INTEGER PRIMARY KEY, source_type TEXT, source_id TEXT, ticker TEXT, "
+            "signal_type TEXT, signal_date DATE, signal_value REAL, outcome TEXT, outcome_return REAL, "
+            "scored_at TIMESTAMPTZ)"))
+        conn.execute(text("INSERT INTO signal_sources VALUES (1, :s, 'x', :t, 'BUY', :d, NULL, 'PENDING', NULL, NULL)"),
+                     {"s": source_type, "t": ticker, "d": day})
+
+
+def test_a_window_ending_today_waits_for_todays_own_close(db, monkeypatch):
+    """Monday 10:00 New York: Friday's close is there, but the window ends on Monday."""
+    start = date(2026, 11, 16)                                                 # a Monday; 7 days on is MON
+    _pending(db, "scanner", "SPY", start)
+    close(db, "SPY", start, 580.0)
+    close(db, "SPY", FRI, 575.0)                                               # would be a final WRONG
+    ten = datetime.combine(MON, time(10, 0), NY).astimezone(UTC)
+    assert _score_at(db, monkeypatch, ten) == ("PENDING", None)
+    assert _score_at(db, monkeypatch, after_close(MON)) == ("PENDING", None)   # closed, its close not received
+    close(db, "SPY", MON, 609.0, pulled=after_close(MON, 20))
+    assert _score_at(db, monkeypatch, after_close(MON)) == ("PENDING", None)
+    assert _score_at(db, monkeypatch, after_close(MON, 21)) == ("CORRECT", 5.0)
+
+
+def test_a_window_ending_on_a_weekend_ends_on_fridays_close(db, monkeypatch):
+    _pending(db, "scanner", "SPY", date(2026, 11, 14))                         # a Saturday; 7 days on is another
+    close(db, "SPY", date(2026, 11, 13), 580.0)
+    close(db, "SPY", FRI, 609.0)
+    assert _score_at(db, monkeypatch, datetime(2026, 11, 21, 15, 0, tzinfo=UTC)) == ("CORRECT", 5.0)
+
+
+def test_a_24_7_window_waits_for_its_utc_day_to_end(db, monkeypatch):
+    start, end = date(2026, 11, 21), SATURDAY
+    midnight = datetime(2026, 11, 29, 0, 0, tzinfo=UTC)
+    _pending(db, "scanner", "BTC-USD", start)
+    for day, value, pulled in ((start, 100.0, midnight - timedelta(days=6)),
+                               (BLACK_FRIDAY, 90.0, midnight - timedelta(days=1))):
+        close(db, "BTC-USD", day, value, source="yfinance", pulled=pulled)
+    assert _score_at(db, monkeypatch, midnight - timedelta(hours=2)) == ("PENDING", None)
+    close(db, "BTC-USD", end, 105.0, source="yfinance", pulled=midnight + timedelta(minutes=5))
+    assert _score_at(db, monkeypatch, midnight + timedelta(minutes=10)) == ("CORRECT", 5.0)
+
+
+def test_a_90_day_window_can_still_wait_for_its_close(db, monkeypatch):
+    """Its close comes on the evening of day 90 or later, when every other signal has expired."""
+    start = TUE - timedelta(days=90)
+    _pending(db, "sec_filing", "SPY", start)
+    close(db, "SPY", start, 580.0)
+    assert _score_at(db, monkeypatch, datetime(2026, 11, 24, 15, 0, tzinfo=UTC)) == ("PENDING", None)
+    assert _score_at(db, monkeypatch, datetime(2026, 11, 25, 0, 30, tzinfo=UTC)) == ("PENDING", None)
+    close(db, "SPY", TUE, 609.0, pulled=datetime(2026, 11, 25, 1, 10, tzinfo=UTC))
+    assert _score_at(db, monkeypatch, datetime(2026, 11, 25, 3, 0, tzinfo=UTC)) == ("CORRECT", 5.0)
+
+
+@pytest.mark.parametrize(("source_type", "age", "outcome"), [
+    ("scanner", 90, "PENDING"), ("scanner", 91, "EXPIRED"), ("sec_filing", 97, "PENDING"), ("sec_filing", 98, "EXPIRED")])
+def test_when_an_ungraded_signal_expires(db, monkeypatch, source_type, age, outcome):
+    _pending(db, source_type, "SPY", TUE - timedelta(days=age))
+    assert _score_at(db, monkeypatch, datetime(2026, 11, 24, 23, 0, tzinfo=UTC))[0] == outcome
+
+
 # ── 4. intelligence/thesis_tracker.py::_get_spy_price_near: NOT changed ─────
 #
 # The file's bytes are pinned by sha256 in both epochs of
@@ -539,7 +619,24 @@ def test_pattern_return_runs_on_each_days_own_close(hidden):
     for day, value in ((date(2026, 11, 18), 580.0), (THU, 590.0), (FRI, 592.0), (MON, 600.0), (TUE, 609.0)):
         close(hidden, "SPY", day, value)
     start = datetime(2026, 11, 18, 15, 0, tzinfo=UTC)
-    assert pattern_engine._get_price_after(hidden, "SPY", start, days=5) == pytest.approx((609.0 - 580.0) / 580.0)
+    # Five days after Wednesday is Monday: Tuesday's close, though on record, is past the window.
+    assert pattern_engine._get_price_after(hidden, "SPY", start, days=5) == pytest.approx((600.0 - 580.0) / 580.0)
+
+
+def test_pattern_return_waits_for_the_windows_last_session(db, monkeypatch):
+    class Clock(datetime):
+        at = datetime.combine(TUE, time(10, 0), NY).astimezone(UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.at
+
+    monkeypatch.setattr(pattern_engine, "datetime", Clock)
+    for day, value in ((THU, 590.0), (FRI, 592.0), (MON, 600.0), (TUE, 606.0)):
+        close(db, "SPY", day, value)
+    assert pattern_engine._get_price_after(db, "SPY", THU, days=5) is None
+    Clock.at = after_close(TUE, 19)
+    assert pattern_engine._get_price_after(db, "SPY", THU, days=5) == pytest.approx((606.0 - 590.0) / 590.0)
 
 
 def test_pattern_return_does_not_start_or_end_on_a_capture_or_a_refused_close(db):

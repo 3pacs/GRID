@@ -403,7 +403,9 @@ class CompletedCloseAccessor:
 # ``store.observations.read_completed_closes_on_basis``: it reads no split
 # book, because the trust cycle prices up to ~150,000 ticker-dates. A label
 # needs a TIINGO vintage (as traded by definition, the #1550 known-basis
-# rule; a Yahoo close is enough for what cannot split), and every completed
+# rule; a Yahoo close is enough for what cannot split: 24/7 pairs, indices and
+# the like; the stored-grade repair, ``scripts/regrade_stale_price_signals.py``,
+# has no such exception and wants a TIINGO close), and every completed
 # vintage of the label, TIINGO or yfinance, must agree with it as stored. A
 # Yahoo vintage that was divided by a later split is a ``conflict``; it is
 # never rebased here.
@@ -442,14 +444,20 @@ def _utc_day_boundary(obs_date: date) -> datetime:
     return datetime.combine(obs_date + timedelta(days=1), time.min, timezone.utc)
 
 
-def session_on_or_before(day: date, *, max_gap_days: int = SESSION_MAX_GAP_DAYS) -> Optional[date]:
-    """The NYSE session a calendar date names: the latest on or before it.
+def session_on_or_before(
+    day: date, *, max_gap_days: int = SESSION_MAX_GAP_DAYS, ticker: Optional[str] = None,
+) -> Optional[date]:
+    """The session a calendar date names: the latest on or before it.
+
+    New York's calendar; ``day`` itself when ``ticker`` is a 24/7 pair.
 
     ``None`` when none falls within ``max_gap_days``. Calendar only: it does
     not say whether the session has closed (:func:`session_has_closed`).
     """
     from ingestion.market_calendar import is_market_open
 
+    if trades_every_day(ticker):
+        return day
     for back in range(max_gap_days + 1):
         candidate = day - timedelta(days=back)
         if is_market_open(candidate):
@@ -475,7 +483,8 @@ def closed_session_on_or_before(
     """The latest session on or before ``day`` that had closed by ``as_of_ts`` (default now).
 
     For "the last close known by then" readers: a date whose own session is
-    still open names the session before it. Never more than ``max_gap_days``
+    still open names the session before it. Not for the end of a graded
+    window: that is :func:`session_on_or_before`, and it waits for its close. Never more than ``max_gap_days``
     before ``day``; ``None`` otherwise. ``ticker`` picks the calendar
     (:func:`trades_every_day`); without it, New York's.
     """

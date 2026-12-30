@@ -44,6 +44,8 @@ from evaluation.prices import (
     in_basis_of,
     recorded_splits,
     session_close,
+    session_has_closed,
+    session_on_or_before,
 )
 from ingestion.altdata import quiverquant_transactions as tx
 from intelligence.actor_identity import is_placeholder_ticker
@@ -79,6 +81,9 @@ EVALUATION_WINDOWS: dict[str, int] = {
     "contagion": 14,                # chain contagion downstream margin hit (SYNTH-35)
     "news_trigger": 7,              # news-driven contagion shock (SYNTH-38)
 }
+
+EXPIRE_AFTER_DAYS: int = 90    # a signal still ungraded this long after its date is EXPIRED
+CLOSE_GRACE_DAYS: int = 7      # but never sooner than this after its window ends
 
 # SIGNAL_WINDOWS is an alias preferred by some newer consumers
 SIGNAL_WINDOWS: dict[str, int] = EVALUATION_WINDOWS
@@ -590,8 +595,9 @@ def _get_price_near_date(
     the scorer passes its cycle's start, so a re-run reproduces it). A close
     that is missing, disputed or on an unknown share basis is ``None``. Nothing
     replaces it: not that day's options capture, which is intraday, nor a raw
-    row, nor a live fetch. The signal stays PENDING and is tried again next
-    cycle. The rule is in ``evaluation.prices``, "One session's close".
+    row, nor a live fetch. The rule is in ``evaluation.prices``, "One
+    session's close". It prices a new signal's entry; a grade asks for its
+    window's own sessions (``score_pending_signals``).
     """
     as_of = as_of or datetime.now(timezone.utc)
     session = closed_session_on_or_before(target_date, as_of, ticker=ticker)
@@ -611,12 +617,17 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
 
     For each pending signal whose evaluation window has elapsed:
       - Infer the signal's direction via ``_infer_signal_direction``.
-      - Fetch actual price change from signal_date to now.
+      - Fetch actual price change from signal_date to the end of the window.
+        Each date names one session (its own, or the one before a weekend or
+        holiday). Until that session has closed and its close is on record
+        the signal stays PENDING: an earlier close would grade a shorter
+        window for good.
       - bullish + price up   >MOVE_THRESHOLD_PCT -> CORRECT
       - bearish + price down >MOVE_THRESHOLD_PCT -> CORRECT
       - Otherwise -> WRONG
       - Direction unknown -> left PENDING (never forced to WRONG)
-      - Signals too old (>90 days pending) -> EXPIRED
+      - Signals too old (>90 days pending, and a week past the end of their
+        window) -> EXPIRED
 
     Entry price comes from the payload only when it refers to the scored
     instrument; options rows fall through to the underlying's close
@@ -626,11 +637,11 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
     """
     _ensure_tables(engine)
     now = datetime.now(timezone.utc)
-    today = date.today()
+    today = now.date()
 
     summary: dict[str, Any] = {
         "scored": 0, "correct": 0, "wrong": 0, "expired": 0,
-        "skipped_no_price": 0, "skipped_unpriceable": 0, "skipped_split_basis": 0,
+        "skipped_no_price": 0, "skipped_session_open": 0, "skipped_unpriceable": 0, "skipped_split_basis": 0,
         "skipped_unknown_direction": 0, "skipped_qq_gov_leftover": 0,
     }
 
@@ -641,6 +652,7 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
     split_memo: dict[str, list | None] = {}
 
     def _price(ticker: str, d: date) -> float | None:
+        """Only for dates whose own session has ended: the reader then names that one."""
         key = (ticker, d)
         if key not in price_memo:
             price_memo[key] = _get_price_near_date(engine, ticker, d, as_of=now)
@@ -673,7 +685,7 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
 
             # Determine evaluation window for this source type
             eval_days = EVALUATION_WINDOWS.get(src_type, 7)
-            signal_dt = signal_date if isinstance(signal_date, date) else signal_date.date()
+            signal_dt = signal_date.date() if hasattr(signal_date, "date") else signal_date
 
             # A gov_contracts row the fiscal re-date could not move sits one
             # quarter late (often in the future) and would be scored as the
@@ -686,8 +698,9 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
             if (today - signal_dt).days < eval_days:
                 continue
 
-            # Expire very old signals (>90 days)
-            if (today - signal_dt).days > 90:
+            # Expire very old signals. The last session's close arrives the
+            # evening it ends or later, so a 90-day window needs days beyond 90.
+            if (today - signal_dt).days > max(EXPIRE_AFTER_DAYS, eval_days + CLOSE_GRACE_DAYS):
                 conn.execute(text("""
                     UPDATE signal_sources
                     SET outcome = 'EXPIRED', scored_at = :now
@@ -708,6 +721,15 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
                 summary["skipped_unpriceable"] += 1
                 continue
 
+            # The window ends on one session, whenever this runs. An earlier
+            # close would grade a shorter window, and a grade is final.
+            eval_date = signal_dt + timedelta(days=eval_days)
+            entry_day = session_on_or_before(signal_dt, ticker=ticker) or signal_dt
+            eval_day = session_on_or_before(eval_date, ticker=ticker) or eval_date
+            if not session_has_closed(eval_day, now, ticker=ticker):
+                summary["skipped_session_open"] += 1
+                continue
+
             # Get price at signal time if not stored
             entry_price = _extract_price(signal_value, source_type=src_type)
             own_price = entry_price is not None
@@ -717,10 +739,6 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
                 summary["skipped_no_price"] += 1
                 continue
 
-            # Get current/evaluation price
-            eval_date = signal_dt + timedelta(days=eval_days)
-            if eval_date > today:
-                eval_date = today
             current_price = _price(ticker, eval_date)
             if current_price is None:
                 summary["skipped_no_price"] += 1
@@ -729,8 +747,6 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
             # Both prices are as traded on their own day. Closes either side of a
             # split go onto the entry's shares. A price the signal brought with
             # it may already be on either basis, so across a split it is not graded.
-            entry_day = closed_session_on_or_before(signal_dt, now, ticker=ticker) or signal_dt
-            eval_day = closed_session_on_or_before(eval_date, now, ticker=ticker) or eval_date
             splits = _splits(ticker)
             if splits is None:
                 summary["skipped_split_basis"] += 1
@@ -774,11 +790,11 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
 
     log.info(
         "Signal scoring complete: {s} scored ({c} correct, {w} wrong, {e} expired), "
-        "{sk} skipped (no price), {su} skipped (unpriceable ticker), "
+        "{sk} skipped (no price), {so} waiting for their last session to close, {su} skipped (unpriceable ticker), "
         "{sd} left PENDING (direction unknown), {sb} skipped (split basis)",
         s=summary["scored"], c=summary["correct"], w=summary["wrong"],
         e=summary["expired"], sk=summary["skipped_no_price"],
-        su=summary["skipped_unpriceable"],
+        so=summary["skipped_session_open"], su=summary["skipped_unpriceable"],
         sd=summary["skipped_unknown_direction"], sb=summary["skipped_split_basis"],
     )
     return summary
