@@ -12,22 +12,30 @@ A row is touched only when all of this holds:
 - the old lookup, rebuilt from the stored rows, prices a leg more than ``OPTIONS_MAX_AGE_DAYS`` old;
 - those old prices reproduce the stored return within 0.01 points, so the old price is what graded it;
 - both days have a public ``YF:{ticker}:close`` no more than ``OPTIONS_MAX_AGE_DAYS`` old. The series holds
-  Yahoo's and Tiingo's pulls; a day on which the two differ by more than ``SOURCE_TOLERANCE`` has no close;
+  Yahoo's and Tiingo's pulls; where the two differ by more than ``SOURCE_TOLERANCE`` on a day a leg would use,
+  the stored grade stays (an earlier close does not stand in);
 - no recorded split and no split-sized jump lies between those closes, and a price from the signal itself is on the same basis
   as that day's close.
 Anything else keeps its stored grade and is counted by reason. ``rescore_source_type`` is not used: it
 resets rows to PENDING, and every row over 90 days old would then become EXPIRED.
 
 The new grade uses the scorer's own direction and threshold, and ``scored_at`` becomes the time of the
-regrade, because that is when the new grade became known. The old outcome, return and ``scored_at`` go to
-``--evidence`` (gzip CSV, never overwritten) before anything is written. ``--undo FILE`` puts them back.
-Trust scores are not written here; the next trust cycle recomputes them from the grades.
+regrade, because that is when the new grade became known. Trust scores are not written here; the next trust
+cycle recomputes them from the grades. This corrects past grades; it is no evidence that a signal wins.
 
-Dry run (READ ONLY) unless ``--apply``, which needs ``--expect`` (the number of rows the dry run would
-change) and ``--evidence``. One transaction: a row that changed since the read rolls all of it back.
+Dry run (READ ONLY, one REPEATABLE READ snapshot) unless ``--apply``. Its summary gives ``plan_digest``, the hash
+of ``--fix-live-at`` and of every change with its inputs. ``--apply`` needs that digest in ``--expect``, so it
+writes exactly the reviewed plan or nothing. All in one transaction: a row whose grade or signal (source, ticker,
+date, type, details) changed since the read rolls all of it back.
+
+``--evidence FILE`` (gzip CSV, mode 0600, never overwritten) gets the old and new grades and is on disk before
+anything is written. ``FILE.receipt.json`` holds the database, the time, the hashes and the state: ``writing``,
+then ``committed`` or ``rolled_back``. ``writing`` left behind means the outcome is unknown. ``--undo FILE`` checks
+the receipt, the file's hash and the database, and restores every row, or none if one no longer holds the regrade.
+
 No Schwab row is read. Prints one JSON summary.
-Exit codes: 0 done; 4 wrong count; 5 affected grades newer than ``--fix-live-at`` (the fix is not live);
-6 a row changed since the read, rolled back.
+Exit codes: 0 done; 4 another plan than the reviewed one; 5 affected grades newer than ``--fix-live-at`` (the fix
+is not live); 6 a row changed, rolled back; 7 the undo's receipt, file or database does not match.
 """
 
 from __future__ import annotations
@@ -36,7 +44,9 @@ import argparse
 import bisect
 import csv
 import gzip
+import hashlib
 import importlib.util
+import io
 import json
 import math
 import os
@@ -44,6 +54,7 @@ import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 if __name__ == "__main__" and importlib.util.find_spec("config") is None:
@@ -71,11 +82,13 @@ CLOSE_SOURCES = ("yfinance", "TIINGO")
 SOURCE_TOLERANCE = 0.005
 BATCH = 5_000
 NOT_JUDGED = ("not_affected", "not_trust_evidence", "no_scoring_time")
-FIELDS = ("id", "source_type", "ticker", "signal_date", "old_outcome", "old_return", "old_scored_at",
-          "new_outcome", "new_return", "entry_day", "eval_day")
+FIELDS = ("id", "source_type", "ticker", "signal_date", "signal_hash", "old_outcome", "old_return", "old_scored_at",
+          "new_outcome", "new_return", "entry_day", "entry_price", "eval_day", "eval_price")
+# What the grade was judged on besides the grade itself. JSON, so no session setting changes the text.
+_SIGNAL_HASH = "md5(jsonb_build_array(source_type, source_id, ticker, signal_date, signal_type, signal_value)::text)"
 
-_ROWS_SQL = """
-    SELECT id, source_type, ticker, signal_type, signal_date, signal_value, outcome, outcome_return, scored_at
+_ROWS_SQL = "SELECT " + _SIGNAL_HASH + """ AS signal_hash,
+           id, source_type, ticker, signal_type, signal_date, signal_value, outcome, outcome_return, scored_at
     FROM signal_sources
     WHERE outcome IN ('CORRECT', 'WRONG') AND outcome_return IS NOT NULL AND ticker = :t
     ORDER BY id
@@ -91,6 +104,10 @@ _SPOTS_SQL = (
 _UPDATE_SQL = """
     UPDATE signal_sources SET outcome = :outcome, outcome_return = :ret, scored_at = :at
     WHERE id = :id AND outcome = :was_outcome AND outcome_return = :was_ret AND scored_at = :was_at
+      AND :signal_hash = """ + _SIGNAL_HASH
+_DATABASE_SQL = """
+    SELECT current_database() AS name, 'signal_sources'::regclass::oid::bigint AS table_oid,
+           (SELECT system_identifier::text FROM pg_control_system()) AS cluster
 """
 
 
@@ -101,6 +118,7 @@ class Series:
     days: list[date]
     values: list[float]
     splits: tuple[date, ...] = ()
+    disputed: tuple[date, ...] = ()    # the sources disagree, so the day has no value
 
     def on_or_before(self, day: date) -> tuple[date, float] | None:
         i = bisect.bisect_right(self.days, day)
@@ -109,6 +127,12 @@ class Series:
     def recent(self, day: date) -> tuple[date, float] | None:
         found = self.on_or_before(day)
         return found if found and (day - found[0]).days <= OPTIONS_MAX_AGE_DAYS else None
+
+    def disputed_for(self, day: date) -> bool:
+        """A disputed day is newer than the close ``recent`` would give, and within the age limit."""
+        found = self.recent(day)
+        after = found[0] if found else day - timedelta(days=OPTIONS_MAX_AGE_DAYS + 1)
+        return any(after < d <= day for d in self.disputed)
 
     def split_between(self, start: date, end: date) -> bool:
         return any(start < day <= end for day in self.splits)
@@ -126,6 +150,10 @@ def _day(value: Any) -> date:
 
 def _pct(entry: float, end: float) -> float:
     return (end - entry) / entry * 100.0
+
+
+def _is_price(value: float) -> bool:
+    return math.isfinite(value) and value > 0    # PostgreSQL's ``> 0`` lets NaN through
 
 
 def judge(row: dict[str, Any], spots: Series, closes: Any) -> tuple[str, dict[str, Any] | None]:
@@ -146,14 +174,17 @@ def judge(row: dict[str, Any], spots: Series, closes: Any) -> tuple[str, dict[st
     if not (is_old(old_end, eval_day) or (own is None and is_old(old_entry, signal_day))):
         return "not_affected", None
     stored = float(row["outcome_return"])
-    if old_entry is None or old_end is None or old_entry[1] <= 0 or not math.isfinite(stored) or (
-            abs(_pct(old_entry[1], old_end[1]) - stored) > RETURN_TOLERANCE):
+    if old_entry is None or old_end is None or not math.isfinite(stored) or (
+            not (_is_price(old_entry[1]) and _is_price(old_end[1]))
+            or abs(_pct(old_entry[1], old_end[1]) - stored) > RETURN_TOLERANCE):
         return "old_price_does_not_reproduce_the_grade", None
 
     direction = _infer_signal_direction(row["signal_type"], row["signal_value"])
     if direction == "unknown":
         return "direction_unknown", None
     series = closes()
+    if series.disputed_for(signal_day) or series.disputed_for(eval_day):
+        return "sources_disagree", None
     start, end = series.recent(signal_day), series.recent(eval_day)
     if start is None or end is None:
         return "no_public_close", None
@@ -163,17 +194,20 @@ def judge(row: dict[str, Any], spots: Series, closes: Any) -> tuple[str, dict[st
         return "split_sized_jump", None
     entry = start[1]
     if own is not None:
-        if own <= 0 or max(own, entry) / min(own, entry) > BASIS_RATIO:
+        if not _is_price(own) or max(own, entry) / min(own, entry) > BASIS_RATIO:
             return "signal_price_on_another_basis", None
         entry = own
     move = _pct(entry, end[1])
+    if not math.isfinite(move):
+        return "new_return_not_finite", None
     hit = move > MOVE_THRESHOLD_PCT if direction == "bullish" else move < -MOVE_THRESHOLD_PCT
     return "regrade", {
         "id": row["id"], "source_type": row["source_type"], "ticker": row["ticker"],
-        "signal_date": signal_day.isoformat(), "old_outcome": row["outcome"],
+        "signal_date": signal_day.isoformat(), "signal_hash": row["signal_hash"], "old_outcome": row["outcome"],
         "old_return": str(row["outcome_return"]), "old_scored_at": row["scored_at"].isoformat(),
         "new_outcome": "CORRECT" if hit else "WRONG", "new_return": round(move, 4),
-        "entry_day": (signal_day if own is not None else start[0]).isoformat(), "eval_day": end[0].isoformat(),
+        "entry_day": (signal_day if own is not None else start[0]).isoformat(), "entry_price": entry,
+        "eval_day": end[0].isoformat(), "eval_price": end[1],
     }
 
 
@@ -183,11 +217,18 @@ def _closes(conn: Connection, ticker: str, first: date, last: date) -> Series:
     for source in CLOSE_SOURCES:
         for o in read_window(conn, f"YF:{ticker}:close", source=source,
                              start=first - timedelta(days=OPTIONS_MAX_AGE_DAYS), as_of=last):
-            if o.value and 0 < float(o.value) < math.inf:
+            if o.value is not None and _is_price(float(o.value)):
                 found[_day(o.obs_date)].append(float(o.value))
     days = [d for d in sorted(found) if max(found[d]) / min(found[d]) - 1 <= SOURCE_TOLERANCE]
     splits = tuple(e.effective_date for e in read_splits(conn, ticker))
-    return Series(days, [found[d][0] for d in days], splits)
+    return Series(days, [found[d][0] for d in days], splits, tuple(sorted(set(found) - set(days))))
+
+
+def _digest(changes: list[dict[str, Any]], fix_live_at: datetime) -> str:
+    """The identity of a plan: ``--fix-live-at`` and every change with what it rests on, by id."""
+    lines = [fix_live_at.astimezone(timezone.utc).isoformat()]
+    lines += [json.dumps([str(c[f]) for f in FIELDS]) for c in changes]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
 def plan(conn: Connection, fix_live_at: datetime) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -223,11 +264,12 @@ def plan(conn: Connection, fix_live_at: datetime) -> tuple[list[dict[str, Any]],
                 changes.append(change)
             elif reason not in NOT_JUDGED:
                 kept[reason][row["source_type"]] += 1
+    changes.sort(key=lambda c: c["id"])
     by_type: dict[str, Counter[str]] = defaultdict(Counter)
     for c in changes:
         by_type[c["source_type"]][f"{c['old_outcome']}->{c['new_outcome']}"] += 1
     return changes, {
-        "to_change": len(changes), "affected_after_fix": after_fix, "reasons": dict(reasons),
+        "to_change": len(changes), "plan_digest": _digest(changes, fix_live_at), "affected_after_fix": after_fix, "reasons": dict(reasons),
         "changes_by_type": {k: dict(v) for k, v in sorted(by_type.items())},
         "kept_by_type": {k: dict(v) for k, v in kept.items()},
     }
@@ -235,69 +277,143 @@ def plan(conn: Connection, fix_live_at: datetime) -> tuple[list[dict[str, Any]],
 
 def _write(conn: Connection, rows: list[dict[str, Any]]) -> int:
     """Update every row or raise: each must still hold exactly what was read."""
-    if conn.dialect.name == "postgresql":
-        conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+    conn.execute(text("SET LOCAL lock_timeout = '10s'"))
     done = 0
     for i in range(0, len(rows), BATCH):
         done += conn.execute(text(_UPDATE_SQL), rows[i:i + BATCH]).rowcount
     return done
 
 
-def _apply(engine: Engine, rows: list[dict[str, Any]], summary: dict[str, Any]) -> int:
+def _sync_folder(path: Path) -> None:
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _save_new(path: Path, data: bytes) -> None:
+    """Create ``path`` for its owner only and return once it is on disk. Never replaces a file."""
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    _sync_folder(path)
+
+
+def _evidence_bytes(changes: list[dict[str, Any]]) -> bytes:
+    out = io.StringIO(newline="")
+    writer = csv.DictWriter(out, FIELDS)
+    writer.writeheader()
+    writer.writerows(changes)
+    return gzip.compress(out.getvalue().encode())
+
+
+def _receipt_path(evidence: str) -> Path:
+    return Path(evidence + ".receipt.json")
+
+
+def _set_state(evidence: str, receipt: dict[str, Any], state: str) -> None:
+    """Swap in the receipt with its new state, whole or not at all."""
+    receipt["state"] = state
+    receipt[f"{state}_at"] = datetime.now(timezone.utc).isoformat()
+    path = _receipt_path(evidence)
+    part = path.with_name(f"{path.name}.{os.getpid()}.part")
+    _save_new(part, json.dumps(receipt, indent=1).encode())
+    os.replace(part, path)
+    _sync_folder(path)
+
+
+def _database(conn: Connection) -> dict[str, Any]:
+    return dict(conn.execute(text(_DATABASE_SQL)).one()._mapping)
+
+
+def _apply(engine: Engine, rows: list[dict[str, Any]], summary: dict[str, Any], evidence: str,
+           receipt: dict[str, Any], done_state: str, undone_state: str) -> int:
+    """Write all rows in one transaction and record in the receipt how it ended."""
     with engine.connect() as conn:
-        done = _write(conn, rows)
+        try:
+            if _database(conn) != receipt["database"]:
+                raise RuntimeError("connected to another database than the one that was read")
+            done = _write(conn, rows)
+        except BaseException:
+            conn.rollback()
+            _set_state(evidence, receipt, undone_state)
+            raise
         if done != len(rows):
             conn.rollback()
+            _set_state(evidence, receipt, undone_state)
             summary["refused"] = f"{done} of {len(rows)} rows still held what was read; rolled back"
             return 6
-        conn.commit()
+        conn.commit()    # if this raises, the outcome is unknown and the receipt keeps its last state
+    _set_state(evidence, receipt, done_state)
     summary["written"] = done
     return 0
 
 
-def run(engine: Engine, *, fix_live_at: datetime, apply: bool = False, expect: int | None = None,
+def run(engine: Engine, *, fix_live_at: datetime, apply: bool = False, expect: str | None = None,
         evidence: str | None = None) -> tuple[dict[str, Any], int]:
+    """Plan the regrade, and write it if ``apply`` and ``expect`` is this plan's digest."""
+    if apply and evidence is None:
+        raise ValueError("--apply needs --evidence")
     with engine.connect() as conn:
-        if conn.dialect.name == "postgresql":
-            conn.execute(text("SET TRANSACTION READ ONLY"))
-            # Some close series hold many stored pulls of each day: 24 s was measured for one name.
-            conn.execute(text("SET LOCAL statement_timeout = '300s'"))
+        conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        # Some close series hold many stored pulls of each day: 24 s was measured for one name.
+        conn.execute(text("SET LOCAL statement_timeout = '300s'"))
+        database = _database(conn)
         changes, summary = plan(conn, fix_live_at)
         conn.rollback()
     if evidence:
-        with gzip.open(evidence, "xt", encoding="utf-8", newline="") as fh:
-            writer = csv.DictWriter(fh, FIELDS)
-            writer.writeheader()
-            writer.writerows(changes)
+        data = _evidence_bytes(changes)
+        _save_new(Path(evidence), data)
+        summary["evidence_sha256"] = hashlib.sha256(data).hexdigest()
     if summary["affected_after_fix"]:
         summary["refused"] = "grades newer than --fix-live-at still rest on an old price; nothing written"
         return summary, 5
     if not apply:
         return summary, 0
-    if evidence is None:
-        raise ValueError("--apply needs --evidence")
-    if expect != len(changes):
-        summary["refused"] = f"{len(changes)} rows to change, expected {expect}; nothing written"
+    if expect != summary["plan_digest"]:
+        summary["refused"] = "this is not the plan given in --expect; nothing written"
         return summary, 4
     at = datetime.now(timezone.utc)
     summary["regraded_at"] = at.isoformat()
+    receipt = {
+        "state": "writing", "database": database, "regraded_at": at.isoformat(), "fix_live_at": fix_live_at.isoformat(),
+        "plan_digest": summary["plan_digest"], "evidence_sha256": summary["evidence_sha256"], "rows": len(changes),
+    }
+    _save_new(_receipt_path(str(evidence)), json.dumps(receipt, indent=1).encode())
     return summary, _apply(engine, [{
-        "id": c["id"], "outcome": c["new_outcome"], "ret": c["new_return"], "at": at,
+        "id": c["id"], "signal_hash": c["signal_hash"], "outcome": c["new_outcome"], "ret": c["new_return"], "at": at,
         "was_outcome": c["old_outcome"], "was_ret": c["old_return"],
         "was_at": datetime.fromisoformat(c["old_scored_at"]),
-    } for c in changes], summary)
+    } for c in changes], summary, str(evidence), receipt, "committed", "rolled_back")
 
 
-def undo(engine: Engine, evidence: str, regraded_at: datetime) -> tuple[dict[str, Any], int]:
-    """Put the old grades back, only where the regrade of ``regraded_at`` still stands."""
-    with gzip.open(evidence, "rt", encoding="utf-8", newline="") as fh:
-        saved = list(csv.DictReader(fh))
-    summary: dict[str, Any] = {"to_restore": len(saved)}
+def undo(engine: Engine, evidence: str) -> tuple[dict[str, Any], int]:
+    """Put every old grade back, or none: each row must still hold exactly what the regrade wrote."""
+    receipt = json.loads(_receipt_path(evidence).read_text())
+    data = Path(evidence).read_bytes()
+    summary: dict[str, Any] = {"to_restore": receipt["rows"], "receipt_state": receipt["state"]}
+    with engine.connect() as conn:
+        database = _database(conn)
+    saved = []
+    if receipt["state"] not in ("committed", "writing"):    # "writing": the row checks below settle it
+        summary["refused"] = f"the receipt says {receipt['state']}; nothing to undo"
+    elif hashlib.sha256(data).hexdigest() != receipt["evidence_sha256"]:
+        summary["refused"] = "the saved grades are not the file this regrade wrote"
+    elif database != receipt["database"]:
+        summary["refused"] = "this is not the database that was regraded"
+    else:
+        saved = list(csv.DictReader(io.StringIO(gzip.decompress(data).decode(), newline="")))
+        if len(saved) != receipt["rows"]:
+            summary["refused"] = "the saved grades and the receipt differ in number"
+    if "refused" in summary:
+        return summary, 7
     return summary, _apply(engine, [{
-        "id": int(c["id"]), "outcome": c["old_outcome"], "ret": c["old_return"],
+        "id": int(c["id"]), "signal_hash": c["signal_hash"], "outcome": c["old_outcome"], "ret": c["old_return"],
         "at": datetime.fromisoformat(c["old_scored_at"]), "was_outcome": c["new_outcome"],
-        "was_ret": c["new_return"], "was_at": regraded_at,
-    } for c in saved], summary)
+        "was_ret": c["new_return"], "was_at": datetime.fromisoformat(receipt["regraded_at"]),
+    } for c in saved], summary, evidence, receipt, "undone", receipt["state"])
 
 
 def _instant(raw: str) -> datetime:
@@ -312,16 +428,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fix-live-at", type=_instant, help="when #1985 went live on the host that scores")
     parser.add_argument("--evidence", help="new gzip CSV file for the old and new grades")
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--expect", type=int)
+    parser.add_argument("--expect", metavar="DIGEST", help="plan_digest of the reviewed dry run")
     parser.add_argument("--undo", metavar="FILE", help="restore the old grades saved in FILE")
-    parser.add_argument("--regraded-at", type=_instant, help="with --undo: regraded_at from the summary")
     args = parser.parse_args(argv)
     from db import get_engine
 
     if args.undo:
-        if args.regraded_at is None:
-            parser.error("--undo needs --regraded-at")
-        summary, code = undo(get_engine(), args.undo, args.regraded_at)
+        summary, code = undo(get_engine(), args.undo)
     else:
         if args.fix_live_at is None:
             parser.error("--fix-live-at is required")

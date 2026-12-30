@@ -14,6 +14,10 @@
   any series held from two sources and would have skipped 85,736 rows.
 - Kept as stored: 10,412 rows with no known direction, 1,110 with no public close, 912 the old price does not reproduce,
   300 for a split, a jump or another price basis.
+- After Codex's review of 9d03e624: the plan is read from one snapshot and approved by its hash, not its count; a row
+  whose signal changed is refused; evidence and receipt are private, flushed to disk and hashed; undo checks them and the
+  database; NaN prices reproduce nothing; a day the two sources dispute keeps the stored grade. Unknown directions stay
+  a separate count.
 - Left: run it once after #1985 is live in the release grid-hermes runs, right after a "Trust Scoring Cycle Complete"
-  line. `--fix-live-at` is when grid-hermes started on that release. Dry run first, then `--apply` with its count.
+  line. `--fix-live-at` is when grid-hermes started on that release. Dry run first, then `--apply --expect <its plan_digest>`.
   Evidence file under `/data/grid_v4/backups/`. Record the exact time here and tell the winners study.

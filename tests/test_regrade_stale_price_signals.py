@@ -7,6 +7,8 @@ PostgreSQL contract" step, which fails on a skip.
 from __future__ import annotations
 
 import gzip
+import json
+import os
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -47,6 +49,18 @@ def _rows(engine) -> dict[int, tuple]:
             "SELECT id, outcome, outcome_return, scored_at FROM signal_sources ORDER BY id"))}
 
 
+def _digest(engine) -> str:
+    return regrade.run(engine, fix_live_at=FIXED)[0]["plan_digest"]
+
+
+def _apply(engine, path, expect: str | None = None):
+    return regrade.run(engine, fix_live_at=FIXED, apply=True, expect=expect or _digest(engine), evidence=str(path))
+
+
+def _state(path) -> str:
+    return json.loads(regrade._receipt_path(str(path)).read_text())["state"]
+
+
 def test_apply_changes_the_affected_grade_and_undo_restores_it(graded, tmp_path) -> None:
     _add(graded, 1)
     _add(graded, 2, value='{"direction": "PUT"}')
@@ -54,17 +68,21 @@ def test_apply_changes_the_affected_grade_and_undo_restores_it(graded, tmp_path)
 
     summary, code = regrade.run(graded, fix_live_at=FIXED)
     assert (code, summary["to_change"]) == (0, 2) and _rows(graded) == before
-    summary, code = regrade.run(graded, fix_live_at=FIXED, apply=True, expect=2, evidence=saved)
+    summary, code = _apply(graded, saved, summary["plan_digest"])
     assert (code, summary["written"]) == (0, 2)
     after = _rows(graded)
     assert after[1][:2] == ("CORRECT", 4.2) and after[2][:2] == ("WRONG", 4.2)   # 500 to 521
     with gzip.open(saved, "rt") as fh:
         assert "WRONG,0" in fh.read()
+    assert _state(saved) == "committed"
+    for path in (saved, regrade._receipt_path(saved)):
+        assert os.stat(path).st_mode & 0o777 == 0o600
 
     # A second run finds nothing left to change.
     assert regrade.run(graded, fix_live_at=FIXED)[0]["to_change"] == 0
-    summary, code = regrade.undo(graded, saved, datetime.fromisoformat(summary["regraded_at"]))
-    assert code == 0 and _rows(graded) == before
+    summary, code = regrade.undo(graded, saved)
+    assert code == 0 and _rows(graded) == before and _state(saved) == "undone"
+    assert regrade.undo(graded, saved)[1] == 7
 
 
 @pytest.mark.parametrize(("change", "reason"), [
@@ -78,11 +96,24 @@ def test_apply_changes_the_affected_grade_and_undo_restores_it(graded, tmp_path)
     ({"day": SIGNAL_DAY + timedelta(days=60)}, "no_public_close"),
     ({"at": None}, "no_scoring_time"),
     ({"ret": "NaN"}, "old_price_does_not_reproduce_the_grade"),
+    ({"source": "insider", "value": '{"direction": "buy", "price": "NaN"}'}, None),
 ])
 def test_each_row_is_judged_on_its_evidence(graded, change, reason) -> None:
     _add(graded, 1, **change)
     summary, code = regrade.run(graded, fix_live_at=FIXED)
-    assert code == 0 and summary["reasons"] == {reason: 1}
+    assert code == 0
+    if reason is None:
+        assert summary["to_change"] == 0
+    else:
+        assert summary["reasons"] == {reason: 1}
+
+
+def test_an_old_price_that_is_not_a_number_reproduces_nothing(graded) -> None:
+    """PostgreSQL sorts NaN above every number, so ``spot_price > 0`` lets it through."""
+    _add(graded, 1)
+    with graded.begin() as conn:
+        conn.execute(text("UPDATE options_daily_signals SET spot_price = 'NaN'"))
+    assert regrade.run(graded, fix_live_at=FIXED)[0]["reasons"] == {"old_price_does_not_reproduce_the_grade": 1}
 
 
 def test_a_split_between_the_closes_keeps_the_stored_grade(graded) -> None:
@@ -101,18 +132,17 @@ def test_a_recorded_split_too_small_to_look_like_one_keeps_the_stored_grade(grad
     assert regrade.run(graded, fix_live_at=FIXED)[0]["reasons"] == {"recorded_split": 1}
 
 
-@pytest.mark.parametrize(("factor", "reason", "eval_offset"), [
-    (1.0005, "regrade", 7),     # both sources report the session: agreement is enough
-    (1.02, "regrade", 6),       # they disagree on the last day: the day before stands in
+@pytest.mark.parametrize(("offset", "factor", "reason"), [
+    (7, 1.0005, "regrade"),             # both sources report the session: agreement is enough
+    (7, 1.02, "sources_disagree"),      # the day before must not stand in for the last day
+    (0, 1.02, "sources_disagree"),
+    (3, 1.02, "regrade"),               # neither leg uses that day
 ])
-def test_closes_held_from_two_sources(graded, tmp_path, factor, reason, eval_offset) -> None:
+def test_closes_held_from_two_sources(graded, offset, factor, reason) -> None:
     _add(graded, 1)
     with graded.begin() as conn:
-        _close(conn, "YF:SPY:close", "TIINGO", SIGNAL_DAY + timedelta(days=7), 521.0 * factor)
-    path = str(tmp_path / "e.gz")
-    assert regrade.run(graded, fix_live_at=FIXED, evidence=path)[0]["reasons"] == {reason: 1}
-    with gzip.open(path, "rt") as fh:
-        assert fh.read().strip().endswith((SIGNAL_DAY + timedelta(days=eval_offset)).isoformat())
+        _close(conn, "YF:SPY:close", "TIINGO", SIGNAL_DAY + timedelta(days=offset), (500.0 + 3 * offset) * factor)
+    assert regrade.run(graded, fix_live_at=FIXED)[0]["reasons"] == {reason: 1}
 
 
 def test_a_day_only_tiingo_holds_is_used(graded) -> None:
@@ -126,25 +156,104 @@ def test_nothing_is_written_while_new_grades_still_use_an_old_price(graded, tmp_
     _add(graded, 1)
     _add(graded, 2, at=FIXED + timedelta(hours=1))
     before = _rows(graded)
-    summary, code = regrade.run(graded, fix_live_at=FIXED, apply=True, expect=1, evidence=str(tmp_path / "a.gz"))
+    summary, code = _apply(graded, tmp_path / "a.gz")
     assert (code, summary["affected_after_fix"]) == (5, 1) and _rows(graded) == before
 
 
-def test_a_wrong_count_or_a_changed_row_writes_nothing(graded, tmp_path, monkeypatch) -> None:
+def test_another_plan_of_the_same_size_writes_nothing(graded, tmp_path) -> None:
     _add(graded, 1)
-    _add(graded, 2, value='{"direction": "PUT"}')
+    reviewed = _digest(graded)
+    with graded.begin() as conn:
+        conn.execute(text("UPDATE signal_sources SET id = 2"))
     before = _rows(graded)
-    assert regrade.run(graded, fix_live_at=FIXED, apply=True, expect=9, evidence=str(tmp_path / "a.gz"))[1] == 4
-    assert _rows(graded) == before
+    summary, code = _apply(graded, tmp_path / "a.gz", reviewed)
+    assert (code, summary["to_change"]) == (4, 1) and _rows(graded) == before
+    later = FIXED + timedelta(hours=1)
+    assert regrade.run(graded, fix_live_at=later)[0]["plan_digest"] != _digest(graded)
 
+
+@pytest.mark.parametrize("change", [
+    "outcome_return = 7", "signal_value = '{\"direction\": \"PUT\"}'", "ticker = 'QQQ'", "signal_type = 'OTHER'",
+    "signal_date = signal_date - 1", "source_type = 'insider'", "source_id = 'other'",
+])
+def test_a_row_that_changes_after_the_read_rolls_everything_back(graded, tmp_path, monkeypatch, change) -> None:
+    _add(graded, 1)
+    _add(graded, 2)
     real = regrade._write
 
     def raced(conn, rows):
-        return real(conn, [{**rows[0], "was_ret": "7"}, *rows[1:]])
+        with graded.begin() as other:
+            other.execute(text("UPDATE signal_sources SET " + change + " WHERE id = 2"))
+        return real(conn, rows)
 
     monkeypatch.setattr(regrade, "_write", raced)
-    assert regrade.run(graded, fix_live_at=FIXED, apply=True, expect=2, evidence=str(tmp_path / "b.gz"))[1] == 6
-    assert _rows(graded) == before
+    before = _rows(graded)[1]
+    assert _apply(graded, tmp_path / "b.gz")[1] == 6
+    assert _rows(graded)[1] == before and _state(tmp_path / "b.gz") == "rolled_back"
+    assert regrade.undo(graded, str(tmp_path / "b.gz"))[1] == 7
+
+
+def test_a_failed_write_is_recorded_and_changes_nothing(graded, tmp_path, monkeypatch) -> None:
+    _add(graded, 1)
+    before, real = _rows(graded), regrade._write
+
+    def broken(conn, rows):
+        real(conn, rows)
+        raise OSError("connection lost")
+
+    monkeypatch.setattr(regrade, "_write", broken)
+    with pytest.raises(OSError):
+        _apply(graded, tmp_path / "b.gz")
+    assert _rows(graded) == before and _state(tmp_path / "b.gz") == "rolled_back"
+
+
+@pytest.mark.parametrize("failing", [1, 2])    # the evidence, then the receipt
+def test_nothing_is_written_when_the_old_grades_cannot_be_saved(graded, tmp_path, monkeypatch, failing) -> None:
+    _add(graded, 1)
+    before, digest, real, calls = _rows(graded), _digest(graded), regrade._save_new, []
+
+    def full(path, data):
+        calls.append(path)
+        if len(calls) == failing:
+            raise OSError("no space left on device")
+        real(path, data)
+
+    monkeypatch.setattr(regrade, "_save_new", full)
+    with pytest.raises(OSError):
+        _apply(graded, tmp_path / "b.gz", digest)
+    assert len(calls) == failing and _rows(graded) == before
+
+
+def test_undo_refuses_a_changed_file_another_database_or_a_changed_row(graded, tmp_path) -> None:
+    _add(graded, 1)
+    _add(graded, 2)
+    path = tmp_path / "b.gz"
+    assert _apply(graded, path)[1] == 0
+    after, saved, receipt = _rows(graded), path.read_bytes(), regrade._receipt_path(str(path))
+    path.write_bytes(saved + b"x")
+    assert regrade.undo(graded, str(path))[1] == 7
+    path.write_bytes(saved)
+    good = receipt.read_text()
+    receipt.write_text(good.replace('"cluster": "', '"cluster": "9'))
+    assert regrade.undo(graded, str(path))[1] == 7
+    receipt.write_text(good)
+    assert _rows(graded) == after
+
+    with graded.begin() as conn:
+        conn.execute(text("UPDATE signal_sources SET signal_value = '{}' WHERE id = 2"))
+    assert regrade.undo(graded, str(path))[1] == 6
+    assert _rows(graded) == after and _state(path) == "committed"
+
+
+def test_undo_settles_a_regrade_whose_end_was_not_recorded(graded, tmp_path, monkeypatch) -> None:
+    """The process died after the commit: the receipt still says "writing"."""
+    _add(graded, 1)
+    before, path = _rows(graded), tmp_path / "b.gz"
+    with monkeypatch.context() as patch:
+        patch.setattr(regrade, "_set_state", lambda *_: None)
+        assert _apply(graded, path)[1] == 0
+    assert _state(path) == "writing" and _rows(graded) != before
+    assert regrade.undo(graded, str(path))[1] == 0 and _rows(graded) == before
 
 
 def test_saved_grades_are_never_overwritten(graded, tmp_path) -> None:
@@ -152,7 +261,7 @@ def test_saved_grades_are_never_overwritten(graded, tmp_path) -> None:
     path = tmp_path / "old.csv.gz"
     path.write_bytes(b"kept")
     with pytest.raises(FileExistsError):
-        regrade.run(graded, fix_live_at=FIXED, apply=True, expect=1, evidence=str(path))
+        _apply(graded, path)
     assert path.read_bytes() == b"kept" and _rows(graded)[1][0] == "WRONG"
 
 
