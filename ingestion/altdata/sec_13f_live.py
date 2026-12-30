@@ -44,6 +44,14 @@ copied to ``institutional_holdings_replaced`` first, in the transaction that
 writes the restated quarter. When it is not certain that the restatement drops
 a row, the whole stored quarter stays as it is and is reported as withheld.
 
+A stored row that an amendment changes is copied to the same table first, as it
+was. The changed row gets the time of the write as its ``created_at``: GRID did
+not hold that version before. A row that stays the same keeps both. The
+replacement of stored quarters (``replace_13f_holdings.py``) does the same.
+
+Zero shares and a zero value are stored as 0. NULL means the filing does not say,
+or that the unit of its values is not settled.
+
 The writer uses ``source='sec_13f_live'`` so rows produced here can be
 distinguished from the hand-curated bootstrap rows
 (``source='sec_13f_curated'``).
@@ -68,6 +76,7 @@ from datetime import datetime as _datetime
 from datetime import timezone
 from itertools import chain
 from typing import Any, Iterable, Iterator
+from uuid import uuid4
 
 import requests
 from loguru import logger as log
@@ -425,7 +434,8 @@ _UPSERT_SQL = text(
         shares_held = EXCLUDED.shares_held,
         value_usd   = EXCLUDED.value_usd,
         cusip       = EXCLUDED.cusip,
-        filed_date  = EXCLUDED.filed_date
+        filed_date  = EXCLUDED.filed_date,
+        created_at  = COALESCE(:changed_at, institutional_holdings.created_at)
     WHERE institutional_holdings.cik = EXCLUDED.cik
       AND institutional_holdings.source = 'sec_13f_live'
     """
@@ -484,23 +494,23 @@ _STORED_FILED_DATE_SQL = text(
     """
 )
 _STORED_ROWS = """
-    SELECT id, ticker, cusip, filed_date FROM institutional_holdings
+    SELECT id, ticker, cusip, shares_held, value_usd, filed_date FROM institutional_holdings
     WHERE cik = :cik AND report_date = :report_date AND source = 'sec_13f_live'
     ORDER BY id
     """
 _STORED_ROWS_SQL, _STORED_ROWS_LOCKED_SQL = text(_STORED_ROWS), text(_STORED_ROWS + " FOR UPDATE")
 
-# Removing one row a restatement dropped. The copy is made from the stored row
-# itself, and the delete finds nothing to delete unless that copy is there. Both
-# name the filer, the quarter and the source again beside the id.
+# Archiving one row before it is deleted or changed. The copy is made from the
+# stored row itself, and the delete finds nothing to delete unless that copy is
+# there. Both name the filer, the quarter and the source again beside the id.
 # ``people_events_pipeline/readonly.py`` recognises these copies by the prefix.
-REMOVAL_RUN_PREFIX: str = "13f-live-"
-_ARCHIVE_REMOVED_SQL = text(
+LIVE_RUN_PREFIX: str = "13f-live-"
+_ARCHIVE_ROW_SQL = text(
     """
     INSERT INTO institutional_holdings_replaced
         (run_id, row_id, change, cik, report_date, holder_name, ticker, cusip,
          shares_held, value_usd, filed_date, source, created_at, replaced_at)
-    SELECT :run_id, id, 'deleted', cik, report_date, holder_name, ticker, cusip,
+    SELECT :run_id, id, :change, cik, report_date, holder_name, ticker, cusip,
            shares_held, value_usd, filed_date, source, created_at, :replaced_at
     FROM institutional_holdings
     WHERE id = :id AND cik = :cik AND report_date = :report_date AND source = 'sec_13f_live'
@@ -546,11 +556,13 @@ class QuarterWrite:
     Attributes:
         rows: Rows upserted.
         removed: Tickers whose stored row was archived and deleted.
+        changed: Stored rows archived and overwritten with other content.
         kept: Why nothing was written and the stored rows stay, if so.
     """
 
     rows: int = 0
     removed: tuple[str, ...] = ()
+    changed: int = 0
     kept: str | None = None
 
 
@@ -598,6 +610,7 @@ class FilerResult:
     option_lines: int = 0
     unpriced: list[str] = field(default_factory=list)
     rows_removed: int = 0
+    rows_changed: int = 0
     removed: list[str] = field(default_factory=list)
 
 
@@ -938,20 +951,34 @@ class SEC13FLiveIngestor:
         return gone
 
     @staticmethod
-    def _remove_rows(conn: Connection, filer: Filer, filing: LatestFiling, rows: list[dict[str, Any]]) -> None:
-        """Copy ``rows`` to the archive and delete them, inside the caller's transaction.
+    def _archive_row(conn: Connection, row: dict[str, Any], change: str, key: dict[str, Any], now: _datetime) -> None:
+        """Copy one stored row to the archive as it is, inside the caller's transaction.
+
+        Raises:
+            RuntimeError: the row was not copied exactly once.
+        """
+        if conn.execute(_ARCHIVE_ROW_SQL, {**key, "id": row["id"], "change": change, "replaced_at": now}).rowcount != 1:
+            raise RuntimeError(f"{row['ticker']} of {key['cik']} {key['report_date']} was not archived")
+
+    @classmethod
+    def _remove_rows(cls, conn: Connection, rows: list[dict[str, Any]], key: dict[str, Any], now: _datetime) -> None:
+        """Archive ``rows`` and delete them, inside the caller's transaction.
 
         Raises:
             RuntimeError: a row was not copied, or not deleted, exactly once.
         """
-        now = _datetime.now(timezone.utc)
-        run_id = f"{REMOVAL_RUN_PREFIX}{filing.accession}-{now:%Y%m%dT%H%M%SZ}"
         for row in rows:
-            key = {"id": row["id"], "cik": filer.cik, "report_date": filing.report_date, "run_id": run_id}
-            if conn.execute(_ARCHIVE_REMOVED_SQL, {**key, "replaced_at": now}).rowcount != 1:
-                raise RuntimeError(f"{row['ticker']} of {filer.cik} {filing.report_date} was not archived")
-            if conn.execute(_DELETE_ARCHIVED_SQL, key).rowcount != 1:
-                raise RuntimeError(f"{row['ticker']} of {filer.cik} {filing.report_date} was not deleted")
+            cls._archive_row(conn, row, "deleted", key, now)
+            if conn.execute(_DELETE_ARCHIVED_SQL, {**key, "id": row["id"]}).rowcount != 1:
+                raise RuntimeError(f"{row['ticker']} of {key['cik']} {key['report_date']} was not deleted")
+
+    @staticmethod
+    def _is_changed(row: dict[str, Any], bucket: dict[str, Any], filed_date: date) -> bool:
+        """Whether writing ``bucket`` over the stored ``row`` changes anything a filing states."""
+        return (
+            (row["cusip"], row["shares_held"], row["value_usd"], _flows_13f._parse_13f_date(row["filed_date"]))
+            != (bucket["cusip"], bucket["shares"], bucket["value_usd"], filed_date)
+        )
 
     def _process_filer(self, filer: Filer, verbose: bool = False) -> FilerResult:
         """Process a single filer end-to-end.
@@ -1007,6 +1034,7 @@ class SEC13FLiveIngestor:
         unpriced: list[str] = []
         removed: list[str] = []
         rows_removed = 0
+        rows_changed = 0
         covers: dict[str, tuple[str | None, str, date | None]] = {}
         last_filing = filings[0]
         reader = _FilingReader()
@@ -1088,6 +1116,7 @@ class SEC13FLiveIngestor:
                 continue
 
             written = write.rows
+            rows_changed += write.changed
             if write.removed:
                 rows_removed += len(write.removed)
                 removed.append(
@@ -1124,6 +1153,7 @@ class SEC13FLiveIngestor:
             option_lines=option_lines,
             unpriced=unpriced,
             rows_removed=rows_removed,
+            rows_changed=rows_changed,
             removed=removed,
         )
 
@@ -1140,7 +1170,8 @@ class SEC13FLiveIngestor:
         without. What is stored is read under the quarter's lock, so rows that
         another writer put there meanwhile are seen. A stored row that is not in
         ``matched`` is archived and deleted when ``_rows_to_remove`` says the
-        filing dropped it. Otherwise nothing is written. Nothing is written
+        filing dropped it. Otherwise nothing is written. A stored row whose
+        content changes is archived before it is overwritten. Nothing is written
         either when a row of another filer or source holds a key it needs.
 
         Raises:
@@ -1171,19 +1202,12 @@ class SEC13FLiveIngestor:
         agg: dict[str, dict[str, Any]] = {}
         for pos, ticker in matched:
             bucket = agg.setdefault(
-                ticker,
-                {
-                    "ticker": ticker,
-                    "cusip": pos.get("cusip"),
-                    "shares": 0,
-                    "value_usd": 0,
-                },
-            )
-            bucket["shares"] += int(pos.get("shares") or 0)
-            if pos.get("value") is None or bucket["value_usd"] is None:
-                bucket["value_usd"] = None      # a sum with an unknown part is unknown
-            else:
-                bucket["value_usd"] += int(pos["value"])
+                ticker, {"ticker": ticker, "cusip": pos.get("cusip"), "shares": 0, "value_usd": 0})
+            for column, stated in (("shares", pos.get("shares")), ("value_usd", pos.get("value"))):
+                if stated is None or bucket[column] is None:
+                    bucket[column] = None       # a sum with an unknown part is unknown
+                else:
+                    bucket[column] += int(stated)
 
         rows_written = 0
         with self._engine.begin() as conn:
@@ -1221,10 +1245,19 @@ class SEC13FLiveIngestor:
             if isinstance(gone, str):
                 return QuarterWrite(kept=gone)
             removed = tuple(sorted(row["ticker"] for row in gone))
+            changed = {
+                row["ticker"]: row for row in stored
+                if row["ticker"] in agg and self._is_changed(row, agg[row["ticker"]], filing.filing_date)
+            }
             if self._dry_run:
-                return QuarterWrite(rows=len(agg), removed=removed)
-            if gone:
-                self._remove_rows(conn, filer, filing, gone)
+                return QuarterWrite(rows=len(agg), removed=removed, changed=len(changed))
+            now = _datetime.now(timezone.utc)
+            # One id for the whole write, and never another write's: the archive's key is this id and the row's, and
+            # two writes of a filing can fall in one second.
+            run = {**key, "run_id": f"{LIVE_RUN_PREFIX}{filing.accession}-{now:%Y%m%dT%H%M%SZ}-{uuid4().hex}"}
+            self._remove_rows(conn, gone, run, now)
+            for row in changed.values():
+                self._archive_row(conn, row, "updated", run, now)
             for bucket in agg.values():
                 upserted = conn.execute(
                     _UPSERT_SQL,
@@ -1233,10 +1266,11 @@ class SEC13FLiveIngestor:
                         "holder": filer.display_name,
                         "ticker": bucket["ticker"],
                         "cusip": bucket["cusip"],
-                        "shares": bucket["shares"] or None,
-                        "value_usd": bucket["value_usd"] or None,
+                        "shares": bucket["shares"],
+                        "value_usd": bucket["value_usd"],
                         "report_date": filing.report_date,
                         "filed_date": filing.filing_date,
+                        "changed_at": now if bucket["ticker"] in changed else None,
                     },
                 )
                 if upserted.rowcount != 1:
@@ -1249,7 +1283,7 @@ class SEC13FLiveIngestor:
                 "13F CIK={c}: report={r} restated by {a}, {n} rows archived and deleted ({t})",
                 c=filer.cik, r=filing.report_date, a=filing.accession, n=len(removed), t=_named(removed),
             )
-        return QuarterWrite(rows=rows_written, removed=removed)
+        return QuarterWrite(rows=rows_written, removed=removed, changed=len(changed))
 
 
 # ── Scheduler entry point ────────────────────────────────────────────────────
@@ -1277,6 +1311,7 @@ def run(engine: Engine | None = None, **kwargs: Any) -> dict[str, Any]:
         "filers_total": len(results),
         "rows_written": sum(r.rows_written for r in results),
         "rows_removed": sum(r.rows_removed for r in results),
+        "rows_changed": sum(r.rows_changed for r in results),
         "positions_total": sum(r.positions_total for r in results),
         "positions_matched": sum(r.positions_matched for r in results),
         "option_lines_not_stored": sum(r.option_lines for r in results),

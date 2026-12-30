@@ -13,11 +13,12 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 
 from ingestion.altdata import institutional_flows as flows
 from ingestion.altdata import sec_13f_live as live
 from tests import thirteenf_holdings_support as s
+from tests.test_replace_13f_holdings import sqlite_engine
 
 FILER = live.Filer("fixture_alpha", s.CIK_ALPHA, s.ALPHA)
 REPORT, FILED = s.quarter_dates(0)
@@ -28,14 +29,8 @@ ROOT = {s.ROOT_CUSIP: ("ROOT HOLDINGS INC", 260_000, 2_000)}
 
 
 @pytest.fixture()
-def engine():
-    eng = create_engine("sqlite:///:memory:")
-    with eng.begin() as conn:
-        conn.execute(text(
-            "CREATE TABLE institutional_holdings (id INTEGER PRIMARY KEY AUTOINCREMENT, cik TEXT, "
-            "holder_name TEXT, ticker TEXT, cusip TEXT, shares_held INTEGER, value_usd INTEGER, "
-            "report_date DATE, filed_date DATE, source TEXT, UNIQUE (holder_name, ticker, report_date))"))
-    return eng
+def engine(monkeypatch):
+    return sqlite_engine(monkeypatch)
 
 
 @pytest.fixture()
@@ -113,12 +108,39 @@ def test_one_filing_of_an_amended_quarter_can_have_values_and_the_other_not(engi
     assert {row[:2] for row in stored.values()} == {(1_000, None)}
 
 
-def test_a_position_on_both_filings_is_not_merged_when_one_has_no_value(engine, edgar):
+def _contradicted_book(edgar) -> tuple[dict, live.CusipTickerMap]:
+    """An original whose value per share contradicts its date, so its rows have no value."""
     book = {f"FXBOOK{i:03d}": (f"BOOK {i} CORP", 40 + i, 1_000) for i in range(12)}
     edgar.filings[s.CIK_ALPHA].clear()
     edgar.add(s.CIK_ALPHA, s.Filing("A-0", FILED, REPORT, book))
-    _amend(edgar, "A-0N", {"FXBOOK000": ("BOOK 0 CORP", 40_000, 1_000)}, "NEW HOLDINGS")
-    result = _run(engine)
+    cusips = live.CusipTickerMap(data_dirs=[])
+    cusips._map = {c: c[2:] for c in (*book, "FXMORE001")}
+    return book, cusips
+
+
+@pytest.mark.parametrize("supplement", [
+    {"FXBOOK000": ("BOOK 0 CORP", 40, 1_000)},                                              # as contradicted as the original
+    {"FXBOOK000": ("BOOK 0 CORP", 40, 1_000), "FXMORE001": ("MORE CORP", 90_000, 1_000)},   # settled in dollars
+])
+def test_a_contradicted_position_listed_again_counts_once(engine, edgar, supplement):
+    """There are no dollars to compare; the two filings print the same number for the same shares."""
+    _book, cusips = _contradicted_book(edgar)
+    _amend(edgar, "A-0N", supplement, "NEW HOLDINGS")
+    (result,) = live.SEC13FLiveIngestor(engine=engine, cusip_map=cusips).run(filers=[FILER])
+    assert (result.status, result.withheld) == ("ok", [])
+    stored = _stored(engine)
+    assert len(stored) == 12 + ("FXMORE001" in supplement)
+    assert stored["BOOK000"][:2] == (1_000, None)
+
+
+@pytest.mark.parametrize("again", [
+    ("BOOK 0 CORP", 40_000, 1_000),     # 1,000 times the number: the same in another unit, or not
+    ("BOOK 0 CORP", 40, 1_001),
+])
+def test_a_contradicted_position_listed_differently_withholds_the_quarter(engine, edgar, again):
+    _book, cusips = _contradicted_book(edgar)
+    _amend(edgar, "A-0N", {"FXBOOK000": again}, "NEW HOLDINGS")
+    (result,) = live.SEC13FLiveIngestor(engine=engine, cusip_map=cusips).run(filers=[FILER])
     assert result.status == "withheld" and "listed differently" in result.withheld[0]
 
 
