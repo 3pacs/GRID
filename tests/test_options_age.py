@@ -362,3 +362,40 @@ def test_the_stale_sector_answer_goes_through_that_check(monkeypatch) -> None:
     monkeypatch.setattr(flows, "_sector_cache", {})
     monkeypatch.setattr(flows, "_sector_stale_cache", {flows._SECTOR_CACHE_KEY: old})
     assert flows.get_sectors("token")["sectors"]["Energy"]["etf_options"] is None
+
+
+# ── Options features stored in resolved_series ─────────────────────────
+
+
+@pytest.mark.parametrize(("name", "day", "aged_out"), [
+    ("aapl_total_oi", date(2026, 11, 19), True),
+    ("AAPL_total_oi", "2026-11-19", True),
+    ("spy_pcr", date(2026, 12, 24), True),
+    ("spy_pcr", date(2026, 12, 25), False),
+    ("spy_pcr", date(2026, 12, 31), True),
+    ("spy_pcr", None, True),
+    ("cpi_yoy", date(2026, 10, 1), False),
+    ("put_call_ratio", date(2026, 10, 1), False),
+    ("btc_perp_open_interest_usd", date(2026, 10, 1), False),
+])
+def test_only_old_options_features_age_out(name, day, aged_out) -> None:
+    from store.options_age import is_aged_out_option_feature
+    assert is_aged_out_option_feature(name, day, date(2026, 12, 30)) is aged_out
+
+
+def test_every_options_feature_the_puller_writes_is_covered() -> None:
+    import ast
+    import inspect
+
+    from ingestion import options
+    from store import options_iv
+    from store.options_age import OPTION_FEATURE_SUFFIXES
+
+    written = set()
+    for node in ast.walk(ast.parse(inspect.getsource(options))):
+        # The dict given to _push_to_resolved: suffix -> (family, description, value).
+        if isinstance(node, ast.Dict) and node.keys and all(isinstance(v, ast.Tuple) for v in node.values) and any(
+                isinstance(k, ast.Constant) and k.value == "pcr" for k in node.keys):
+            written |= {k.value if isinstance(k, ast.Constant) else getattr(options_iv, k.id) for k in node.keys}
+    assert len(written) >= 10
+    assert {"_" + name for name in written} <= set(OPTION_FEATURE_SUFFIXES)
