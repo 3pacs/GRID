@@ -53,14 +53,14 @@ def test_reviewed_file_names_only_companies_of_the_universe():
     assert "BITF" not in lookup.former_tickers()  # nothing filed was read that ties it to a CIK
 
 
-GOOD = 'FORMER_TICKERS:\n  "AB":\n    cik: "0000000001"\n    name: "A"\n    form4: "0000000001-26-000001"\n    filed: 2026-01-02\n'
+GOOD = 'SEC_TABLES:\n  2026q1: ' + 'a' * 64 + '\nFORMER_TICKERS:\n  "AB":\n    cik: "0000000001"\n    name: "A"\n    form4: "0000000001-26-000001"\n    filed: 2026-01-02\n'
 
 
 @pytest.mark.parametrize("old, new", [
     ('"0000000001"\n    name', '1\n    name'), ('"0000000001"\n    name', '"1"\n    name'),
     ('"0000000001"\n    name', '"0000000000"\n    name'), ('    name: "A"\n', ''),
     ('0000000001-26-000001', 'see SEC'), ('2026-01-02', '"soon"'), ('"AB"', '"ab"'),
-    ('FORMER_TICKERS', 'OTHER'),
+    ('FORMER_TICKERS', 'OTHER'), ('SEC_TABLES', 'OTHER'), ('2026q1', '2026q2'), ('a' * 64, 'abc'),
 ])
 def test_a_malformed_reviewed_entry_is_refused(tmp_path, old, new):
     path = tmp_path / "f.yaml"
@@ -74,7 +74,7 @@ def test_a_malformed_reviewed_entry_is_refused(tmp_path, old, new):
 
 def test_two_tickers_cannot_share_a_company(tmp_path):
     path = tmp_path / "f.yaml"
-    path.write_text(GOOD + GOOD.split("\n", 1)[1].replace("AB", "CD"))
+    path.write_text(GOOD + GOOD.split("FORMER_TICKERS:\n")[1].replace("AB", "CD"))
     with pytest.raises(ValueError, match="share"):
         lookup.load_former_tickers(path)
 

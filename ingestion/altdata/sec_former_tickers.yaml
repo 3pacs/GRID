@@ -11,7 +11,7 @@
 #
 #   cik:       the company's SEC number, 10 digits, quoted
 #   name:      its name at SEC when the entry was made
-#   form4:     a Form 4 filed for this CIK that gives this ticker
+#   form4:     a Form 4 whose issuer has this CIK and gives exactly this ticker
 #   filed:     the day it was filed
 #
 # Not needed here: a renamed ticker with a `successor` in
@@ -19,11 +19,21 @@
 # SEC snapshot. The puller finds both itself.
 #
 # Left out because no filing was read that ties the ticker to the CIK:
-#   BITF (probably 0001812477, Bitfarms, now Keel Infrastructure).
+#   BITF (probably 0001812477, Keel Infrastructure, formerly Bitfarms; its Form
+#   3s and 4s only ever gave KEEL).
 #
-# Read 2026-12-30: the ticker and CIK from GRID's copy of SEC's Form 3/4/5 data
-# (people_events), and each accession, form and date from SEC's own filing list
-# for that CIK. The Form 4s themselves were not opened.
+# Read 2026-12-30 from SEC's quarterly Form 3/4/5 tables (SUBMISSION.tsv:
+# DOCUMENT_TYPE, ISSUERCIK, ISSUERTRADINGSYMBOL, FILING_DATE), the copies in
+# /data/sec/form345/raw on grid-svr. It is SEC's extract, not the original
+# documents. In the tables from 2006q1 to 2026q2, CTRA is the only one of these
+# tickers that more than one company used. SEC_TABLES has the sha256 of each
+# table an entry comes from.
+
+SEC_TABLES:
+  2025q1: 37f6b4287df129b88acf0782498540640d055b1c893320877e329945b534a8c2
+  2025q4: 6af26a68f5834eab96dff2c568530d9213638d3e6c9d1256e4f6c9f8af1d2d28
+  2026q1: 3dcb680593f5829bc951cb0969e858b60fc21a6835b094838218093a849592d6
+  2026q2: 11f1b2bbbdcbe6347a34437c02d04202fda0eca1dbb023726e4b56504b802e27
 
 FORMER_TICKERS:
   "AVB":
@@ -41,7 +51,7 @@ FORMER_TICKERS:
     name: "Coterra Energy"
     form4: "0000858470-26-000069"
     filed: 2026-02-26
-    note: "The symbol was Contura Energy's (now Alpha Metallurgical Resources, CIK 0001704715) until 2021. GRID's stored rows are Coterra's: 196 of 422 match its SEC data exactly and none match Alpha's."
+    note: "Contura Energy (now Alpha Metallurgical Resources, CIK 0001704715) filed under CTRA until February 2021, Coterra from October 2021. GRID's stored rows are Coterra's: 196 of 422 match its SEC data exactly and none match Alpha's."
   "DBRG":
     cik: "0001679688"
     name: "DigitalBridge Group"

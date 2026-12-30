@@ -36,6 +36,9 @@ def load_former_tickers(path: Path = _FORMER_TICKERS_PATH) -> dict[str, dict[str
     entries = doc.get("FORMER_TICKERS") if isinstance(doc, dict) else None
     if not isinstance(entries, dict):
         raise ValueError(f"{path.name}: missing top-level mapping 'FORMER_TICKERS'")
+    tables = doc.get("SEC_TABLES")
+    if not isinstance(tables, dict) or not all(re.fullmatch(r"[0-9a-f]{64}", str(h)) for h in tables.values()):
+        raise ValueError(f"{path.name}: 'SEC_TABLES' needs the sha256 of each table that was read")
     for ticker, entry in entries.items():
         ok = (
             isinstance(ticker, str) and ticker == ticker.strip().upper()
@@ -48,6 +51,9 @@ def load_former_tickers(path: Path = _FORMER_TICKERS_PATH) -> dict[str, dict[str
         )
         if not ok:
             raise ValueError(f"{path.name}: {ticker}: needs cik (10 digits, quoted), name, form4 and filed")
+        filed = entry["filed"]
+        if f"{filed.year}q{(filed.month + 2) // 3}" not in tables:
+            raise ValueError(f"{path.name}: {ticker}: the SEC table of its filing quarter is not in SEC_TABLES")
     ciks = [entry["cik"] for entry in entries.values()]
     if len(set(ciks)) != len(ciks):
         raise ValueError(f"{path.name}: two tickers share a cik")
