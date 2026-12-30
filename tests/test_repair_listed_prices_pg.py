@@ -225,9 +225,18 @@ def test_the_committed_list_is_the_approved_one():
     assert len(rows.digest) == 64 and [d.source for d in rows.restore] == ["TIINGO"]
 
 
+def test_the_crypto_list_is_the_approved_one():
+    rows = tool.load_list(tool.DEFAULT_LIST.with_name("crypto-repair-20261230.json"))
+    late = [r for r in rows.hide if r.source == "coingecko"]
+    assert (len(late), len(rows.hide)) == (1095, 1411)
+    assert {r.feature for r in rows.hide} == {"btc_full", "eth_full", "sol_full"}
+    assert [(d.feature, d.obs_date) for d in rows.restore] == [
+        ("btc_full", date(2026, 10, 12)), ("eth_full", date(2026, 10, 12))]
+
+
 def test_a_listed_identity_that_is_not_the_live_one_is_refused(book):
     wrong = [list(r) for r in book["wrong"]]
-    wrong[0][1] = "2026-04-07"
+    wrong[0][1] = "2026-04-09"
     with pytest.raises(tool.Refused, match="is not the listed"):
         _apply(book, _write_list(book["path"], wrong, book["raw"], book["digest"]))
 
@@ -363,3 +372,78 @@ def test_command_line_writes_a_private_receipt_without_prices(book, tmp_path):
     assert json.loads(out.read_text())["result"] == ("REFUSED" if in_window else "DRY_RUN")
     with pytest.raises(FileExistsError):
         tool.main(args, engine=book["db"])
+
+
+@pytest.fixture()
+def coin(db: Engine, tmp_path: Path) -> dict:
+    """The crypto shape: two wrong rows from two sources over one right row, and a day with nothing right."""
+    src = {n: _one(db, "INSERT INTO source_catalog (name) VALUES (:n) RETURNING id", n=n)
+           for n in ("TWELVEDATA", "coingecko", "yfinance", "binance")}
+    fid = _one(db, "INSERT INTO feature_registry (name) VALUES ('btc_full') RETURNING id")
+    right = _resolved(db, fid, src["yfinance"], DAYS[0], DAYS[0], 80_000.0)
+    late = _resolved(db, fid, src["coingecko"], DAYS[0], OLD, 79_000.0)
+    other = _resolved(db, fid, src["TWELVEDATA"], DAYS[0], NEW, 40.0)
+    alone = _resolved(db, fid, src["TWELVEDATA"], DAYS[1], NEW, 41.0)
+    raw_id = _one(db, "INSERT INTO raw_series (series_id, source_id, obs_date, value, pull_status) "
+                      "VALUES ('binance.BTCUSDT.close', :s, :o, 81000, 'SUCCESS') RETURNING id",
+                  s=src["binance"], o=DAYS[1])
+    doc = {"schema": tool.SCHEMA, "run_tag": "test-coins", "digest": "unset", "source": "coingecko", "hide": {
+        "btc_full one day late": {
+            "feature": "btc_full", "reason": "the day before", "count": 1, "days_served_price_changes": 0,
+            "rows": [[late, DAYS[0].isoformat(), OLD.isoformat(), right]]},
+        "btc_full other security": {
+            "feature": "btc_full", "source": "TWELVEDATA", "reason": "another security", "count": 2,
+            "days_served_price_changes": 2, "rows": [[other, DAYS[0].isoformat(), NEW.isoformat(), right],
+                                                     [alone, DAYS[1].isoformat(), NEW.isoformat(), None]]}},
+        "restore": [{"feature": "btc_full", "raw_id": raw_id, "series_id": "binance.BTCUSDT.close",
+                     "source": "binance", "obs_date": DAYS[1].isoformat(), "reason": "nothing right was left"}]}
+    path = tmp_path / "coins.json"
+
+    def rows(change=lambda d: None) -> tool.RowList:
+        new = json.loads(json.dumps(doc))
+        change(new)
+        path.write_text(json.dumps(new))
+        return tool.load_list(path)
+
+    with db.connect() as conn:
+        doc["digest"] = tool._check_rows(conn, rows())[1]
+        database = conn.execute(tool._DATABASE_SQL).one().name
+    return {"db": db, "fid": {"btc_full": fid}, "database": database, "rows": rows(), "edit": rows}
+
+
+def test_wrong_rows_on_top_of_each_other_and_a_day_hidden_and_restored(coin):
+    before = _prices(coin, _today(coin))
+    assert before[coin["fid"]["btc_full"], DAYS[0]] == 40.0
+    out = _apply(coin)
+    assert (out["result"], out["hidden"], out["restored"], out["verified_after_commit"]) == ("APPLIED", 3, 1, True)
+    after = _prices(coin, _today(coin))
+    assert [after[coin["fid"]["btc_full"], d] for d in DAYS[:2]] == [80_000.0, 81_000.0]
+    with coin["db"].connect() as conn:
+        reasons = conn.execute(text("SELECT reason, count(*) FROM resolved_series_retractions GROUP BY reason"))
+        assert dict(tuple(r) for r in reasons) == {"the day before": 1, "another security": 2}
+    assert _apply(coin)["result"] == "ALREADY_APPLIED"
+
+
+def _no_restore(d: dict) -> None:
+    d["restore"] = []
+
+
+def _two_rows_to_serve(d: dict) -> None:
+    d["hide"]["btc_full other security"]["rows"][0][3] += 1000
+
+
+def _serves_a_hidden_row(d: dict) -> None:
+    late = d["hide"]["btc_full one day late"]["rows"][0][0]
+    d["hide"]["btc_full other security"]["rows"][0][3] = late
+
+
+def _wrong_source(d: dict) -> None:
+    d["hide"]["btc_full other security"]["source"] = "coingecko"
+
+
+@pytest.mark.parametrize("change", [_no_restore, _two_rows_to_serve, _serves_a_hidden_row, _wrong_source])
+def test_a_list_that_contradicts_itself_is_refused(coin, change):
+    n = _counts(coin)
+    with pytest.raises(tool.Refused):
+        _apply(coin, coin["edit"](change))
+    assert _counts(coin) == n

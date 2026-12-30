@@ -1,0 +1,5 @@
+- 2026-12-30 claude, branch `claude/crypto-price-repair-20261230`, base `claude/listed-price-repair-20261230` (GRID#2010). Part of #1084 (R1).
+  - Why: `btc_full`, `eth_full` and `sol_full` hold 316 prices of other securities with the same tickers and 1,095 CoinGecko prices filed one day late. The owner approved on 2026-12-30, after Codex accepts: hide all 1,411 and restore 2026-10-12 for BTC and ETH, where no right row is left.
+  - Change: `scripts/repair_listed_prices.py` takes lists in which one day has several wrong rows, or is hidden and restored at once; the row list `docs/research/r1-receipts/crypto-repair-20261230.json`. The first list and its digest are unchanged.
+  - Checked: 36 tests in the tool's file pass. One read-only query on griddb on 2026-12-30 03:09 UTC: all 1,411 rows as listed and none hidden; each of the 1,247 rows that stay equals its own source's raw close for that day.
+  - Left: Codex's accept, the live run outside 03:30-10:30 UTC, and a check of the served prices.
