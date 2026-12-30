@@ -1,4 +1,4 @@
-# SPY volatility panel (`spy-vol-panel/2`)
+# SPY volatility panel (`spy-vol-panel/3`)
 
 One row per NYSE session: what SPY options implied at that close, and what SPY then did. Issue #1132, milestone D2.
 It is a measurement for diagnostics. It holds no fills, no strategy returns, no forecast and no dealer positions.
@@ -8,7 +8,7 @@ It is a measurement for diagnostics. It holds no fills, no strategy returns, no 
 | Definitions, checks, builder, manifest (pure) | `analysis/spy_vol_panel.py` |
 | Reader and command | `scripts/spy_vol_panel.py` |
 | Replay examples and known answers | `tests/test_spy_vol_panel.py`, `tests/test_spy_vol_panel_reader_pg.py` |
-| Manifest of the first run | `docs/research/d2-spy-vol-panel/manifest-20261229.json` |
+| Manifest of the first run (version 2) | `docs/research/d2-spy-vol-panel/manifest-20261229.json` |
 
 The rules live in `DEFINITIONS` in the module, with a hash in every manifest. Changing one is a new version.
 
@@ -42,8 +42,15 @@ The other sessions are listed by day and reason in the manifest. Eleven sessions
 
 - **One capture per session**: the last one completed at or before the cash close, at most 10 minutes before it. The
   choice looks at clocks only.
-- **Clocks**: features are known at the capture's `registered_at`, which must be at or before the close. The target
-  window opens at the close.
+- **Longer expiry** (version 3): since 2026-12-30 the closing run also stores one expiry at least 35 days out, from the
+  same provider response, as its own batch (`ingestion/options_long_expiry.py`). The panel adds it to the capture it
+  names in `companion_of`, when clocks, spot and provider match and it holds calls and puts of exactly one expiry, 35
+  or more days out, that the capture lacks. It never stands in for a session's capture. Each batch is checked by itself:
+  one that fails, or was registered after the close, is left out and counted by reason under `long_expiry_refused`, and
+  doesn't displace a good one. Two good ones are both left out. The capture is measured either way. Open interest stays the closing capture's own. A session without a longer
+  expiry is measured exactly as in version 2.
+- **Clocks**: features are known at the capture's `registered_at`, or the longer expiry's when that is used and later.
+  Both must be at or before the close. The target window opens at the close.
 - **Price receipts**: each open and close keeps its own. A close counts only when received at or after its session's
   close, an open at or after its open. The target is available at the latest receipt of anything it uses: the starting
   close, every later open and close, and any split or dividend. A price or action without a receipt is refused, and the
@@ -85,9 +92,10 @@ contracts used here; it is not exact around a dividend.
 
 ## What to capture from now on
 
-1. One SPY expiry at least 35 days out in the closing capture. Without it, 30-day volatility and 21-session windows stay mostly empty.
-2. Each SPY dividend amount, dated by its ex-dividend session.
-3. The OCC symbol and multiplier with each contract, and when open interest was published.
+1. Each SPY dividend amount, dated by its ex-dividend session.
+2. The OCC symbol and multiplier with each contract, and when open interest was published.
+
+An expiry at least 35 days out was on this list; the closing run stores one since 2026-12-30 (GRID 1979).
 
 Each changes a live capture or a table, so each needs its own approval. For a claim about fills, bid and ask *sizes* and
 quotes at the decision minute are also needed; this panel makes no such claim.

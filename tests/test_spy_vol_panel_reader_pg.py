@@ -18,6 +18,7 @@ from sqlalchemy.engine.url import make_url
 
 from analysis.spy_vol_panel import build_panel
 from ingestion.market_calendar import LIVE_XNYS, SessionManifest
+from ingestion.options_long_expiry import CAPTURE_SOURCE
 from scripts import spy_vol_panel as cli
 from tests.test_options_provenance_pg import DDL
 
@@ -34,18 +35,20 @@ RAW_DDL = (
 )
 
 
-def _batch(conn, batch: str, day: date, ordinal: int, provider: str, lead: int) -> None:
+def _batch(conn, batch: str, day: date, ordinal: int, provider: str, lead: int, parent: str | None = None) -> None:
     done = CAL.for_date(day).closes - timedelta(seconds=lead)
     conn.execute(text(
         "INSERT INTO options_capture_batches (capture_batch_id, ticker, snap_date, capture_ordinal, capture_started_at,"
-        " capture_completed_at, row_count, spot_price, provider_regular_market_at, spot_provider, registered_at)"
-        " VALUES (:b, 'SPY', :d, :o, :c, :c, 1, 600, :c, :p, :c)"),
-        {"b": batch, "d": day, "o": ordinal, "c": done, "p": provider})
+        " capture_completed_at, row_count, spot_price, provider_regular_market_at, spot_provider, registered_at,"
+        " capture_source, clock_metadata) VALUES (:b, 'SPY', :d, :o, :c, :c, 1, 600, :c, :p, :r, :s, CAST(:m AS JSONB))"),
+        {"b": batch, "d": day, "o": ordinal, "c": done, "p": provider, "r": done + timedelta(seconds=5 if parent else 0),
+         "s": CAPTURE_SOURCE if parent else "options_closing",
+         "m": json.dumps({"provider": provider, **({"companion_of": parent} if parent else {})})})
     conn.execute(text(
         "INSERT INTO options_snapshots_all (ticker, snap_date, expiry, opt_type, strike, bid, ask, open_interest,"
-        " capture_batch_id, capture_ordinal, clock_metadata) VALUES ('SPY', :d, '2026-12-04', 'call', 600, 5, 5.1, 7,"
+        " capture_batch_id, capture_ordinal, clock_metadata) VALUES ('SPY', :d, :e, 'call', 600, 5, 5.1, 7,"
         " :b, :o, CAST(:m AS JSONB))"),
-        {"d": day, "b": batch, "o": ordinal,
+        {"d": day, "b": batch, "o": ordinal, "e": date(2027, 1, 8) if parent else date(2026, 12, 4),
          "m": json.dumps({"contract_quote_time_ms": int(done.timestamp() * 1000)} if provider == "schwab" else {})})
 
 
@@ -78,7 +81,8 @@ def pg():
         _batch(conn, "last", PUBLIC, 2, "cboe", 300)
         _batch(conn, "after", PUBLIC, 3, "cboe", -600)
         _batch(conn, "owner", PRIVATE, 1, "schwab", 300)
-        _batch(conn, "next", NEXT, 1, "schwab", 300)
+        _batch(conn, "next long", NEXT, 1, "schwab", 300, "next")
+        _batch(conn, "next", NEXT, 2, "schwab", 300)
         for day in (PUBLIC, PRIVATE):
             evening = CAL.for_date(day).closes + timedelta(hours=3)
             _raw(conn, "YF:SPY:open", 3, day, 600.0, evening)
@@ -109,7 +113,15 @@ def test_the_public_read_holds_no_private_capture(pg):
 
 def test_only_the_capture_a_session_uses_has_its_contracts_read(pg):
     held = {c["batch_id"]: len(c["contracts"]) for c in read(pg, include_schwab=True)["captures"]}
-    assert held == {"early": 0, "last": 1, "after": 0, "owner": 1, "next": 1}
+    assert held == {"early": 0, "last": 1, "after": 0, "owner": 1, "next long": 1, "next": 1}
+
+
+def test_the_longer_expiry_is_read_with_the_capture_it_names(pg):
+    held = {c["batch_id"]: c for c in read(pg, include_schwab=True)["captures"]}
+    extra = held["next long"]
+    assert (extra["companion_of"], extra["source"], extra["rate"]) == ("next", CAPTURE_SOURCE, None)
+    assert [c["expiry"] for c in extra["contracts"]] == ["2027-01-08"] and held["next"]["companion_of"] is None
+    assert "next long" not in {c["batch_id"] for c in read(pg)["captures"]}          # private like its capture
 
 
 def test_prices_are_what_was_held_at_the_cutoff_each_with_its_own_receipt(pg):
