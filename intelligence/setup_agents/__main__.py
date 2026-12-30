@@ -18,7 +18,7 @@ import json
 import sys
 from pathlib import Path
 
-from .runner import DEFAULT_SPECS, RunResult, install_stop_handlers, run, usage_summary
+from .runner import DEFAULT_SPECS, ROLES, RunResult, install_stop_handlers, run, usage_summary
 
 PROBE_PROMPT = "Reply with exactly the word: ready"
 
@@ -36,6 +36,8 @@ def main(argv: list[str] | None = None) -> int:
     ask.add_argument("--timeout-s", type=int, help="a shorter limit than the agent's own; a caller with a "
                      "deadline sets it here, so that the CLI is stopped and the call is ledgered. "
                      "Refused for an agent that cannot be stopped early")
+    ask.add_argument("--role", choices=ROLES, help="what the job needs: `reasoner` for a judgement, `runner` for "
+                     "fetching and formatting. An agent with another role is refused")
     usage = sub.add_parser("usage", help="calls per agent from the ledger")
     usage.add_argument("--data-dir", required=True, type=Path)
     usage.add_argument("--hours", type=float, default=24.0)
@@ -48,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
             prompt = PROBE_PROMPT if probing else sys.stdin.buffer.read().decode("utf-8")
             result = run(
                 args.agent, prompt, task="probe" if probing else args.task, data_dir=args.data_dir,
-                deadline_s=None if probing else args.timeout_s,
+                deadline_s=None if probing else args.timeout_s, role=None if probing else args.role,
             )
         except Exception as exc:  # noqa: BLE001 - the caller reads JSON, not a traceback
             result = RunResult(args.agent, "failed", f"runner error {type(exc).__name__}")
