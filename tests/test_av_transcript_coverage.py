@@ -266,7 +266,7 @@ def test_existing_exact_period_skipped_even_full(puller, monkeypatch):
 def test_legacy_storage_not_verified_coverage(puller, raw, verified):
     p = TranscriptPeriod("2026Q3", date(2026, 6, 27), date(2026, 7, 31), "a")
     puller.engine.connect.return_value.__enter__.return_value.execute.return_value.fetchall.return_value = [
-        (p.quarter, p.period_end, p.filed, raw)]
+        (p.quarter, p.period_end, p.filed, raw, "Welcome to the call.")]
     good, legacy = puller._stored_transcript_periods("AAPL", [p])
     assert bool(good) is verified
     assert bool(legacy) is not verified
@@ -323,3 +323,21 @@ def test_verified_period_query_uses_existing_sources_and_parameters(puller):
     assert "ANY(:series)" in str(sql)
     assert params["source"] == "SEC_EDGAR_Fundamentals"
     assert "sec_filed_fundamentals.BRK.B.total_assets" in params["series"]
+
+
+@pytest.mark.parametrize("opening, earlier", [
+    ("Greetings, and welcome to The Home Depot Third Quarter 2025 Earnings Call.", True),
+    ("Welcome to the Second Quarter of Fiscal Year 2025 Conference Call.", True),
+    ("Welcome to our Q2 2026 results.", True),                                      # the quarter before
+    ("Welcome to the fourth quarter and full year 2025 earnings call.", True),
+    ("Welcome to the Third Quarter 2026 Earnings Call. Sales rose from the third quarter of 2025.", False),
+    ("Welcome to the third fiscal quarter 2026 call.", False),
+    ("Welcome to the Q3 FY2026 call.", False),
+    ("Welcome to the First Quarter 2027 Earnings Call.", False),                    # not earlier: kept
+    ("Welcome to the earnings call for the quarter ended June 27, 2026.", False),   # names no quarter
+    ("Thank you all for joining. " * 60 + "We lapped Q3 of 2025.", False),          # a comparison, far in
+    ("", False),
+])
+def test_an_opening_that_names_an_earlier_quarter(opening, earlier):
+    from ingestion.transcript_versions import names_earlier_quarter
+    assert names_earlier_quarter("2026Q3", opening) is earlier

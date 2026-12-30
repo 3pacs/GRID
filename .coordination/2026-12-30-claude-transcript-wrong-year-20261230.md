@@ -1,0 +1,7 @@
+- 2026-12-30 claude, branch `claude/transcript-wrong-year-20261230`, base origin/main 295ab2e8c. GRID #1960, finding 3 of the #1051 review. Anik asked to keep going on the milestones (2026-12-30). No migration.
+  - Measured read-only on the 336 stored transcripts: the SEC fiscal year is right, but the provider can answer with an earlier call. HD 2026Q3 (received 2026-11-24, marked verified) holds the "Third Quarter 2025" call, and the puller never asked again because the quarter was filled. AMSC 2026Q2, a row from before #1051, holds a 2025 call.
+  - `ingestion/transcript_versions.py`: `names_earlier_quarter` compares the first quarter the call names in its opening with the label. On the 336 rows: 279 name their own quarter, 2 an earlier one (both truly wrong), 55 name none.
+  - The puller does not store such an answer, and counts it as `av_earlier_call_refused`. A stored one no longer fills its quarter, so it is asked for again. When the right call comes, the wrong one stays as a version with its receipt (#1986).
+  - `run_av_analysis` rejects such a call, so HD 2026Q3 has no tone until the right one arrives.
+  - Left: a call whose opening names no quarter can't be checked this way (11 of 46 verified rows). `gem_hunter` readers still count the HD row until it is replaced.
+  - Verified: see the pull request. Production was only read.
