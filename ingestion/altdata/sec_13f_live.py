@@ -76,6 +76,7 @@ from datetime import datetime as _datetime
 from datetime import timezone
 from itertools import chain
 from typing import Any, Iterable, Iterator
+from uuid import uuid4
 
 import requests
 from loguru import logger as log
@@ -1251,8 +1252,9 @@ class SEC13FLiveIngestor:
             if self._dry_run:
                 return QuarterWrite(rows=len(agg), removed=removed, changed=len(changed))
             now = _datetime.now(timezone.utc)
-            # One id for the whole write: the archive's key is this id and the row's.
-            run = {**key, "run_id": f"{LIVE_RUN_PREFIX}{filing.accession}-{now:%Y%m%dT%H%M%SZ}"}
+            # One id for the whole write, and never another write's: the archive's key is this id and the row's, and
+            # two writes of a filing can fall in one second.
+            run = {**key, "run_id": f"{LIVE_RUN_PREFIX}{filing.accession}-{now:%Y%m%dT%H%M%SZ}-{uuid4().hex}"}
             self._remove_rows(conn, gone, run, now)
             for row in changed.values():
                 self._archive_row(conn, row, "updated", run, now)

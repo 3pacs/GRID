@@ -8,3 +8,6 @@
   - Not changed: `replace_13f_holdings.py`, its saved plan and the rebuild's output.
   - Verified: SQLite and PostgreSQL 16; counts are in the pull request.
   - Left: independent review, CI, Anik's word. Do not merge before #1972's `grid-scheduler` activation is done: that restart loads whatever is merged, and its trial run was for #1972's writer. `quick_exit` still cannot tell from a missing row that a filer sold out; that needs a record of which quarters were read with every CUSIP mapped.
+- 2026-12-30 claude, same branch, after the review at c544fb9cd (source clear, two follow-ups).
+  - The archive's run id ends in a random part, so two writes of one filing in the same second no longer collide on the archive's key.
+  - A CUSIP corrected more than once is already dated by its latest correction (`_correction_times` takes the latest per key); a test now holds that.

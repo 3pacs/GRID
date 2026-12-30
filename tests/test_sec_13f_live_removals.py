@@ -9,8 +9,9 @@ PostgreSQL with the migrations' own tables. The network is the fake EDGAR of
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
+import pandas as pd
 import pytest
 from sqlalchemy import event, text
 
@@ -356,6 +357,35 @@ class Cases:
         assert {(r["ticker"], r["cusip"]) for r in found} == {
             *((t, c) for c, t in CUSIPS.items()), ("T0", "FXBK09990")}
         assert {str(r["corrected_at"])[:19] for r in found} == {c["replaced_at"] for c in archive(engine)}
+
+    @staticmethod
+    def _write(engine, monkeypatch, at: datetime, cusip: str, shares: int) -> live.QuarterWrite:
+        """One write of T0 with the clock standing at ``at``."""
+        clock = type("Clock", (datetime,), {"now": classmethod(lambda _cls, _tz=None: at)})
+        monkeypatch.setattr(live, "_datetime", clock)
+        filing = live.LatestFiling(accession="A-0", filing_date=FILED, report_date=REPORT, form="13F-HR")
+        return live.SEC13FLiveIngestor(engine=engine, cusip_map=live.CusipTickerMap(data_dirs=[]))._write_quarter(
+            FILER, filing, [({"cusip": cusip, "shares": shares, "value": 500}, "T0")])
+
+    def test_two_corrections_of_one_row_in_the_same_second_are_both_archived(self, engine, edgar, monkeypatch):
+        at = datetime(2026, 12, 30, 1, 2, 3, tzinfo=timezone.utc)
+        assert [self._write(engine, monkeypatch, at, "FXBK00010", n).changed for n in (1, 2, 3)] == [0, 1, 1]
+        assert sorted(c["shares_held"] for c in archive(engine)) == [1, 2]
+        assert len({c["run_id"] for c in archive(engine)}) == 2
+        assert [r["shares_held"] for r in rows(engine)] == [3]
+
+    def test_a_cusip_corrected_twice_is_known_from_its_own_latest_correction(self, engine, edgar, monkeypatch):
+        """Today's CUSIP is joined to both archived copies; the older one must not date it."""
+        from intelligence.people_events_pipeline import adapters, readonly
+
+        first, second, third = (datetime(2026, 12, day, 1, 2, 3, tzinfo=timezone.utc) for day in (10, 20, 30))
+        for at, cusip in ((first, "FXBK00010"), (second, "FXBK09990"), (third, "FXBK08880")):
+            self._write(engine, monkeypatch, at, cusip, 1)
+        with engine.connect() as conn:
+            found = conn.execute(text(readonly.guard_sql(readonly._HOLDINGS_CORRECTIONS_SQL)), {"since": BEFORE}).mappings().all()
+        times = {key[2]: when for key, when in adapters._correction_times(pd.DataFrame(found)).items()}
+        by_cusip = {c: when for c in ("FXBK00010", "FXBK09990", "FXBK08880") for k, when in times.items() if c in k}
+        assert by_cusip == {"FXBK00010": second, "FXBK09990": third, "FXBK08880": third}
 
 
 class TestSqlite(Cases):
