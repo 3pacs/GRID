@@ -40,6 +40,7 @@ from ingestion.altdata.quiverquant_identity import (
     is_calendar_dated_leftover,
 )
 from evaluation.prices import (
+    SESSION_MAX_GAP_DAYS,
     closed_session_on_or_before,
     in_basis_of,
     recorded_splits,
@@ -84,6 +85,17 @@ EVALUATION_WINDOWS: dict[str, int] = {
 
 EXPIRE_AFTER_DAYS: int = 90    # a signal still ungraded this long after its date is EXPIRED
 CLOSE_GRACE_DAYS: int = 7      # but never sooner than this after its window ends
+
+
+def _expires_after(eval_days: int) -> int:
+    """Days after its date that a signal with this window is given up on."""
+    return max(EXPIRE_AFTER_DAYS, eval_days + CLOSE_GRACE_DAYS)
+
+
+def _oldest_entry(today: date) -> date:
+    """The earliest session a still pending signal can start from, whatever the windows are."""
+    return today - timedelta(days=_expires_after(max(EVALUATION_WINDOWS.values())) + SESSION_MAX_GAP_DAYS)
+
 
 # SIGNAL_WINDOWS is an alias preferred by some newer consumers
 SIGNAL_WINDOWS: dict[str, int] = EVALUATION_WINDOWS
@@ -662,7 +674,7 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
         if ticker not in split_memo:
             with engine.connect() as split_conn:
                 split_memo[ticker] = recorded_splits(
-                    split_conn, ticker, start=today - timedelta(days=100), end=today, as_of_ts=now)
+                    split_conn, ticker, start=_oldest_entry(today), end=today, as_of_ts=now)
         return split_memo[ticker]
 
     with engine.begin() as conn:
@@ -700,7 +712,7 @@ def score_pending_signals(engine: Engine) -> dict[str, Any]:
 
             # Expire very old signals. The last session's close arrives the
             # evening it ends or later, so a 90-day window needs days beyond 90.
-            if (today - signal_dt).days > max(EXPIRE_AFTER_DAYS, eval_days + CLOSE_GRACE_DAYS):
+            if (today - signal_dt).days > _expires_after(eval_days):
                 conn.execute(text("""
                     UPDATE signal_sources
                     SET outcome = 'EXPIRED', scored_at = :now

@@ -553,6 +553,19 @@ def test_when_an_ungraded_signal_expires(db, monkeypatch, source_type, age, outc
     assert _score_at(db, monkeypatch, datetime(2026, 11, 24, 23, 0, tzinfo=UTC))[0] == outcome
 
 
+def test_a_split_is_seen_however_long_the_window(db, monkeypatch):
+    """The split book is read from the oldest entry a pending signal can have, not a fixed 100 days."""
+    monkeypatch.setitem(trust_scorer.EVALUATION_WINDOWS, "scanner", 120)
+    start = TUE - timedelta(days=120)
+    while not is_market_open(start):
+        start -= timedelta(days=1)
+    _pending(db, "scanner", "SPY", TUE - timedelta(days=120))
+    close(db, "SPY", start, 1000.0)
+    split(db, "SPY", TUE - timedelta(days=115), 10.0)
+    close(db, "SPY", TUE, 105.0)
+    assert _score_at(db, monkeypatch, after_close(TUE, 20)) == ("CORRECT", 5.0)
+
+
 # ── 4. intelligence/thesis_tracker.py::_get_spy_price_near: NOT changed ─────
 #
 # The file's bytes are pinned by sha256 in both epochs of
