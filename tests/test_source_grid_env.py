@@ -18,7 +18,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 LOADER = ROOT / "scripts" / "source_grid_env.sh"
-USERS = {"deploy.yml": 2, "dad-smoke.yml": 1, "ops-exec.yml": 1, "ops-bringup.yml": 4}
+USERS = {"deploy.yml": 4, "dad-smoke.yml": 1, "ops-exec.yml": 1, "ops-bringup.yml": 4}
 CANDIDATES = (
     "/data/grid_v4/grid_release/.env",
     "/home/grid/grid_v4/grid_repo/.env",
