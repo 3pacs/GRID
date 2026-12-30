@@ -305,3 +305,5 @@ table lock that holds other writers off for a second or two. The lock waits at m
 writers queue behind it and the options puller gives up after 5 s. If the tables are busy the run
 ends without a write. `tests/test_repair_listed_prices_pg.py` covers changed and future-dated
 rows, writers before and during the run, an interrupted run and earlier `as_of` reads.
+`docs/research/r1-receipts/crypto-repair-20261230.json` is the second list, for `btc_full`,
+`eth_full` and `sol_full`: pass it with `--list`.

@@ -225,6 +225,15 @@ def test_the_committed_list_is_the_approved_one():
     assert len(rows.digest) == 64 and [d.source for d in rows.restore] == ["TIINGO"]
 
 
+def test_the_crypto_list_is_the_approved_one():
+    rows = tool.load_list(tool.DEFAULT_LIST.with_name("crypto-repair-20261230.json"))
+    late = [r for r in rows.hide if r.source == "coingecko"]
+    assert (len(late), len(rows.hide)) == (1095, 1411)
+    assert {r.feature for r in rows.hide} == {"btc_full", "eth_full", "sol_full"}
+    assert [(d.feature, d.obs_date) for d in rows.restore] == [
+        ("btc_full", date(2026, 10, 12)), ("eth_full", date(2026, 10, 12))]
+
+
 def test_a_listed_identity_that_is_not_the_live_one_is_refused(book):
     wrong = [list(r) for r in book["wrong"]]
     wrong[0][1] = "2026-04-09"
