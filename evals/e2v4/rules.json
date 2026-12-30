@@ -8,7 +8,8 @@
   "choices_for_review": {
     "placebo_side_and_quintile": "The placebo keeps the event's own side, quintile and sector ETF and moves only the dates its returns are read on ('the same issuers on dates shifted by +/-60 sessions'). It does not re-decide a side or a strength at the shifted date.",
     "shuffled_link": "D1 v1 cards use one link: the 8-K's filer to its security (customer-supplier and other company-to-company links are out of v1, section 5.1). So the control shuffles that link: each event keeps its date, side and quintile and takes the return of a security linked to another event of the same day 0.",
-    "one_cluster_per_security": "A security whose issuer CIK changes during the window (a holding-company reorganisation) keeps its first logged issuer CIK as its cluster. e2-v3 refuses a cell in which one security carries two issuers, which would end the cell's one look for a company that did nothing wrong."
+    "one_cluster_per_security": "A security whose issuer CIK changes during the window (a holding-company reorganisation) keeps its first logged issuer CIK as its cluster. e2-v3 refuses a cell in which one security carries two issuers, which would end the cell's one look for a company that did nothing wrong. The original linked CIKs stay in each decision, and the count of changed ones is reported with every count and look. This changes how the bootstrap clusters, so it is the owner's to accept before W0. It may not be changed once a window is open.",
+    "look_timing": "Rule 7 reads a cell at the first session its trigger is met. The look gate wants the read's date registered on an earlier day. This version freezes the cell, by counts alone, at the first price capture that met the trigger, and reads that frozen cell on a later registered date. Nothing that matures or is stored in between enters. So the data are the ones rule 7 names and only the day of the reading is later. If the owner reads rule 7 otherwise, the contract needs a new revision before W0. The gate is not loosened either way."
   },
   "rules": {
     "d1.controls.v1": {
@@ -27,7 +28,7 @@
       },
       "shuffled_relationship": {
         "strata": "day 0: links are shuffled only among resolved read events with the same day 0, so every shuffled return covers the event's own dates and no other price is read",
-        "unshuffled": "an event alone on its day 0 keeps its own link; the count is reported",
+        "unshuffled": "an event alone on its day 0 keeps its own link; the count is reported, and so is the count of events on days where no shuffle can change the statistic (every event has the same weight, or the same return)",
         "n_shuffles": 10000,
         "seed": 20261107,
         "rng": "e2-v1 splitmix64 started at the seed; shuffle b gives event i (day 0, then prediction id, ascending) the draw b*n + i, and the links of a day are dealt in the order of their draws' top 44 bits",
@@ -43,7 +44,9 @@
     "effect": {"5": "0.005", "20": "0.01"},
     "design_effect": "2.5",
     "z": "2.2414",
-    "limit_weeks": 156
+    "limit_weeks": 156,
+    "snapshot": "taken once per cell by counts alone, at the end of the first scheduled price capture that met the trigger; see choices_for_review.look_timing",
+    "missing_spy_bar": "a matured session with no stored SPY bar holds the trigger until it is explained"
   },
   "streams": {
     "d1_forward_v1": {
@@ -56,6 +59,7 @@
   "window_open_receipt": {
     "schema": "d1-window-open/1",
     "path": "docs/research/d1-window-open/<family>.json",
-    "note": "Absent until a family's window is opened (rule 2) with the owner's own yes. The writer and the runner refuse a family without one."
+    "note": "Absent until a family's window is opened (rule 2) with the owner's own yes. The writer and the runner refuse a family without one, one that is not the bytes of a commit on origin/main, and one that does not name this version's signed manifest hash and a qualified decision-log writer.",
+    "fields": ["schema", "family", "w0", "sealed_session", "breakpoints", "breakpoints_sha256", "prereg_sha256", "owner_approval", "e2_version", "e2_manifest_sha256", "decision_log_producer"]
   }
 }

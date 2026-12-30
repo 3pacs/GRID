@@ -9,6 +9,8 @@ calendar's held sessions and the outcome bars. It writes nothing.
 * the family's window only: day 0 on or after W₀;
 * every class whose held day +h is on or before ``matured_through``, the last session matured by rule 7's capture
   clock (:func:`matured_through`);
+* a decision counts as made only when an append receipt proves its line was on disk before its entry open
+  (:func:`load`); without one it is input-excluded as late;
 * and every 8-K of the family that the store holds and the log does not. A decision that was not logged between D and
   the entry open was not made in time, so the event is input-excluded as late (rule 3). That covers an 8-K stored after
   D, a session whose universe run or writer did not run, and a record the log's reader refused.
@@ -37,7 +39,7 @@ from evals.e2v3 import d1_rule as R
 from evals.e2v3 import d1_stream as T
 from evals.e2v4 import VERSION
 from evals.e2v4 import d1_controls as C
-from evals.e2v4.source_log import ChainError, digest, verify
+from evals.e2v4.source_log import ChainError, digest, sha256_hex, verify
 
 WINDOW_SCHEMA = "d1-window-open/1"
 #: ``Bars[id][session]``: the bar rule 8 uses, or no entry when it is not stored. An id is a Tiingo permanent id or a
@@ -126,9 +128,35 @@ def one_cluster_per_security(decisions: Iterable[T.Decision]) -> tuple[list[T.De
     return out, changed
 
 
-def load(path: Path, now: datetime) -> Log:
-    """The log's decisions written at or before ``now``. Raises :class:`ChainError` on a broken chain or a wrong
-    header, and for a log that does not exist: no log is not an empty log."""
+def _late(d: T.Decision) -> T.Decision:
+    return T.Decision(d.prediction_id, d.accession, d.family, d.horizon, d.day0, d.entry_date, d.exit_date,
+                      d.decided_at, d.run_at, T.EXCLUDED, exclusion_kind=LATE)
+
+
+def _on_disk(pairs: Sequence[tuple[bytes, dict]], receipts: Iterable[Mapping[str, Any]], now: datetime
+             ) -> dict[str, datetime]:
+    """When each prediction's line was proven on disk. A receipt names the last line then in the log, so it proves
+    every line up to it. A receipt for a line this log does not hold proves nothing."""
+    proven: dict[str, datetime] = {}
+    for r in receipts:
+        at = datetime.fromisoformat(r["completed_db"]).astimezone(UTC)
+        if at <= now:
+            proven[r["through_sha256"]] = min(at, proven.get(r["through_sha256"], at))
+    out: dict[str, datetime] = {}
+    best: datetime | None = None
+    for line, record in reversed(pairs):
+        at = proven.get(sha256_hex(line))
+        best = at if best is None else best if at is None else min(at, best)
+        if best is not None and record.get("prediction_id"):
+            out[record["prediction_id"]] = best  # the first line of a repeated id is the one read, and is set last
+    return out
+
+
+def load(path: Path, now: datetime, receipts: Iterable[Mapping[str, Any]]) -> Log:
+    """The log's decisions written at or before ``now``. ``receipts`` are the writer's ``append_receipt`` records
+    (``through_sha256``, ``completed_db``). A decision with no receipt before its entry open is input-excluded as
+    late, whatever its class. Raises :class:`ChainError` on a broken chain or a wrong header, and for a log that does
+    not exist: no log is not an empty log."""
     if not Path(path).is_file():
         raise ChainError(f"{Path(path).name}: no decision log")
     pairs = verify(path, prereg_sha256=prereg_sha256())
@@ -137,21 +165,31 @@ def load(path: Path, now: datetime) -> Log:
         raise ChainError(f"{Path(path).name}: first record is not an {T.FORMAT} header for {STREAM}")
     view = build_view(STREAM, path, pairs, now)
     got = T.read(view.records)
-    decisions, rekeyed = one_cluster_per_security(got.decisions)
-    return Log(tuple(decisions), {**got.activity(), "records_after_now": view.total_records - len(view.records)},
+    at = _on_disk(pairs, receipts, now)
+    kept = [d if d.prediction_id in at and at[d.prediction_id] < T.entry_open(d.entry_date) else _late(d)
+            for d in got.decisions]
+    late = sum(new is not old for new, old in zip(kept, got.decisions, strict=True))
+    decisions, rekeyed = one_cluster_per_security(kept)
+    return Log(tuple(decisions), {**got.activity(), "records_after_now": view.total_records - len(view.records),
+                                  "not_proven_on_disk_before_entry": late},
                view.head_sha256, rekeyed)
 
 
 # ---------------------------------------------------------------------------------------------- maturity
 
 
+def capture_ends(captures: Iterable[Mapping[str, Any]], now: datetime) -> list[tuple[datetime, datetime]]:
+    """The start and end of every capture that can mature a session (:func:`matured_through`), oldest end first."""
+    ran = [tuple(datetime.fromisoformat(c[k]).astimezone(UTC) for k in ("ended_db", "started_db")) for c in captures
+           if c.get("mode") == "daily" and c.get("scheduled") is True and c.get("status") in ("OK", "PARTIAL")]
+    return [(start, end) for end, start in sorted(ran) if end <= now]
+
+
 def matured_through(captures: Iterable[Mapping[str, Any]], held: Sequence[date], now: datetime) -> date | None:
     """The last held session a horizon may end on and be matured (rule 7): one after whose 20:00 New York time a
     scheduled ``daily`` price capture started and ran (``OK`` or ``PARTIAL``) and ended by ``now``. ``captures`` are the
     capture's ``run_end`` records. A failed run, or one started by hand, matures nothing."""
-    ran = [datetime.fromisoformat(c["started_db"]).astimezone(UTC) for c in captures
-           if c.get("mode") == "daily" and c.get("scheduled") is True and c.get("status") in ("OK", "PARTIAL")
-           and datetime.fromisoformat(c["ended_db"]).astimezone(UTC) <= now]
+    ran = [start for start, _ in capture_ends(captures, now)]
     if not ran:
         return None
     last = max(ran)
@@ -195,6 +233,12 @@ def cell_events(decisions: Iterable[T.Decision], window: Window, horizon: int, *
                                      span[0], span[-1], d, d, T.EXCLUDED, exclusion_kind=LATE))
     events = R.look_events(inside, window.family, horizon, matured, held) + absent
     return events, {"before_window": len(mine) - len(inside), "not_in_log_counted_late": len(absent)}
+
+
+def cohort_sha256(events: Iterable[T.Decision]) -> str:
+    """The hash that freezes a cell's events: each one's id, class, kind and bucket."""
+    return digest(sorted([d.prediction_id, d.cls, d.exclusion_kind, d.side, d.quintile, d.perma, d.issuer_cik]
+                         for d in events))
 
 
 # ---------------------------------------------------------------------------------------------- the trigger

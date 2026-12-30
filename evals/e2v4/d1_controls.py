@@ -147,8 +147,9 @@ def shuffled_relationship(decisions: Sequence[Decision], outcomes: Mapping[str, 
                   key=lambda d: (d.day0, d.prediction_id))
     per_day = Counter(d.day0 for d in done)
     out = {"judged": False, "events": len(done), "days": len(per_day),
-           "events_alone_on_their_day": sum(1 for n in per_day.values() if n == 1), "n_shuffles": n_shuffles,
-           "seed": seed, "observed_statistic": None, "shuffled_mean": None, "share_at_or_above": None}
+           "events_alone_on_their_day": sum(1 for n in per_day.values() if n == 1),
+           "events_on_days_no_shuffle_can_change": 0, "n_shuffles": n_shuffles, "seed": seed,
+           "observed_statistic": None, "shuffled_mean": None, "share_at_or_above": None}
     top = np.array([d.quintile == top_q for d in done], dtype=bool)
     if not top.any():
         return out
@@ -157,6 +158,11 @@ def shuffled_relationship(decisions: Sequence[Decision], outcomes: Mapping[str, 
     excess = np.array([float(_excess(outcomes[d.prediction_id])) for d in done])
     weight = side * (top / top.sum() - 1.0 / n)  # the cost is the same for every event, so it cancels
     observed = float((weight * excess).sum())
+    on_day: dict[date, list[int]] = {}
+    for i, d in enumerate(done):
+        on_day.setdefault(d.day0, []).append(i)
+    out["events_on_days_no_shuffle_can_change"] = sum(
+        len(at) for at in on_day.values() if len(set(weight[at])) == 1 or len(set(excess[at])) == 1)
     days = {k: i for i, k in enumerate(sorted(per_day))}
     group = np.array([days[d.day0] for d in done], dtype=np.uint64) << np.uint64(44)
     at_or_above, total, chunk = 0, 0.0, max(1, CHUNK_CELLS // n)

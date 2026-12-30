@@ -4,11 +4,17 @@ After a session's ``universe_run decide`` (20:01 New York time), ``write`` turns
 ``e2-stream-v1`` records e2-v3 reads: one per event and horizon, whatever the event's class. It adds what the
 universe run leaves to the selection: the side, the strength and the quintile of each read event.
 
-**Switched off.** A family is written only from its W₀, and W₀ exists only in its committed window-open receipt
-(``docs/research/d1-window-open/<family>.json``, checked by ``evals.e2v4.d1_reader.Window``). No receipt is committed,
-so ``write`` refuses before it opens a database connection or creates a file. Nothing here opens a window, and no
-timer is installed. Opening one is the owner's own decision, and this producer version must be qualified first
-(§10.7).
+**Switched off.** A family is written only from its W₀, and W₀ exists only in its window-open receipt
+(``docs/research/d1-window-open/<family>.json``). :func:`windows` trusts a receipt only when all of this holds:
+
+* its bytes are those of the checked-out commit, and that commit is on ``origin/main``. A file someone placed or
+  edited on the host opens nothing;
+* the release registry of the same commit holds e2-v4 signed off, at the manifest hash of the code that runs, and the
+  receipt names that hash;
+* the receipt names this writer's version, and the qualified-versions record holds it (§10.7).
+
+None is committed, so ``write`` refuses before it opens a database connection or creates a file. Nothing here opens a
+window, and no timer is installed. Opening one is the owner's own decision.
 
 **What it refuses to log.** A run before D, or at or after the entry session's 09:30; a universe run that does not
 rest on the qualified-versions record; a log whose chain is broken. An event with no record is not lost: the look
@@ -19,20 +25,25 @@ finds its 8-K in the store and counts it input-excluded as late (rule 3).
 dividend and split), and ``analysis.d1_ranking`` gives the strength. The universe run checks 60 of those 61 closes. A
 61st that is not available at D, or a volatility of zero, makes the event input-excluded, by that bar's kind.
 
-**Once.** A prediction id already in the log is not written again, so a second run adds nothing. The records of one
-run are appended in one write. The log is ``<run dir>/decision_log/d1_forward_v1.jsonl``, and each run keeps its own
+**Once, and on disk before the open.** The log is read, checked and extended under one exclusive lock, and a prediction
+id it already holds is not written again. The database clock is read again inside the lock, and at or after the entry
+open nothing is appended. Once the lines are on disk the run records an ``append_receipt`` with the log's last line and
+the database clock. If that clock has passed the entry open there is no receipt, the run ends ``LATE``, and the reader
+counts those decisions as late. The log is ``<run dir>/decision_log/d1_forward_v1.jsonl``, and each run keeps its own
 hash-chained run record beside it.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
+import subprocess
 import sys
 import uuid
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -43,7 +54,9 @@ from analysis import d1_ranking as K
 from analysis import d1_selection as S
 from evals.e2v3 import STREAM
 from evals.e2v3 import d1_stream as T
+from evals.e2v4 import VERSION
 from evals.e2v4 import d1_reader as DR
+from evals.e2v4 import manifest as MF
 from evals.e2v4 import source_log as SL
 from ingestion.d1_forward import qualified_versions as QV
 from ingestion.d1_forward import reader as RD
@@ -54,6 +67,8 @@ PRODUCER = "decision_log"
 PRODUCER_VERSION = "d1-decision-log-v1"
 ROOT = Path(__file__).resolve().parents[2]
 WINDOWS = Path("docs/research/d1-window-open")
+REGISTRY = Path("evals/RELEASED.json")
+MAIN = "refs/remotes/origin/main"
 CODE = ("ingestion/d1_forward/decision_log.py", "ingestion/d1_forward/reader.py", "ingestion/d1_forward/store.py",
         "ingestion/d1_forward/universe_run.py", "analysis/d1_forward_universe.py", "analysis/d1_ranking.py",
         "analysis/d1_selection.py", "analysis/d1_visibility.py", "evals/e2v3/d1_stream.py",
@@ -68,16 +83,55 @@ class WriteRefused(RuntimeError):
     """The session's decisions may not be logged by this run."""
 
 
-def windows(root: Path = ROOT) -> dict[str, DR.Window]:
-    """Each family's open window, from its committed receipt. A family without one is absent; a receipt that does not
-    check raises."""
+def _git(root: Path, *args: str) -> bytes:
+    try:
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"window-open receipt: git could not be asked ({type(exc).__name__})") from None
+    if done.returncode:
+        raise ValueError(f"window-open receipt: git {args[0]} refused, so nothing proves the receipt is committed")
+    return done.stdout
+
+
+def _committed(root: Path, rel: Path) -> bytes:
+    """``rel``'s bytes, which must be the checked-out commit's."""
+    data = (Path(root) / rel).read_bytes()
+    if _git(root, "show", f"HEAD:./{rel.as_posix()}") != data:
+        raise ValueError(f"{rel.name}: the file is not the committed one")
+    return data
+
+
+def _check_release(root: Path, receipt: Mapping[str, Any], qualified: Sequence[str] | None) -> None:
+    """The receipt rests on the signed e2-v4 that runs and on a qualified writer, or ``ValueError``."""
+    running = MF.verify()["manifest_sha256"]
+    entries = json.loads(_committed(root, REGISTRY))["entries"]
+    signed = [e for e in entries if e.get("path") == "evals/e2v4" and e.get("version") == VERSION]
+    if len(signed) != 1 or signed[0].get("manifest_sha256") != running:
+        raise ValueError(f"window-open receipt: the release registry does not hold the {VERSION} that runs")
+    approval = str(signed[0].get("approved_by") or "").strip()
+    if not approval or approval.startswith("PENDING"):
+        raise ValueError(f"window-open receipt: {VERSION} is not signed off in the release registry")
+    if (receipt.get("e2_version"), receipt.get("e2_manifest_sha256")) != (VERSION, running):
+        raise ValueError(f"window-open receipt: it was not sealed for the {VERSION} that runs")
+    if receipt.get("decision_log_producer") != PRODUCER_VERSION:
+        raise ValueError(f"window-open receipt: it was not sealed for {PRODUCER_VERSION}")
+    if PRODUCER_VERSION not in (QV.producer_versions(QV.load()) if qualified is None else qualified):
+        raise ValueError(f"window-open receipt: {PRODUCER_VERSION} is not in the qualified-versions record")
+
+
+def windows(root: Path = ROOT, qualified: Sequence[str] | None = None) -> dict[str, DR.Window]:
+    """Each family's open window, from its receipt (module docstring). A family without one is absent; a receipt that
+    does not check raises. ``qualified`` replaces the record's producer versions, for tests."""
     out = {}
     for family in T.FAMILIES:
         path = Path(root) / WINDOWS / f"{family}.json"
         if path.is_symlink():
             raise ValueError(f"{path.name}: a window-open receipt may not be a symlink")
         if path.exists():
-            window = DR.Window.from_receipt(json.loads(path.read_text(encoding="utf-8")))
+            receipt = json.loads(_committed(root, WINDOWS / path.name))
+            _git(root, "merge-base", "--is-ancestor", "HEAD", MAIN)
+            _check_release(root, receipt, qualified)
+            window = DR.Window.from_receipt(receipt)
             if window.family != family:
                 raise ValueError(f"{path.name} opens {window.family}")
             out[family] = window
@@ -149,30 +203,45 @@ def _decisions(run_dir: Path, session: date, record: Mapping) -> tuple[str, list
     return run_id, [r for r in lines if r["kind"] == "decision"], list(start["qualified"])
 
 
-def _append(path: Path, records: Sequence[Mapping[str, Any]], now: datetime) -> int:
+def _append(path: Path, records: Sequence[Mapping[str, Any]], clock: Callable[[], datetime], before: datetime
+            ) -> tuple[int, str | None]:
     """Append the records the log does not hold, after its verified last line, in one write. The first append writes
-    the header. Returns the number of predictions written."""
-    pairs = SL.verify(path, prereg_sha256=DR.prereg_sha256()) if path.exists() else []
-    have = {r.get("prediction_id") for _, r in pairs}
-    new = [r for r in records if r["prediction_id"] not in have]
-    if not new:
-        return 0
-    head = [] if pairs else [T.header(DR.prereg_sha256(), now.isoformat())]
-    with open(path, "ab") as stream:
-        stream.write(SL.extend(pairs, [*head, *new]))
-        stream.flush()
-        os.fsync(stream.fileno())
-    return len(new)
+    the header. Returns how many were written and the sha256 of the log's last line (``None`` for no log).
+
+    The check, the choice of new records, the clock and the write are under one exclusive lock, so two writers never
+    extend the same line. At or after ``before`` nothing is written."""
+    with open(path.with_name(path.name + ".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # released when the file closes
+        pairs = SL.verify(path, prereg_sha256=DR.prereg_sha256()) if path.exists() else []
+        have = {r.get("prediction_id") for _, r in pairs}
+        new = [r for r in records if r["prediction_id"] not in have]
+        if not new:
+            return 0, SL.sha256_hex(pairs[-1][0]) if pairs else None
+        now = clock()
+        if now >= before:
+            raise WriteRefused("the entry session opened before the records could be appended")
+        data = SL.extend(pairs, [*([] if pairs else [T.header(DR.prereg_sha256(), now.isoformat())]), *new])
+        with open(path, "ab") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if not pairs:  # the new file's name must be on disk too
+            folder = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(folder)
+            finally:
+                os.close(folder)
+        return len(new), SL.sha256_hex(data[:-1].rsplit(b"\n", 1)[-1])
 
 
 def write(engine: Any, run_dir: Any, session: date, *, root: Path = ROOT, cal: S.Calendar | None = None,
-          record: Mapping | None = None) -> dict:
+          record: Mapping | None = None, qualified_writer: Sequence[str] | None = None) -> dict:
     """Log session ``session``'s decisions for every family whose window holds it (module docstring). ``engine`` and
     ``run_dir`` may be callables that give them, so that a closed window needs neither. Returns the ``run_end``."""
     cal = cal or S.RegularCalendar()
     if not cal.is_open(session):
         raise WriteRefused(f"{session} is not a regular session")
-    open_now = {f: w for f, w in windows(root).items() if session >= w.w0}
+    open_now = {f: w for f, w in windows(root, qualified_writer).items() if session >= w.w0}
     if not open_now:
         raise NotOpen(f"no forward D1 window is open at {session}: no family has a window-open receipt with W0 by then")
     record = QV.load() if record is None else record
@@ -201,13 +270,20 @@ def write(engine: Any, run_dir: Any, session: date, *, root: Path = ROOT, cal: S
                        for x, (cls, call) in calls for h in T.HORIZONS]
             for r in records:
                 T.parse(r)  # a record the reader would refuse is never written
-            written = _append(log_path(run_dir), records, at)
+            written, head = _append(log_path(run_dir), records, lambda: ST.db_now(engine), T.entry_open(entry))
+            done = ST.db_now(engine)
+            in_time = done < T.entry_open(entry)
+            if in_time and head is not None:
+                log.write("append_receipt", session=session.isoformat(), through_sha256=head,
+                          completed_db=done.isoformat())
+            elif not in_time:
+                log.write("failure", stage="append", error="Late", reason="on disk only after the entry open")
         except Exception as exc:
             log.write("failure", stage="write", error=type(exc).__name__, reason=ST._short(exc))
             log.write("run_end", session=session.isoformat(), status="FAILED")
             raise
         counts = Counter(f"{x['family']}/{cls}" for x, (cls, _) in calls)
-        return log.write("run_end", session=session.isoformat(), status="OK", events=len(calls),
+        return log.write("run_end", session=session.isoformat(), status="OK" if in_time else "LATE", events=len(calls),
                          records=len(records), written=written, counts=dict(sorted(counts.items())))
 
 
@@ -260,7 +336,7 @@ def main(argv: Iterable[str] | None = None, *, engine: Any = None, run_dir: Path
         print(json.dumps({"status": type(exc).__name__, "reason": str(exc)}, sort_keys=True))
         return 2
     print(json.dumps({k: end[k] for k in ("run_id", "status", "session", "events", "written")}, sort_keys=True))
-    return 0
+    return 0 if end["status"] == "OK" else 1
 
 
 if __name__ == "__main__":  # pragma: no cover

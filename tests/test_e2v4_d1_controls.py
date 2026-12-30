@@ -223,6 +223,12 @@ def test_an_event_alone_on_its_day_is_not_shuffled_and_an_empty_top_quintile_has
     got = C.shuffled_relationship(events, outcomes)
     assert got["events_alone_on_their_day"] == got["events"] == 12 and got["share_at_or_above"] == 1.0
     assert got["shuffled_mean"] == pytest.approx(got["observed_statistic"])
+    assert got["events_on_days_no_shuffle_can_change"] == 12
+    # two days of two: on the first both events carry the same return, so only the second can move the statistic
+    pair = [dec(n, HELD[100 + n // 3], quintile=q) for n, q in ((1, 5), (2, 1), (3, 5), (4, 1))]
+    returns = {d.prediction_id: out(d, r) for d, r in zip(pair, ("0.1", "0.1", "0.2", "0.3"), strict=True)}
+    got = C.shuffled_relationship(pair, returns)
+    assert (got["events_alone_on_their_day"], got["events_on_days_no_shuffle_can_change"]) == (0, 2)
     d = dec(1, HELD[100], quintile=2)
     got = C.shuffled_relationship([d], {d.prediction_id: out(d, "0.1")})
     assert got["observed_statistic"] is None and got["share_at_or_above"] is None
@@ -252,6 +258,12 @@ def test_the_quintile_is_the_rankings():
 # --------------------------------------------------------------------------------------------------- the log
 
 
+def _on_disk(path: Path) -> list[dict]:
+    """A receipt per line, each just after its own record's time."""
+    return [{"through_sha256": SL.sha256_hex(line), "completed_db": json.loads(line).get("run_at", "2027-01-01T00:00:00+00:00")}
+            for line in path.read_bytes().splitlines()[1:]]
+
+
 def _write(path: Path, records, *, prereg: str | None = None) -> Path:
     previous, lines = None, []
     for r in [T.header(prereg or DR.prereg_sha256(), T.deadline(HELD[90]).isoformat()), *records]:
@@ -264,19 +276,19 @@ def _write(path: Path, records, *, prereg: str | None = None) -> Path:
 
 def test_the_log_is_read_to_the_instant_and_a_broken_or_absent_one_is_refused(tmp_path):
     path = _write(tmp_path / "log.jsonl", [rec(1, HELD[100]), rec(2, HELD[101])])
-    log = DR.load(path, T.deadline(HELD[100]))
+    log = DR.load(path, T.deadline(HELD[100]), _on_disk(path))
     assert [d.day0 for d in log.decisions] == [HELD[100]] and log.activity["records_after_now"] == 1
     with pytest.raises(SL.ChainError, match="no decision log"):
-        DR.load(tmp_path / "none.jsonl", T.deadline(HELD[100]))
+        DR.load(tmp_path / "none.jsonl", T.deadline(HELD[100]), [])
     with pytest.raises(SL.ChainError, match="prereg"):
-        DR.load(_write(tmp_path / "other.jsonl", [], prereg="0" * 64), T.deadline(HELD[100]))
+        DR.load(_write(tmp_path / "other.jsonl", [], prereg="0" * 64), T.deadline(HELD[100]), [])
     raw = path.read_bytes()
     path.write_bytes(raw.replace(b'"side":1', b'"side":-1', 1))
     with pytest.raises(SL.ChainError):
-        DR.load(path, T.deadline(HELD[101]))
+        DR.load(path, T.deadline(HELD[101]), [])
     path.write_bytes(raw[:-30])  # a torn last line
     with pytest.raises(SL.ChainError):
-        DR.load(path, T.deadline(HELD[101]))
+        DR.load(path, T.deadline(HELD[101]), [])
 
 
 def test_the_chain_check_agrees_with_e2_v1s(tmp_path):
@@ -306,7 +318,8 @@ def test_the_chain_check_agrees_with_e2_v1s(tmp_path):
 
 def test_a_security_whose_cik_changes_stays_one_cluster(tmp_path):
     a, b = rec(1, HELD[100], cik=7), rec(2, HELD[160], cik=9, perma="P7")
-    log = DR.load(_write(tmp_path / "log.jsonl", [a, b]), T.deadline(HELD[160]))
+    path = _write(tmp_path / "log.jsonl", [a, b])
+    log = DR.load(path, T.deadline(HELD[160]), _on_disk(path))
     assert [d.issuer_cik for d in log.decisions] == ["0000000007"] * 2 and log.issuers_rekeyed == 1
     raw = [T.parse(a), T.parse(b)]
     with pytest.raises(ValueError, match="two issuers"):  # what e2-v3 would do with the log as written

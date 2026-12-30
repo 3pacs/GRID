@@ -252,7 +252,7 @@
       "suite": "e2",
       "version": "e2-v4",
       "path": "evals/e2v4",
-      "manifest_sha256": "a7dc49bb2c5396918b34f1632ffff096c18111bdeb1b900aa2541eb3a8061a4b",
+      "manifest_sha256": "9c1a596d2f09a4dc04c68a38df952b9400b3e5b6a7214608bda735e354fe711c",
       "released_in": "GRID issue #1131 (proposal; pull request pending)",
       "approved_by": "PENDING: a proposal for independent review and the owner's sign-off before W0; not activated",
       "note": "E2 v4 (proposal): d1.controls.v1, D0 contract section 5.1's +/-60-session placebo and shuffled-relationship control for the forward D1 cells (owner ruling 4 of 2026-12-17), reported and never judged; and the reader of the d1_forward_v1 log that e2-v3 left to a later version (chain verification, window membership, rule 7's capture clock and look trigger, 8-Ks missing from the log counted late, one cluster per security). The judged rule stays e2-v3's, unchanged. Sibling of evals/e2 (e2-v1, live), evals/e2v2 and evals/e2v3; it imports e2-v1 and e2-v3 and verifies both manifests. Writes nothing, no run command, no activation."
