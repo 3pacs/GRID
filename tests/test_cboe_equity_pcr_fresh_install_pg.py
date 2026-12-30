@@ -20,7 +20,8 @@ could both pass the stored-dates recheck before either wrote, and since
 uq_raw_series_composite includes pull_timestamp, both would store a SUCCESS
 row for one session. The second test runs two pullers on two connections,
 holds the first one's insert transaction open after its inserts, and checks
-the second waits for the writer lock, then stores nothing.
+the second waits for the writer lock, then stores nothing. The third test does
+the same for an index file (VIX), which grid-hermes and grid-scheduler both pull.
 
 Throwaway schema per test, dropped afterwards. Skips without
 ``GRID_TEST_DB_URL``; the CI step "Cboe equity put/call fresh-install
@@ -40,6 +41,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import pandas as pd
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
@@ -288,3 +290,50 @@ def test_overlapping_runs_store_one_success_row_per_session(pg_engine, monkeypat
         (EQUITY_PUT_CALL_SERIES_ID, _SESSION, "SUCCESS", 1),
         (PUT_CALL_SERIES_ID, _SESSION, "SUCCESS", 1),
     ]
+
+
+def test_overlapping_index_pulls_store_one_vix_close_per_session(pg_engine, monkeypatch) -> None:
+    # Run A inserts the day's close and is held before commit. Run B has the
+    # same file, must wait on the series lock, then find A's row on file.
+    csv = pd.DataFrame({"DATE": ["11/20/2026"], "CLOSE": [17.5]})
+    first, second = CBOEIndicesPuller(pg_engine), CBOEIndicesPuller(pg_engine)
+    for puller in (first, second):
+        monkeypatch.setattr(puller, "_download_csv", lambda _url: csv)
+
+    inserted_by_a, release_a = threading.Event(), threading.Event()
+    real_insert = first._insert_raw
+
+    def insert_then_hold(**kwargs: Any) -> Any:
+        out = real_insert(**kwargs)
+        inserted_by_a.set()
+        assert release_a.wait(60)
+        return out
+
+    monkeypatch.setattr(first, "_insert_raw", insert_then_hold)
+
+    a_out: dict[str, Any] = {}
+    b_out: dict[str, Any] = {}
+    run_a = _run(lambda: [first.pull_index("CBOE:VIX")], a_out)
+    try:
+        assert inserted_by_a.wait(30), a_out
+        # Another series has its own lock, so it isn't held up.
+        other = second.pull_index("CBOE:VIX3M")
+        run_b = _run(lambda: [second.pull_index("CBOE:VIX")], b_out)
+        deadline = time.monotonic() + 15
+        while _advisory_lock_waiters(pg_engine) == 0 and run_b.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        b_waited = _advisory_lock_waiters(pg_engine) == 1 and run_b.is_alive()
+    finally:
+        release_a.set()
+    run_a.join(60)
+    run_b.join(60)
+
+    assert other["status"] == "SUCCESS" and other["rows_inserted"] == 1
+    assert b_waited, "the second run did not wait for the series lock"
+    assert a_out["results"]["CBOE:VIX"] == {"status": "SUCCESS", "rows_inserted": 1, "feature_name": "CBOE:VIX"}
+    assert b_out["results"]["CBOE:VIX"] == {"status": "SUCCESS", "rows_inserted": 0, "feature_name": "CBOE:VIX"}
+    with pg_engine.connect() as conn:
+        rows = conn.execute(text(
+            "SELECT obs_date, value, count(*) FROM raw_series WHERE series_id = 'CBOE:VIX' GROUP BY 1, 2"
+        )).fetchall()
+    assert [tuple(r) for r in rows] == [(_SESSION, 17.5, 1)]
