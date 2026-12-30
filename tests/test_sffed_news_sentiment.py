@@ -150,7 +150,7 @@ def test_nothing_new_is_unchanged():
     requests.ConnectionError("down"),
     "<html>moved</html>",
     _csv((TODAY - timedelta(days=31), 0.1)),  # abandoned file, not "nothing new"
-])
+], ids=["down", "moved", "frozen"])    # no date in a test's name: the two halves of a CI run may start on different days
 def test_a_missing_broken_or_frozen_file_is_failed(body):
     out, conn = _pull(body)
     assert conn.inserts() == []
