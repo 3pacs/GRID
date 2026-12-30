@@ -17,6 +17,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import os
 import sys
 import time
@@ -265,19 +266,30 @@ COINGECKO_COINS = {
 }
 
 
-def _completed_days(points: list[list[float]]) -> list[tuple[date, float]]:
-    """CoinGecko daily points under the UTC day they close.
+# CoinGecko publishes a finished UTC day's 00:00 point after 00:35 UTC.
+COINGECKO_CLOSE_DELAY = timedelta(minutes=35)
 
-    A daily point is stamped 00:00 UTC and holds the price at that instant, which is the close
-    of the day before. Filing it under its own date put every price one day late (#1084). The
-    answer's last point is usually the live price at the time of the call: no close, so dropped.
+
+def _add_completed_days(days: dict[date, float], points: list[list[float]], received_at: datetime,
+                        *, positive: bool) -> None:
+    """Add CoinGecko's daily points to ``days``, each under the UTC day it closes.
+
+    A daily point is stamped 00:00 UTC and holds the value at that instant, which closes the day
+    before. Filing it under its own date put every price one day late (#1084). A point at any
+    other instant is a live value, not a close, and one not yet published by ``received_at``
+    isn't final: both are left out. Two different values for one day are refused, not picked from.
     """
-    out: list[tuple[date, float]] = []
     for ms, value in points:
         at = datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
-        if (at.hour, at.minute) == (0, 0):
-            out.append((at.date() - timedelta(days=1), value))
-    return out
+        if at != datetime.combine(at.date(), datetime.min.time(), tzinfo=timezone.utc):
+            continue
+        if at + COINGECKO_CLOSE_DELAY > received_at:
+            continue
+        if value is None or not math.isfinite(value) or value < 0 or (positive and value == 0):
+            continue
+        day = at.date() - timedelta(days=1)
+        if days.setdefault(day, value) != value:
+            raise ValueError(f"CoinGecko gave two values for {day}")
 
 
 def pull_coingecko_bulk(engine) -> list[dict]:
@@ -316,8 +328,9 @@ def pull_coingecko_bulk(engine) -> list[dict]:
             continue
 
         # Market chart — loop 365 days at a time for up to 5 years
-        all_prices = []
-        all_volumes = []
+        prices: dict[date, float] = {}
+        volumes: dict[date, float] = {}
+        conflict = None
 
         for chunk in range(5):  # 5 chunks × 365 days = ~5 years
             days_end = chunk * 365
@@ -328,13 +341,18 @@ def pull_coingecko_bulk(engine) -> list[dict]:
             try:
                 resp = requests.get(
                     f"https://api.coingecko.com/api/v3/coins/{coin_id}/market_chart/range",
-                    params={"vs_currency": "usd", "from": from_ts, "to": to_ts},
+                    params={"vs_currency": "usd", "from": from_ts, "to": to_ts, "interval": "daily"},
                     headers=headers, timeout=30,
                 )
                 if resp.status_code == 200:
                     data = resp.json()
-                    all_prices += _completed_days(data.get("prices", []))
-                    all_volumes += _completed_days(data.get("total_volumes", []))
+                    received_at = datetime.now(timezone.utc)
+                    try:
+                        _add_completed_days(prices, data.get("prices", []), received_at, positive=True)
+                        _add_completed_days(volumes, data.get("total_volumes", []), received_at, positive=False)
+                    except ValueError as exc:
+                        conflict = str(exc)
+                        break
                 elif resp.status_code == 429:
                     log.warning("CoinGecko rate limited, sleeping 60s...")
                     time.sleep(60)
@@ -343,6 +361,11 @@ def pull_coingecko_bulk(engine) -> list[dict]:
             except Exception as e:
                 log.warning("CoinGecko {c} chunk {ch} failed: {e}", c=coin_id, ch=chunk, e=str(e))
 
+        if conflict:
+            log.warning("CoinGecko {c}: {e}; nothing stored for this coin", c=coin_id, e=conflict)
+            results.append({"coin": coin_id, "error": conflict})
+            continue
+        all_prices, all_volumes = sorted(prices.items()), sorted(volumes.items())
         count_close = _bulk_insert(engine, source_id, f"CG:{coin_id}:close", all_prices)
         count_vol = _bulk_insert(engine, source_id, f"CG:{coin_id}:volume", all_volumes)
 
