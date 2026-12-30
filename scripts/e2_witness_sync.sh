@@ -33,27 +33,30 @@
 #      origin/main afterwards: a push that never lands must not be silent.
 #
 # Environment overrides (tests): E2_VAULT_SYNC (sync script), E2_SCOREBOARD_LOCK,
-# E2_PAPERLOG_CLONE, E2_BOARD_DIR, E2_WITNESS_LOCK_WAIT_S.
+# E2_PAPERLOG_CLONE, E2_BOARD_DIR, E2_WITNESS_LOCK_WAIT_S. E2_WITNESS_FOLDER, E2_WITNESS_NAME and
+# E2_WITNESS_TAG let another log use the same checks (scripts/net_call_record_anchor_copy.sh).
 # An exit-4 refusal repeats on every run until a human repairs the folder.
 # Exit codes: 0 ok / nothing to do; 2 unsafe clone or missing tool; 3 changes
 # outside the folder; 4 the folder is not a pure append; 5 not pushed.
 set -euo pipefail
 
 CLONE="${1:-/home/grid/dev/obsidian-vault-e2witness}"
-FOLDER="05-GRID/Paper-Log/e2"
+FOLDER="${E2_WITNESS_FOLDER:-05-GRID/Paper-Log/e2}"
+NAME="${E2_WITNESS_NAME:-e2 scoreboard}"
+TAG="${E2_WITNESS_TAG:-e2-witness}"
 SYNC="${E2_VAULT_SYNC:-/home/grid/bin/obsidian-vault-sync.sh}"
 SCOREBOARD_LOCK="${E2_SCOREBOARD_LOCK:-/tmp/grid-e2-scoreboard.lock}"
 PAPERLOG="${E2_PAPERLOG_CLONE:-/home/grid/dev/obsidian-vault-paperlog}"
 BOARD_DIR="${E2_BOARD_DIR:-/data/grid/evals/e2_scoreboard}"
 LOCK_WAIT_S="${E2_WITNESS_LOCK_WAIT_S:-30}"
 
-say() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] e2-witness: $*"; }
+say() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $TAG: $*"; }
 alert() {
   say "$1"
   if command -v agent-report >/dev/null 2>&1; then
     local body; body="$(mktemp)"
-    printf 'E2 scoreboard witness on %s: %s\n\nclone: %s\n' "$(hostname -s)" "$1" "$CLONE" > "$body"
-    agent-report e2-witness "e2-witness-$2" "$body" >/dev/null 2>&1 || true
+    printf '%s witness on %s: %s\n\nclone: %s\n' "$NAME" "$(hostname -s)" "$1" "$CLONE" > "$body"
+    agent-report "$TAG" "$TAG-$2" "$body" >/dev/null 2>&1 || true
     rm -f "$body"
   fi
 }
@@ -123,7 +126,7 @@ fi
     fi
     git -c gc.auto=0 add -- "$FOLDER"
     if ! git diff --cached --quiet -- "$FOLDER"; then
-      git -c gc.auto=0 commit -q -m "e2 scoreboard: witness anchors $(date -u +%Y-%m-%dT%H:%M:%SZ)" -- "$FOLDER"
+      git -c gc.auto=0 commit -q -m "$NAME: witness anchors $(date -u +%Y-%m-%dT%H:%M:%SZ)" -- "$FOLDER"
       say "committed $(git rev-parse --short HEAD) ($FOLDER only)"
     else
       say "no new anchor lines"
