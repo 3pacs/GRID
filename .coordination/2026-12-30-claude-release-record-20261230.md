@@ -1,0 +1,8 @@
+- 2026-12-30 claude, branch `claude/release-record-20261230`, base origin/main a74c81bb0. Issue #1110: a recorded artifact digest and a reviewer named with each release. Nothing run on any server.
+  - `scripts/release_record.py` (new): writes `.release-record.json` (ignored by git) into the release folder: commit, tree, digest of `pwa_dist`, installed packages per interpreter, reviewer. `verify` and `compare` read it.
+  - `scripts/deploy_build_hook.sh`: drops the record copied from the previous release, writes the new one after the PWA build and before migrations.
+  - `pwa/sw-version.js`, `pwa/vite.config.js`: the service worker's cache is named after the build's content, not the clock, so the same source builds to the same bytes. A failed stamp now stops the build; it was swallowed.
+  - Reviewer: read from `Reviewed-by` and `Reviewed-head` in the merge commit's message, `not_recorded` with a warning otherwise. Merges don't write those lines yet.
+  - Verified: see the pull request.
+  - Kept out of #1975's files (`deploy.yml`, `docs/DEPLOY.md`, `docs/SERVER-SERVICES.md`, rollback scripts) and #1969's (`deploy_release_swap.sh`).
+  - Left: independent review, CI, Anik's word for the merge. Merge away from the live rollback test on 2027-01-02, 9:00 AM PT (before 8:30 or after 10:00).

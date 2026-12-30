@@ -47,6 +47,9 @@ python3 "${SCRIPT_DIR}/prepare_factory_calendars.py" "$CANDIDATE_DIR"
 
 cd "$CANDIDATE_DIR"
 
+# The candidate starts as a copy of the live release, its record included. That record describes the other release.
+rm -f .release-record.json
+
 pip install -r requirements.txt
 
 # 2026-11-04: the GRID units run the Python 3.14 venv (deploy/python314/cutover.sh writes a py314.conf drop-in per
@@ -64,6 +67,14 @@ fi
 # Node" step, run once per job before this hook is invoked) via $PATH -- this
 # hook does not repeat that setup.
 cd pwa && npm ci && npm run build && cd ..
+
+# What this release was built from (scripts/release_record.py), before anything touches the database.
+release_pythons=(--python "system=$(command -v python3)")
+if [ -x "${GRID_VENV_314}/bin/python" ]; then
+  release_pythons+=(--python "py314=${GRID_VENV_314}/bin/python")
+fi
+python3 "${SCRIPT_DIR}/release_record.py" write "$CANDIDATE_DIR" "${release_pythons[@]}" \
+  | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 if [ "$SKIP_MIGRATIONS" = "true" ]; then
   echo "::warning::alembic upgrade head skipped via workflow_dispatch input skip_migrations=true"

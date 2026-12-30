@@ -1,24 +1,19 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-import { readFileSync, writeFileSync } from 'fs'
 import { resolve } from 'path'
+import { stampServiceWorker } from './sw-version.js'
 
 const apiProxyTarget = process.env.GRID_API_PROXY_TARGET || 'http://127.0.0.1:8000';
 const wsProxyTarget = process.env.GRID_WS_PROXY_TARGET || 'ws://127.0.0.1:8000';
 
-// Stamp the service worker with a build hash so browsers pick up new versions.
+// Stamp the service worker with a digest of the build so browsers pick up new versions.
 function swVersionPlugin() {
     return {
         name: 'sw-version-stamp',
+        apply: 'build',
         closeBundle() {
-            const swPath = resolve(__dirname, '../pwa_dist/service-worker.js');
-            try {
-                const stamp = `grid-${Date.now()}`;
-                let content = readFileSync(swPath, 'utf-8');
-                content = content.replace(/grid-v1/g, stamp);
-                writeFileSync(swPath, content, 'utf-8');
-                console.log(`[sw-version] stamped service worker → ${stamp}`);
-            } catch { /* service worker may not exist in dev */ }
+            const stamp = stampServiceWorker(resolve(__dirname, '../pwa_dist'));
+            console.log(`[sw-version] stamped service worker → ${stamp}`);
         },
     };
 }
