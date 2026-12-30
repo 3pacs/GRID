@@ -30,7 +30,9 @@ import stat
 import threading
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -44,6 +46,8 @@ RUN_AT = time(20, 15)
 #: The card unit's own time limit (90 minutes) and then some.
 GRACE = timedelta(hours=2)
 KINDS = (RC.CARD, RC.ABSTENTION)
+#: The kinds of line ``d1_card_record.record`` writes.
+LINES = ("run_start", "card", "run_end")
 #: A day's file holds under two thousand cards of about 5 kB. Past these a file is not one of the record's.
 MAX_FILE = 64 * 1024 * 1024
 MAX_LINE = 1024 * 1024
@@ -119,53 +123,101 @@ def _aware(value: Any) -> str:
     return value
 
 
-def _texts(value: Any) -> list[str]:
-    _need(isinstance(value, list) and all(isinstance(x, str) for x in value))
-    return value
+def _text(value: Any) -> None:
+    _need(isinstance(value, str))
 
 
-def _text_or_none(value: Any) -> str | None:
-    _need(value is None or isinstance(value, str))
-    return value
+def _count(value: Any) -> None:
+    _need(isinstance(value, int) and not isinstance(value, bool))
 
 
-_LISTS = ("invalidation", "competing_explanations", "observations", "horizons")
-_DICTS = ("mechanism", "already_moved", "abstention", "catalyst", "instrument", "priced_in", "outcome")
+def _number(value: Any) -> None:
+    """A finite number written as text, which is how a card states one."""
+    _need(isinstance(value, str))
+    try:
+        _need(Decimal(value).is_finite())
+    except InvalidOperation:
+        _need(False)
 
 
-def _check_body(b: Any) -> None:
-    """The parts of a card's body that the list and the screen take apart have the shape they take."""
-    _need(isinstance(b, dict) and all(isinstance(b[k], dict) for k in _DICTS))
-    lists = [*(b[k] for k in _LISTS), b["mechanism"]["chain"], b["mechanism"]["counterexamples"],
-             b["abstention"]["reasons"], b.get("inferred_links") or []]
-    _need(all(isinstance(x, list) and all(isinstance(e, dict) for e in x) for x in lists))
-    _need(isinstance(b["priced_in"]["value"], str) and isinstance(b["outcome"]["status"], str))
+def _https(value: Any) -> None:
+    _need(isinstance(value, str) and value.startswith("https://"))
+
+
+@dataclass(frozen=True)
+class _Maybe:
+    """A field that may be absent or ``null``."""
+
+    shape: Any
+
+
+_IDS = _Maybe([_text])
+_STATED = {"state": _text}
+#: Every field of a card's body that the list or the view (``pwa/src/views/ResearchCards.jsx``) takes apart or prints.
+#: A list of one shape is a list of that shape. A field the view starts to use belongs here too.
+BODY = {
+    "mechanism": {"family": _Maybe(_text), "items": _IDS, "chain": [{**_STATED, "step": _text, "because": _IDS}],
+                  "counterexamples": [{"kind": _text, "ids": _IDS}]},
+    "already_moved": {**_STATED, "value": _Maybe(_number), "basis": _text},
+    "abstention": {"reasons": [{"reason": _text}]},
+    "catalyst": {"filing_acceptance": _Maybe(_aware)},
+    "instrument": {"ids": _IDS},
+    "priced_in": {"value": _text, "basis": _text},
+    "outcome": {"status": _text},
+    "horizons": [{"label": _text}],
+    "invalidation": [{**_STATED, "condition": _text, "basis": _Maybe(_text)}],
+    "competing_explanations": [{**_STATED, "explanation": _text}],
+    "observations": [{"version_id": _text, "url": _Maybe(_https), "first_public": _Maybe(_aware),
+                      "content_sha256": _Maybe(_text)}],
+    "inferred_links": _Maybe([{"link_id": _text, "kind": _text, "ids": _IDS, "known_at": _Maybe(_aware),
+                               "effective": _Maybe({"value": _Maybe(_text)})}]),
+    "freshness": _Maybe({"latency_us": _Maybe({k: _Maybe(_count) for k in (
+        "first_public_to_retrieved", "retrieved_to_stored", "stored_to_link")})}),
+}
+
+
+def _check(value: Any, shape: Any) -> None:
+    """``value`` has ``shape``, or ``ValueError``. Fields the shape does not name are left alone."""
+    if isinstance(shape, _Maybe):
+        if value is not None:
+            _check(value, shape.shape)
+    elif isinstance(shape, dict):
+        _need(isinstance(value, dict))
+        for key, part in shape.items():
+            _need(key in value or isinstance(part, _Maybe))
+            _check(value.get(key), part)
+    elif isinstance(shape, list):
+        _need(isinstance(value, list))
+        for part in value:
+            _check(part, shape[0])
+    else:
+        shape(value)
 
 
 def _row(r: Mapping[str, Any]) -> dict:
     """One card version as the list shows it. A field the card does not state is ``None``."""
     b = r["body"]
-    _check_body(b)
-    _need(CARD_ID.fullmatch(r["card_id"]) is not None and r["card_kind"] in KINDS and isinstance(r["version_id"], str))
+    _check(b, BODY)
+    _check(r, {"card_id": _text, "version_id": _text, "supersedes": _Maybe(_text), "day0": _Maybe(_text),
+               "outcome_window_opens": _Maybe(_aware), "read": {"cutoff": _aware}})
+    _need(CARD_ID.fullmatch(r["card_id"]) is not None and r["card_kind"] in KINDS)
     if r.get("day0") is not None:
         date.fromisoformat(r["day0"])
-    if r.get("outcome_window_opens") is not None:
-        _aware(r["outcome_window_opens"])
     seen = (b.get("observations") or [{}])[-1]  # the newest version of the filing
     cik = _CIK.search(seen.get("url") or "")
     moved = b["already_moved"]
     mech = b["mechanism"]
     return {
         "card_id": r["card_id"], "version_id": r["version_id"], "kind": r["card_kind"],
-        "family": _text_or_none(mech["family"]), "items": None if mech["items"] is None else _texts(mech["items"]),
-        "day0": r.get("day0"), "first_public": _text_or_none(b["catalyst"]["filing_acceptance"]),
+        "family": mech.get("family"), "items": mech.get("items"),
+        "day0": r.get("day0"), "first_public": b["catalyst"].get("filing_acceptance"),
         "filer_cik": cik.group(1) if cik else None, "source_url": seen.get("url"),
-        "instrument_ids": _texts(b["instrument"].get("ids") or []),
-        "already_moved": {"state": moved["state"], "value": moved["value"], "basis": moved["basis"]},
-        "reasons": _texts([x["reason"] for x in b["abstention"]["reasons"]]),
+        "instrument_ids": b["instrument"].get("ids") or [],
+        "already_moved": {"state": moved["state"], "value": moved.get("value"), "basis": moved["basis"]},
+        "reasons": [x["reason"] for x in b["abstention"]["reasons"]],
         "chain": [{"step": c["step"], "state": c["state"]} for c in mech["chain"]],
         "contradictions": len(mech["counterexamples"]),
-        "cutoff": _aware(r["read"]["cutoff"]), "supersedes": r.get("supersedes"), "run_id": r["run_id"],
+        "cutoff": r["read"]["cutoff"], "supersedes": r.get("supersedes"), "run_id": r["run_id"],
         "outcome_window_opens": r.get("outcome_window_opens"),
     }
 
@@ -193,7 +245,7 @@ def _index(path: Path, data: bytes) -> dict:
         prev, seq = sha, seq + 1
         try:
             kind, run_id = line["kind"], line["run_id"]
-            _need(line["producer"] == CR.PRODUCER and isinstance(kind, str) and isinstance(run_id, str))
+            _need(line["producer"] == CR.PRODUCER and kind in LINES and isinstance(run_id, str))
             run = runs.get(run_id)
             if kind == "run_start":
                 _need(run is None)

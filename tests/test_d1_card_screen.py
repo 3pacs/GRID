@@ -178,7 +178,8 @@ def _body(**kw) -> dict:
     [START, CARD, {"kind": "run_end", "status": "OK"}], [{"kind": "run_start"}, CARD, END], [CARD, END],
     [START, START, CARD, END], [START, CARD, END, END], [START, END, CARD], [START, CARD, END, START, CARD, END],
     [START | {"producer": "someone_else"}, CARD, END], [START | {"run_id": ["r"]}, CARD, END],
-], ids=range(22))
+    [START, CARD, {"kind": "note"}, END], [START, CARD, {"kind": ["card"]}, END],
+], ids=range(24))
 def test_a_line_that_hashes_but_is_not_a_card_runs_refuses_the_record(tmp_path, client, lines):
     _write_lines(tmp_path, [START, CARD, END])
     assert client.get("/api/v1/research/cards").json()["total"] == 1
@@ -188,6 +189,57 @@ def test_a_line_that_hashes_but_is_not_a_card_runs_refuses_the_record(tmp_path, 
     assert "is not a line of a card run" in got.json()["reason"] and str(tmp_path) not in got.text
     one = client.get(f"/api/v1/research/cards/{READ_CARD['card_id']}")
     assert one.status_code == 503 and str(tmp_path) not in one.text
+
+
+def _fields(shape, at=()):
+    """Every field :data:`CS.BODY` names, as a path into a body (``0`` for a list's first element)."""
+    if isinstance(shape, CS._Maybe):
+        yield from _fields(shape.shape, at)
+    elif isinstance(shape, dict):
+        for key, part in shape.items():
+            yield (*at, key)
+            yield from _fields(part, (*at, key))
+    elif isinstance(shape, list):
+        yield (*at, 0)
+        yield from _fields(shape[0], (*at, 0))
+
+
+#: The sample's card with one of everything the view can print.
+FULL = copy.deepcopy(CARD["body"])
+FULL["abstention"]["reasons"] = [{"reason": "NOT_AN_8K"}]
+FULL["mechanism"]["counterexamples"] = [{"kind": "AN_8K_A_MAY_AMEND_IT", "ids": ["sec-8k:1"]}]
+FULL["mechanism"]["chain"][0]["because"] = ["NOT_AN_8K"]
+FULL["invalidation"][0]["basis"] = "NONE"
+
+
+@pytest.mark.parametrize("path", list(_fields(CS.BODY)), ids=lambda p: ".".join(map(str, p)))
+def test_an_object_where_the_view_prints_or_lists_a_field_refuses_the_record(tmp_path, client, path):
+    _write_lines(tmp_path, [START, _body(**FULL), END])
+    assert client.get(f"/api/v1/research/cards/{READ_CARD['card_id']}").status_code == 200
+    held = FULL
+    for key in path:  # a KeyError or IndexError here means FULL lacks the field
+        held = held[key]
+    # an object is right where an object belongs, whatever else it holds
+    for bad in ([{}], 1.5, *([] if isinstance(held, dict) else [{"x": {}}])):
+        body = copy.deepcopy(FULL)
+        at = body
+        for key in path[:-1]:
+            at = at[key]
+        at[path[-1]] = bad
+        _write_lines(tmp_path, [START, _body(**body), END])
+        assert client.get("/api/v1/research/cards").json()["status"] == "record_broken", bad
+        assert client.get(f"/api/v1/research/cards/{READ_CARD['card_id']}").status_code == 503
+
+
+@pytest.mark.parametrize(("part", "value"), [
+    ("already_moved", {**CARD["body"]["already_moved"], "value": "NaN"}),
+    ("already_moved", {**CARD["body"]["already_moved"], "value": "soon"}),
+    ("observations", [{**CARD["body"]["observations"][0], "url": "javascript:alert(1)"}]),
+    ("observations", [{**CARD["body"]["observations"][0], "first_public": "yesterday"}]),
+    ("observations", [{**CARD["body"]["observations"][0], "first_public": "2026-12-16T21:34:25"}])])
+def test_a_number_a_link_or_a_time_that_is_none_refuses_the_record(tmp_path, part, value):
+    _write_lines(tmp_path, [START, _body(**{part: value}), END])
+    assert CS.load(tmp_path, NOW, CAL)["status"] == "record_broken"
 
 
 def test_a_value_json_does_not_have_and_a_run_in_two_files_are_refused(tmp_path):
