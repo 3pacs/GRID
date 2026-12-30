@@ -67,6 +67,7 @@ from scipy import stats
 
 from alpha_research.validation.gauntlet import (
     DSR_CONFIDENCE,
+    LUCK_TEST_VERSION,
     DeflatedSharpe,
     MaxSharpeTest,
     deflated_sharpe_ratio,
@@ -541,6 +542,27 @@ def _bootstrap_max_t(
     return largest, own
 
 
+def luck_block(matrix: pd.DataFrame, overlap_depth: int = 0) -> tuple[int, dict[str, Any]]:
+    """The luck test's block: the longest :func:`autocorrelation_block` of any trial or the mean.
+
+    The receipt lists every column's block and lag-1 autocorrelation, which
+    series set the block, and the columns whose block hit the ``MIN_BLOCKS`` cap
+    or whose dependence is too small to see at this length (``caveat``).
+    """
+    values = validate_matrix(matrix)
+    series = {"mean trial": values.mean(axis=1), **dict(zip(matrix.columns, values.T, strict=True))}
+    sized = {name: autocorrelation_block(x, int(overlap_depth)) for name, x in series.items()}
+    longest = max(sized, key=lambda name: sized[name][0])
+    return int(sized[longest][0]), {
+        "block": int(sized[longest][0]),
+        "set_by": longest,
+        "columns": {
+            name: {"block": int(block), "acf1": basis["acf1"], "caveat": basis.get("caveat")}
+            for name, (block, basis) in sized.items()
+        },
+    }
+
+
 def matrix_max_sharpe(
     matrix: pd.DataFrame,
     candidates: Sequence[str],
@@ -555,12 +577,16 @@ def matrix_max_sharpe(
     circular blocks (White 2000), which gives the distribution of the *largest*
     t statistic the measured trials reach by luck, with their correlation, tails
     and serial dependence. The spread of the trials' own Sharpes plays no part.
-    Declared trials without a column are taken as independent worthless trials
-    (factor ``Phi(t / s) ** missing``, ``s`` the candidate's own bootstrap
-    standard error, at least 1), so an unmeasured trial still raises the bar.
+    Each declared trial without a column adds ``1 - Phi(t / s)`` to the p-value
+    (``s`` the candidate's own bootstrap standard error, at least 1). That union
+    bound holds however the unmeasured trials depend on the others; that they
+    are no more serially dependent than the candidate is an assumption, since
+    nothing measured can show it.
 
-    The block covers the candidates' and the mean trial's autocorrelation and is
-    never shorter than ``overlap_depth + 1``.
+    The maximum runs over every column, so the block covers the autocorrelation
+    of every column and of the mean trial (:func:`luck_block`): two trending
+    trials that mirror each other cancel in the mean and still reach far. The
+    block is never shorter than ``overlap_depth + 1``.
     """
     values = validate_matrix(matrix)
     names = list(matrix.columns)
@@ -571,10 +597,7 @@ def matrix_max_sharpe(
         raise OverfitInputError("n_trials cannot be below the matrix's trial count")
     where = [names.index(c) for c in candidates]
     depth = int(overlap_depth)
-    block = max(
-        autocorrelation_block(series, depth)[0]
-        for series in [values.mean(axis=1), *(values[:, j] for j in where)]
-    )
+    block, _ = luck_block(matrix, depth)
     n = len(values)
     observed = per_period_sharpe(values, axis=0) * math.sqrt(n)
     largest, own = _bootstrap_max_t(
@@ -586,7 +609,7 @@ def matrix_max_sharpe(
         t = float(observed[where[i]])
         p = (1 + int(np.sum(largest >= t))) / (BOOTSTRAP_DRAWS + 1)
         scale = max(1.0, float(own[:, i].std(ddof=1)))
-        value = float((1 - p) * stats.norm.cdf(t / scale) ** missing)
+        value = max(0.0, 1 - p - missing * float(stats.norm.sf(t / scale)))
         out[candidate] = MaxSharpeTest(
             confidence=value,
             passed=bool(value > confidence),
@@ -685,10 +708,11 @@ def evaluate_trial_matrix(
                 confidence=config.dsr_min,
             )
         except ValueError as exc:  # e.g. non-positive Sharpe variance from extreme moments
-            dsr[candidate] = {"dsr": None, "error": str(exc)}
+            dsr[candidate] = {"dsr": None, "passed": False, "error": str(exc)}
             continue
         dsr[candidate] = {
             "dsr": result.dsr,
+            "passed": result.passed,
             "sharpe_per_period": result.sharpe,
             "sr0_per_period": result.sr0,
             "expected_max_z": result.expected_max_z,
@@ -703,9 +727,13 @@ def evaluate_trial_matrix(
         "reasons": reasons,
         "pbo": pbo.as_dict(),
         "pbo_passed": pbo_passed,
+        "luck_test_version": LUCK_TEST_VERSION,
+        "max_sharpe_block": luck_block(matrix, int(overlap_depth))[1],
         "max_sharpe": {c: asdict(test) for c, test in luck.items()},
         "max_sharpe_passed": all(test.passed for test in luck.values()),
         "dsr": dsr,
+        # v1's rule under its own name; validation.gates ignores it beside a versioned luck test
+        "dsr_passed": all(d["passed"] for d in dsr.values()),
         "cpcv": cpcv.as_dict(),
         "embargo": embargo,
         "embargo_basis": embargo_basis,

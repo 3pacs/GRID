@@ -201,6 +201,58 @@ class TestGatesStagingToProduction:
         assert any("overfitting_check_failed" in d for d in res["details"])
 
 
+class TestRecordedLuckTest:
+    """A versioned luck test decides for the record that carries it; older records keep their rule."""
+
+    V2 = {"passed": True, "pbo_passed": True, "max_sharpe_passed": True,
+          "luck_test_version": "max-sharpe/1"}
+
+    @pytest.mark.parametrize("dsr_key", ["dsr_passed", "deflated_sharpe_passed"])
+    def test_a_versioned_pass_is_not_vetoed_by_the_reported_dsr(self, dsr_key):
+        record = {**self.V2, dsr_key: False}
+        assert gates._check_recorded_overfitting({"overfit_gate": record}, {}) == (True, None)
+        assert gates._check_recorded_overfitting({}, record) == (True, None)
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"max_sharpe_passed": False},
+            {"max_sharpe_passed": None},
+            {"max_sharpe_passed": "true"},
+            {"max_sharpe_passed": 1},
+            {"pbo_passed": False},
+            {"passed": False},
+        ],
+    )
+    def test_nothing_rescues_a_failed_or_malformed_luck_test(self, change):
+        record = {**self.V2, "dsr_passed": True, **change}
+        passed, reason = gates._check_recorded_overfitting({"overfit_gate": record}, {})
+        assert passed is False and reason
+
+    def test_a_named_rule_without_a_verdict_refuses(self):
+        record = {"passed": True, "luck_test_version": "max-sharpe/1", "dsr_passed": True}
+        for detail, metrics in (({"overfit_gate": record}, {}), ({}, record)):
+            assert gates._check_recorded_overfitting(detail, metrics)[0] is False
+
+    @pytest.mark.parametrize("version", [None, "max-sharpe/99", 1, ["max-sharpe/1"]])
+    def test_an_unknown_or_missing_version_keeps_the_dsr_veto(self, version):
+        record = {**self.V2, "dsr_passed": False, "luck_test_version": version}
+        passed, reason = gates._check_recorded_overfitting({"overfit_gate": record}, {})
+        assert passed is False and "dsr_passed" in reason
+
+    def test_records_from_before_the_luck_test_are_read_as_before(self):
+        old = {"passed": True, "pbo_passed": True}
+        read = gates._check_recorded_overfitting
+        assert read({"overfit_gate": {**old, "dsr_passed": True}}, {}) == (True, None)
+        assert read({"overfit_gate": {**old, "dsr_passed": False}}, {})[0] is False
+        assert read({}, {"deflated_sharpe_passed": False})[0] is False
+        # a luck test in one record does not lift the veto from another
+        assert read({"overfit_gate": self.V2}, {"deflated_sharpe_passed": False})[0] is False
+
+    def test_the_versions_the_gate_accepts_include_the_one_written(self):
+        assert gauntlet.LUCK_TEST_VERSION in gates._LUCK_TEST_VERSIONS
+
+
 class TestGateRefusesUntypedOOSEvidence:
     """Codex HOLD 6011907730: STAGING -> PRODUCTION must not accept generic
     recent counts or rates. Only a typed, versioned OOS record read by a
@@ -765,7 +817,7 @@ class TestGauntletCalibrationAndVerdict:
         # Pre-fix rejected ~80%; calibrated nominal size is ~4.5% (9/200).
         assert rejections / worlds <= 0.10
 
-    def test_robust_requires_deflated_sharpe_passed_and_reports_reason(self):
+    def test_robust_requires_the_luck_test_and_reports_reason(self):
         rng = np.random.default_rng(99)
         n, k = 300, 12
         dates = pd.bdate_range("2021-01-04", periods=n)
@@ -776,7 +828,7 @@ class TestGauntletCalibrationAndVerdict:
         signal = pd.DataFrame(sig_arr, index=dates, columns=cols)
         fwd = pd.DataFrame(fwd_arr, index=dates, columns=cols)
 
-        # 1. Missing trial_sharpes with n_models_tested=4 -> DSR unavailable -> cannot be ROBUST
+        # 1. Missing trial_sharpes with n_models_tested=4 -> luck test unavailable -> cannot be ROBUST
         res_unavail = gauntlet.run_gauntlet(
             signal,
             fwd,
@@ -811,7 +863,8 @@ class TestGauntletCalibrationAndVerdict:
             calendar=dates,
         )
         assert res_wide.deflated_sharpe < 0.01  # reported, no longer deciding
-        assert res_wide.deflated_sharpe_passed is True
+        assert res_wide.deflated_sharpe_passed is False
+        assert res_wide.max_sharpe_passed is True
         assert res_wide.verdict == "ROBUST"
 
         # 2b. A weak signal that one try would pass and the best of 100 lucky tries
@@ -833,7 +886,8 @@ class TestGauntletCalibrationAndVerdict:
             calendar=dates,
         )
         assert res_fail_dsr.deflated_sharpe > 0.95
-        assert res_fail_dsr.deflated_sharpe_passed is False
+        assert res_fail_dsr.deflated_sharpe_passed is True
+        assert res_fail_dsr.max_sharpe_passed is False
         assert "luck test failed" in res_fail_dsr.details["verdict_downgrade_reason"]
         assert res_fail_dsr.verdict == "MARGINAL"
         assert "verdict_downgrade_reason" in res_fail_dsr.details
@@ -850,7 +904,7 @@ class TestGauntletCalibrationAndVerdict:
             seed=42,
             calendar=dates,
         )
-        assert res_pass.deflated_sharpe_passed is True
+        assert res_pass.deflated_sharpe_passed is True and res_pass.max_sharpe_passed is True
         assert res_pass.verdict == "ROBUST"
 
 
@@ -1751,6 +1805,7 @@ class TestGauntletVPDEntryPointCalendar:
             return SimpleNamespace(
                 verdict="MARGINAL", permutation_p=0.5, permutation_passed=False,
                 observed_sharpe=0.0, deflated_threshold=0.0, deflated_sharpe_passed=False,
+                max_sharpe_passed=False,
                 subsample_stability=0.0, subsample_passed=False, decay_monotonic=True,
                 cv_consistency=0.0, cv_passed=False, details=dict(seen["gauntlet_cov"]),
             )

@@ -57,6 +57,45 @@ def ci_cells() -> list[dict]:
     ]
 
 
+def luck_test_cells() -> list[dict]:
+    """Size and power of the luck test, declared before it is run (2026-12-30).
+
+    Every cell is run once at the declared seed and reported, good or bad. The
+    dependence cells mix trials that differ: iid beside trending ones, mirrored
+    pairs that cancel in the mean, a common factor, fat tails, overlap.
+    """
+    reps, losers = 500, {"others_sr": [-1.0, 1.0]}
+    null = [
+        ("iid", 250, {"n_trials": 10}),
+        ("iid", 1000, {"n_trials": 10}),
+        ("iid", 1000, {"n_trials": 100}),
+        ("iid", 500, {"n_trials": 20, "trial_rho": 0.5}),
+        ("iid", 500, {"n_trials": 20, "trial_rho": 0.95}),
+        ("iid", 500, {"n_trials": 21, "mirror": True}),
+        ("jump_diffusion", 500, {"n_trials": 20}),
+        ("iid", 1000, {"n_trials": 10, "horizon": 5}),
+        ("iid", 500, {"n_trials": 20, "trial_ar": [0.2]}),
+        ("iid", 1000, {"n_trials": 20, "trial_ar": [0.0, 0.2]}),
+        ("iid", 1000, {"n_trials": 20, "trial_ar": [0.0, 0.0, 0.0, 0.5]}),
+        ("iid", 1000, {"n_trials": 3, "trial_ar": [0.0, 0.8], "mirror": True}),
+        ("iid", 1000, {"n_trials": 21, "trial_ar": [0.0, 0.3], "mirror": True}),
+        ("iid", 1000, {"n_trials": 20, "trial_ar": [0.0, 0.2], "trial_rho": 0.5}),
+        ("jump_diffusion", 1000, {"n_trials": 20, "trial_ar": [0.0, 0.2], "horizon": 5}),
+    ]
+    power = [
+        ("iid", 1000, {"n_trials": 10, "effect_sr": 2.0}),
+        ("iid", 1000, {"n_trials": 10, "effect_sr": 2.0, **losers}),
+        ("iid", 2520, {"n_trials": 10, "effect_sr": 1.0, **losers}),
+        ("iid", 2520, {"n_trials": 100, "effect_sr": 2.0, **losers}),
+        ("iid", 1000, {"n_trials": 20, "effect_sr": 2.0, "trial_ar": [0.0, 0.2], **losers}),
+    ]
+    return [
+        nf.make_cell(test, world, n, reps=reps, **params)
+        for world, n, params in null + power
+        for test in ("max_sharpe_best_of", "dsr_best_of")
+    ]
+
+
 def first_sweep_cells() -> list[dict]:
     """First fleet sweep: size of every test x world x n x block rule, plus power.
 
@@ -160,7 +199,7 @@ def first_sweep_cells() -> list[dict]:
     return cells
 
 
-GRIDS = {"ci": ci_cells, "first_sweep": first_sweep_cells}
+GRIDS = {"ci": ci_cells, "first_sweep": first_sweep_cells, "luck_test": luck_test_cells}
 
 
 def shard_size(cell: dict) -> int:

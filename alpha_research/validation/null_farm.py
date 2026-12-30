@@ -260,6 +260,8 @@ def strategy_returns(cell: Mapping[str, Any], rng: np.random.Generator) -> np.nd
     overlapping holding periods are). ``effect_sr`` (annualized) is the true
     Sharpe of trial 0; the others have a true Sharpe of 0, or, with
     ``others_sr`` = [mean, sd] (annualized), one drawn from that normal.
+    ``trial_ar`` = [phi, ...] makes trial j AR(1) with ``phi[j % len]``, and
+    ``mirror`` makes trials 2, 4, ... the negative of the one before them.
     """
     params = cell.get("params", {})
     n, k = cell["n"], int(params.get("n_trials", 1))
@@ -270,6 +272,12 @@ def strategy_returns(cell: Mapping[str, Any], rng: np.random.Generator) -> np.nd
     if rho:
         common = generate(target_spec, rng, (n + horizon - 1, 1))
         raw = math.sqrt(rho) * common + math.sqrt(1 - rho) * raw
+    if "trial_ar" in params:
+        phis = [float(phi) for phi in params["trial_ar"]]
+        raw = np.column_stack([_ar1(raw[:, [j]], phis[j % len(phis)]) for j in range(k)])
+    if params.get("mirror"):
+        for j in range(2, k, 2):
+            raw[:, j] = -raw[:, j - 1]
     if horizon > 1:
         csum = np.vstack([np.zeros((1, k)), np.cumsum(raw, axis=0)])
         raw = csum[horizon:] - csum[:-horizon]

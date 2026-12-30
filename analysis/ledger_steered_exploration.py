@@ -1953,9 +1953,9 @@ OVERFIT_GATE_PREREG = {
     "max_sharpe": (
         "largest per-trial t statistic under a joint circular block bootstrap of the centred "
         "trial returns (White 2000), B=4999, seed 20261230, block = max autocorrelation_block "
-        "of the mean trial and the candidates; declared trials without a column enter as "
-        "independent null trials; pass iff P[max null t < observed t] > 0.95 for every "
-        "candidate trial"
+        "of the mean trial and every column, each recorded with its cap; every declared trial "
+        "without a column adds Phi(-t/s) to p (union bound); pass iff 1 - p > 0.95 for every "
+        "candidate trial; rule max-sharpe/1"
     ),
     "dsr": "Bailey & Lopez de Prado (2014) via alpha_research.validation.gauntlet; reported only",
     "cpcv": "N=10 groups, k=2 test groups (45 splits, 9 paths), purge + embargo; reported",
@@ -1964,7 +1964,7 @@ OVERFIT_GATE_PREREG = {
     "n_trials": "every trial declared by every S11 allocation (abandoned, untestable included)",
     "stale": "a gate is void once the ledger declares a trial after it",
 }
-OVERFIT_GATE_PREREG_SHA256 = "134d6e4ac5d6c9986c2acecb6c465417547e731c4b21477a073c6bb8f88c9671"
+OVERFIT_GATE_PREREG_SHA256 = "b6ff42764db84da77743ff1f102e29283e56719bbb3cb857d0ed6006a93e546c"
 
 
 class OverfitGateRefused(ValueError):

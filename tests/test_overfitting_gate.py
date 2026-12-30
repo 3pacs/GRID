@@ -19,6 +19,7 @@ import pytest
 import analysis.ledger_steered_exploration as lse
 from alpha_research.validation import overfitting as ovf
 from analysis.offline_research_proof import digest
+from validation.gates import _check_recorded_overfitting
 
 FIXED = "2026-11-06T00:00:00+00:00"
 LATER = "2026-11-07T00:00:00+00:00"
@@ -215,7 +216,11 @@ def test_losing_siblings_do_not_sink_a_good_trial():
     assert ovf.matrix_deflated_sharpe(matrix, "t00", n_trials=20).dsr < 0.5
     gate = ovf.evaluate_trial_matrix(matrix, ["t00"], n_trials=20)
     assert gate["passed"] and gate["max_sharpe_passed"] and not gate["reasons"]
-    assert "dsr_passed" not in gate  # reported beside the verdict, not part of it
+    # v1's score keeps its own name and value, and is not part of the verdict
+    assert gate["dsr_passed"] is False and gate["dsr"]["t00"]["passed"] is False
+    assert gate["luck_test_version"] == "max-sharpe/1"
+    # what the gate writes is what promotion reads
+    assert _check_recorded_overfitting({"overfit_gate": gate}, {}) == (True, None)
 
 
 def test_luck_test_ignores_what_the_siblings_earn():
@@ -227,6 +232,28 @@ def test_luck_test_ignores_what_the_siblings_earn():
     one = ovf.matrix_max_sharpe(matrix, ["t00"], n_trials=20)["t00"]
     two = ovf.matrix_max_sharpe(shifted, ["t00"], n_trials=20)["t00"]
     assert one.confidence == pytest.approx(two.confidence, abs=1e-12)
+
+
+def test_block_covers_dependence_that_cancels_in_the_mean():
+    """x is independent; y trends and -y mirrors it. The mean hides y, the maximum does not."""
+    rng = np.random.default_rng(12)
+    y = rng.normal(size=1000)
+    for t in range(1, 1000):
+        y[t] += 0.8 * y[t - 1]
+    x = rng.normal(size=1000)
+    x = (x - x.mean()) / x.std(ddof=1) + 2.5 / math.sqrt(1000)  # t = 2.5 exactly
+    index = pd.bdate_range("2003-01-01", periods=1000, tz="UTC")
+    mixed = pd.DataFrame({"x": x, "y": y, "-y": -y}, index=index)
+    block, receipt = ovf.luck_block(mixed)
+    assert receipt["columns"]["x"]["block"] == receipt["columns"]["mean trial"]["block"] == 1
+    assert block == receipt["columns"]["y"]["block"] > 50
+    assert receipt["set_by"] in ("y", "-y") and "capped" in receipt["columns"]["y"]["caveat"]
+    # with y iid the same x has about 98% confidence; with y trending, far less
+    flat = mixed.assign(**{"y": rng.normal(size=1000)})
+    flat["-y"] = -flat["y"]
+    assert ovf.matrix_max_sharpe(flat, ["x"], n_trials=3)["x"].confidence > 0.95
+    test = ovf.matrix_max_sharpe(mixed, ["x"], n_trials=3)["x"]
+    assert test.block == block and test.confidence < 0.8
 
 
 def test_luck_test_counts_every_declared_trial_and_is_repeatable():
@@ -369,6 +396,8 @@ def test_planted_candidate_passes_and_is_recorded(ledger):
     assert record["max_sharpe_passed"] and record["max_sharpe"][candidate]["confidence"] > 0.95
     assert record["cpcv"]["n_splits"] == 45 and record["cpcv"]["n_paths"] == 9
     assert len(record["cpcv"]["path_sharpes"]) == 9
+    assert record["max_sharpe_block"]["block"] == record["max_sharpe"][candidate]["block"]
+    assert set(record["max_sharpe_block"]["columns"]) == {"mean trial", *record["max_sharpe"], *trial_matrix(ledger)}
     # the luck test and the reported DSR count every declared trial, untestable ones included
     declared = sum(a["trial_count"] for a in ledger.allocations())
     assert record["n_trials_declared"] == declared == record["dsr"][candidate]["n_trials"]

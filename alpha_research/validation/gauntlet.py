@@ -3,7 +3,7 @@ False Discovery Gauntlet — 5 statistical tests to prevent self-deception.
 
 From QuantaAlpha v2 research:
   - ROBUST: CV >= 75%, permutation p < 0.05, subsample > 50%, val net Sharpe > 0.3,
-    AND deflated_sharpe_passed is True, AND a full-book net series on an
+    AND max_sharpe_passed is True, AND a full-book net series on an
     explicit session calendar (``calendar_basis`` explicit_calendar,
     ``net_coverage`` complete, no uncharged turnover cost)
   - MARGINAL: CV >= 50%, permutation p < 0.10 (or ROBUST downgraded when the luck test fails
@@ -23,8 +23,8 @@ S6 / S7 calibrations (``docs/research/null-calibration-farm-v1.md``):
   trial count. It is reported and no longer decides (see the next point). When
   it is unavailable (multi-trial with no ``trial_sharpes``), the verdict caps
   at MARGINAL and records why in ``details``.
-* ``deflated_sharpe_passed``, which ROBUST requires, comes from the luck test
-  :func:`max_sharpe_test` since 2026-12-30: the observed Sharpe must beat the
+* ROBUST requires ``max_sharpe_passed``, the luck test
+  :func:`max_sharpe_test`, since 2026-12-30: the observed Sharpe must beat the
   best of ``n_models_tested`` worthless trials with 95% confidence. The DSR's
   bar grows with real differences between the trials, so losing trials could
   sink a good one. Serially dependent returns count as fewer observations
@@ -81,6 +81,8 @@ EULER_GAMMA = 0.5772156649015329
 PERMUTATION_ALPHA = 0.05
 PERMUTATION_FLOOR = 999
 DSR_CONFIDENCE = 0.95
+# Names the rule behind ``max_sharpe_passed`` in every record that carries it.
+LUCK_TEST_VERSION = "max-sharpe/1"
 
 
 @dataclass(frozen=True)
@@ -88,7 +90,7 @@ class GauntletResult:
     verdict: str  # ROBUST, MARGINAL, UNSTABLE
     permutation_p: float
     permutation_passed: bool
-    deflated_sharpe_passed: bool  # the luck test, max_sharpe_test
+    deflated_sharpe_passed: bool  # the DSR's own rule (dsr > 0.95): reported, decides nothing
     observed_sharpe: float  # net Sharpe: carried-cost accounting, not daily executable P&L
     deflated_threshold: float
     subsample_stability: float
@@ -103,6 +105,9 @@ class GauntletResult:
     min_attainable_p: float = math.nan
     n_permutations: int = 0
     permutation_block: int = 1
+    # The luck test, which ROBUST requires, and the rule that produced it.
+    max_sharpe_passed: bool = False
+    luck_test_version: str | None = None
 
 
 class PermutationResult(NamedTuple):
@@ -377,12 +382,12 @@ def deflated_sharpe_ratio(
 class MaxSharpeTest:
     """How likely the best of the null trials is to stay below the observed Sharpe."""
 
-    confidence: float  # P[max Sharpe of n_trials null trials < observed]
+    confidence: float  # at least P[max Sharpe of n_trials null trials < observed], floored at 0
     passed: bool  # confidence > required
     required: float
     n_trials: int  # every declared trial
-    n_measured: int  # trials whose joint returns were resampled (0: none, all taken as independent)
-    method: str  # "independent_trials" or "block_bootstrap_max"
+    n_measured: int  # trials whose joint returns were resampled (0: none)
+    method: str  # "union_bound" or "block_bootstrap_max"
     block: int | None = None
     n_bootstrap: int | None = None
 
@@ -418,28 +423,32 @@ def max_sharpe_test(
 ) -> MaxSharpeTest:
     """Does the best of ``n_trials`` beat what luck gives the best of ``n_trials``?
 
-    ``PSR(0) ** n_trials``: the chance that ``n_trials`` independent worthless
-    trials all land below the observed per-period Sharpe. The null comes from
-    the sampling error of one trial, never from how far apart the trials'
-    Sharpes are. That spread also holds real differences in skill, so in the
+    ``1 - n_trials * (1 - PSR(0))``, floored at 0: a lower bound on the chance
+    that ``n_trials`` worthless trials all land below the observed per-period
+    Sharpe. It is the union bound, so it holds however the trials depend on each
+    other, negatively correlated ones included (``PSR(0) ** n_trials`` would
+    need independence, or positive dependence). What it cannot see from summary
+    figures is a trial whose own returns are more serially dependent than the
+    judged one's. The null comes from the sampling error of one trial, never
+    from how far apart the trials' Sharpes are. That spread also holds real differences in skill, so in the
     deflated Sharpe ratio a batch with losing trials raises the bar for a good
     one. ``n_observations`` should be :func:`effective_observations` when the
-    returns are serially dependent. Correlated trials make this conservative;
-    with the trials' returns in hand use :func:`alpha_research.validation.overfitting.matrix_max_sharpe`.
+    returns are serially dependent. Correlated trials make the bound loose; with
+    the trials' returns in hand use :func:`alpha_research.validation.overfitting.matrix_max_sharpe`.
     """
     if int(n_trials) != n_trials or n_trials < 1:
         raise ValueError("n_trials must be a positive integer")
     if not 0 < confidence < 1:
         raise ValueError("confidence must be in (0, 1)")
     single = probabilistic_sharpe_ratio(sharpe, 0.0, n_observations, skewness, kurtosis)
-    value = float(single ** int(n_trials))
+    value = max(0.0, 1 - int(n_trials) * (1 - single))
     return MaxSharpeTest(
         confidence=value,
         passed=bool(value > confidence),
         required=float(confidence),
         n_trials=int(n_trials),
         n_measured=0,
-        method="independent_trials",
+        method="union_bound",
     )
 
 
@@ -667,9 +676,10 @@ def run_gauntlet(
 
     # Compute net Sharpe for threshold check
     net_sharpe = sharpe_ratio(ls_ret)
-    dsr_passed = bool(luck is not None and luck.passed)
+    dsr_passed = bool(dsr is not None and dsr.passed)  # reported only
+    luck_passed = bool(luck is not None and luck.passed)
 
-    # Verdict: ROBUST requires deflated_sharpe_passed (the luck test) and a full-book
+    # Verdict: ROBUST requires max_sharpe_passed (the luck test) and a full-book
     # net series; if it fails or cannot be computed (e.g. multi-trial without
     # trial_sharpes), or the net book is partial or uncharged, cap at the
     # next-lower verdict (MARGINAL) and record why.
@@ -678,9 +688,9 @@ def run_gauntlet(
         cv_con >= 0.75 and perm_p < 0.05 and sub_stab > 0.50 and net_sharpe > 0.3
     )
     downgrades: list[str] = []
-    if base_robust_ok and not dsr_passed:
+    if base_robust_ok and not luck_passed:
         if luck is None:
-            downgrades.append(f"deflated Sharpe ratio unavailable ({dsr_note})")
+            downgrades.append(f"luck test unavailable ({dsr_note})")
         else:
             downgrades.append(
                 f"luck test failed ({luck.confidence:.4f} <= {luck.required:.2f} that it beats "
@@ -748,4 +758,6 @@ def run_gauntlet(
         min_attainable_p=perm.min_attainable_p,
         n_permutations=perm.n_permutations,
         permutation_block=perm.block,
+        max_sharpe_passed=luck_passed,
+        luck_test_version=None if luck is None else LUCK_TEST_VERSION,
     )
