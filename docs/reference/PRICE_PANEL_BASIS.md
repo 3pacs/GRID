@@ -72,6 +72,11 @@ hypothesis tickers; the yfinance full-history pulls write it for everything they
 `scripts/repair_full_panel_vintages.py` (dry run) reports per feature how many raw rows of
 each field exist, which is how to find a `_full` feature that now lacks a feed.
 
+No other writer feeds an equity `_full` panel. The Twelve Data bridge
+(`scripts/backfill_resolved_series_from_ticker_metrics.sql`) copied unadjusted closes from
+`ticker_metrics_daily` into them by ticker name; it was retired on 2026-12-30 and the file
+now writes nothing. The rows it wrote earlier are still stored (source `TWELVEDATA`).
+
 ## What changed in code
 
 * `normalization/entity_map.py`: the `close → *_full` comprehensions and the static
