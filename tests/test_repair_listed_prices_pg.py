@@ -89,9 +89,9 @@ def _write_list(path: Path, wrong: list[list], raw_id: int, digest: str = "unset
     path.write_text(json.dumps({
         "schema": tool.SCHEMA, "run_tag": "test-repair", "digest": digest, "source": "TWELVEDATA",
         "hide": {"gold_full": {"reason": "another security's price", "count": len(wrong), "rows": wrong,
-                               "days_served_price_changes": 2, "days_left_without_price": 0} | gold},
+                               "days_served_price_changes": 2} | gold},
         "restore": [{"feature": "siri_full", "raw_id": raw_id, "series_id": "YF:SIRI:adj_close",
-                     "obs_date": SIRI_DAY.isoformat(), "reason": "hidden by a flat outlier rule"}]}))
+                     "source": "TIINGO", "obs_date": SIRI_DAY.isoformat(), "reason": "hidden by the outlier rule"}]}))
     return tool.load_list(path)
 
 
@@ -99,33 +99,36 @@ def _write_list(path: Path, wrong: list[list], raw_id: int, digest: str = "unset
 def book(db: Engine, tmp_path: Path) -> dict:
     """Gold: right rows on three days, wrong ones over two of them and under the third. SIRI: a hidden day."""
     src = {n: _one(db, "INSERT INTO source_catalog (name) VALUES (:n) RETURNING id", n=n)
-           for n in ("TWELVEDATA", "yfinance")}
+           for n in ("TWELVEDATA", "yfinance", "TIINGO")}
     fid = {n: _one(db, "INSERT INTO feature_registry (name) VALUES (:n) RETURNING id", n=n)
            for n in ("gold_full", "siri_full")}
     wrong: list[list] = []
     for i, day in enumerate(DAYS):
         served = i < 2
-        _resolved(db, fid["gold_full"], src["yfinance"], day, OLD if served else NEW, 4000.0 + i)
+        right = _resolved(db, fid["gold_full"], src["yfinance"], day, OLD if served else NEW, 4000.0 + i)
         vintage = NEW if served else OLD
         wrong.append([_resolved(db, fid["gold_full"], src["TWELVEDATA"], day, vintage, 40.0 + i),
-                      day.isoformat(), vintage.isoformat()])
+                      day.isoformat(), vintage.isoformat(), right])
     _resolved(db, fid["siri_full"], src["yfinance"], SIRI_DAY, OLD, 70.0)
     _one(db, "INSERT INTO resolved_series_retractions (feature_id, obs_date, vintage_date, reason, run_tag) "
              "VALUES (:f, :o, :v, 'outlier', 'november') RETURNING id", f=fid["siri_full"], o=SIRI_DAY, v=OLD)
     raw_id = _one(db, "INSERT INTO raw_series (series_id, source_id, obs_date, value, pull_status) "
                       "VALUES ('YF:SIRI:adj_close', :s, :o, 70.5, 'SUCCESS') RETURNING id",
-                  s=src["yfinance"], o=SIRI_DAY)
+                  s=src["TIINGO"], o=SIRI_DAY)
     path = tmp_path / "list.json"
     unset = _write_list(path, wrong, raw_id)
     with db.connect() as conn:
-        digest = tool._check_rows(conn, unset, lock=False)[1]
-    return {"db": db, "path": path, "wrong": wrong, "raw": raw_id, "digest": digest, "fid": fid, "src": src,
+        digest = tool._check_rows(conn, unset)[1]
+        database = conn.execute(tool._DATABASE_SQL).one().name
+    return {"db": db, "path": path, "wrong": wrong, "raw": raw_id, "digest": digest, "database": database,
+            "fid": fid, "src": src,
             "rows": _write_list(path, wrong, raw_id, digest)}
 
 
 def _apply(book: dict, rows: tool.RowList | None = None, **kw):
     rows = rows or book["rows"]
-    return tool.run(book["db"], rows, **{"apply": True, "expect_digest": rows.digest, "now": lambda: NOON} | kw)
+    return tool.run(book["db"], rows, **{
+        "apply": True, "expect_digest": rows.digest, "expect_database": book["database"], "now": lambda: NOON} | kw)
 
 
 def _counts(book: dict) -> tuple[int, int]:
@@ -161,6 +164,7 @@ def test_apply_serves_the_right_prices_and_keeps_earlier_reads(book):
     out = _apply(book)
 
     assert (out["result"], out["hidden"], out["restored"]) == ("APPLIED", 3, 1)
+    assert out["verified_after_commit"] is True
     assert _counts(book) == (n[0] + 3, n[1] + 1)
     now = _prices(book, today)
     assert [now[gold, d] for d in DAYS] == [4000.0, 4001.0, 4002.0]
@@ -188,13 +192,20 @@ def test_second_run_writes_nothing(book):
     # A newer right row covers a wrong one: one served price fewer changes than was reviewed.
     "INSERT INTO resolved_series (feature_id, obs_date, release_date, vintage_date, value, source_priority_used) "
     "VALUES (:gold, DATE '2026-04-06', DATE '2026-06-01', DATE '2026-06-01', 4000, :yf)",
+    # The right row under a wrong one was changed, or replaced by another row: the counts stay the same.
+    "UPDATE resolved_series SET value = 41 WHERE id = :right",
+    "INSERT INTO resolved_series (feature_id, obs_date, release_date, vintage_date, value, source_priority_used) "
+    "VALUES (:gold, DATE '2026-04-06', DATE '2026-04-20', DATE '2026-04-20', 41, :yf)",
+    # The right row can't be read yet: today's read of that day would be empty.
+    "UPDATE resolved_series SET release_date = DATE '2099-01-01' WHERE id = :right",
     # The right row under a wrong one is gone: hiding would leave the day empty.
     "INSERT INTO resolved_series_retractions (feature_id, obs_date, vintage_date, reason, run_tag) "
     "SELECT feature_id, obs_date, vintage_date, 'x', 'other' FROM resolved_series "
     "WHERE feature_id = :gold AND obs_date = DATE '2026-04-06' AND source_priority_used = :yf",
 ])
 def test_anything_that_differs_from_the_review_writes_nothing(book, sql):
-    params = {"wrong": book["wrong"][0][0], "raw": book["raw"], "yf": book["src"]["yfinance"],
+    params = {"wrong": book["wrong"][0][0], "right": book["wrong"][0][3], "raw": book["raw"],
+              "yf": book["src"]["yfinance"],
               "siri": book["fid"]["siri_full"], "gold": book["fid"]["gold_full"]}
     with book["db"].begin() as conn:
         stmt = text(sql)
@@ -211,7 +222,7 @@ def test_the_committed_list_is_the_approved_one():
     assert {f: sum(r.feature == f for r in rows.hide) for f in rows.reasons} == {
         "gold_full": 67, "hon_full": 140, "mmm_full": 145}
     assert [(d.feature, d.obs_date) for d in rows.restore] == [("siri_full", SIRI_DAY)]
-    assert len(rows.digest) == 64 and set(rows.left_dark.values()) == {0}
+    assert len(rows.digest) == 64 and [d.source for d in rows.restore] == ["TIINGO"]
 
 
 def test_a_listed_identity_that_is_not_the_live_one_is_refused(book):
@@ -222,30 +233,108 @@ def test_a_listed_identity_that_is_not_the_live_one_is_refused(book):
 
 
 def test_a_failure_on_the_last_write_rolls_back_the_hidden_rows(book, monkeypatch):
-    monkeypatch.setattr(tool, "_RESTORE_SQL", text(tool._RESTORE_SQL.text + " AND r.id < 0"))
+    monkeypatch.setattr(tool, "_RESTORE_SQL", text(tool._RESTORE_SQL.text.replace("r.id = :raw_id", "r.id = -:raw_id")))
     n = _counts(book)
     with pytest.raises(tool.Refused, match="expected 3 and 1"):
         _apply(book)
     assert _counts(book) == n
 
 
-def test_a_row_hidden_by_someone_else_mid_run_is_an_error_not_a_skip(book):
-    """Another writer holds an uncommitted retraction of a listed row; ours waits for it, then fails whole."""
-    n = _counts(book)
+_HIDE = ("INSERT INTO resolved_series_retractions (feature_id, obs_date, vintage_date, reason, run_tag) "
+         "SELECT feature_id, obs_date, vintage_date, 'x', 'other' FROM resolved_series WHERE id = ")
+_OTHER_WRITERS = {
+    "hides a listed row": _HIDE + ":wrong",
+    "hides a right row": _HIDE + ":right",
+    "adds a newer row": "INSERT INTO resolved_series (feature_id, obs_date, release_date, vintage_date, value, "
+                        "source_priority_used) SELECT feature_id, obs_date, DATE '2026-04-20', DATE '2026-04-20', 41, "
+                        "source_priority_used FROM resolved_series WHERE id = :right",
+}
+
+
+def _other_writer(book: dict, conn, name: str) -> None:
+    ids = {"wrong": book["wrong"][0][0], "right": book["wrong"][0][3]}
+    conn.execute(text(_OTHER_WRITERS[name]), {k: v for k, v in ids.items() if f":{k}" in _OTHER_WRITERS[name]})
+
+
+@pytest.mark.parametrize("name", _OTHER_WRITERS)
+def test_a_writer_that_came_first_is_waited_for_and_then_seen(book, name):
+    """Its change is uncommitted, so the read-only checks pass; the ones under the lock must not."""
     other = book["db"].connect()
     trans = other.begin()
-    other.execute(text("INSERT INTO resolved_series_retractions (feature_id, obs_date, vintage_date, reason, run_tag) "
-                       "SELECT feature_id, obs_date, vintage_date, 'x', 'other' FROM resolved_series WHERE id = :i"),
-                  {"i": book["wrong"][0][0]})
+    _other_writer(book, other, name)
     timer = threading.Timer(1.0, trans.commit)
     timer.start()
     try:
-        with pytest.raises(DBAPIError):
+        with pytest.raises(tool.Refused):
             _apply(book)
     finally:
         timer.join()
         other.close()
-    assert _counts(book) == (n[0] + 1, n[1])
+    assert _one(book["db"], "SELECT count(*) FROM resolved_series_retractions WHERE run_tag = 'test-repair'") == 0
+
+
+@pytest.mark.parametrize("name", _OTHER_WRITERS)
+def test_a_writer_that_comes_during_the_run_has_to_wait(book, name, monkeypatch):
+    blocked = []
+    write = tool._write
+
+    def write_then_let_another_try(*args):
+        restored = write(*args)
+        with pytest.raises(DBAPIError, match="lock timeout"), book["db"].begin() as other:
+            other.execute(text("SET LOCAL lock_timeout = '200ms'"))
+            _other_writer(book, other, name)
+        blocked.append(name)
+        return restored
+
+    monkeypatch.setattr(tool, "_write", write_then_let_another_try)
+    assert _apply(book)["result"] == "APPLIED" and blocked == [name]
+
+
+def test_a_busy_table_ends_the_run_without_a_write(book, monkeypatch):
+    monkeypatch.setattr(tool, "LOCK_TIMEOUT_MS", 200)
+    n = _counts(book)
+    with book["db"].begin() as other:
+        other.execute(text("LOCK TABLE resolved_series IN ROW EXCLUSIVE MODE"))
+        with pytest.raises(DBAPIError, match="lock timeout"):
+            _apply(book)
+    assert _counts(book) == n
+
+
+def test_another_database_is_refused(book):
+    n = _counts(book)
+    for wrong in (None, "griddb/1"):
+        with pytest.raises(tool.Refused, match="connected to"):
+            _apply(book, expect_database=wrong)
+    assert _counts(book) == n
+
+
+def test_an_interrupted_run_leaves_a_receipt_and_a_dry_run_settles_it(book, tmp_path, monkeypatch):
+    out, seen = tmp_path / "applied.json", []
+    real_run = tool.run
+
+    def lost_after_commit(engine, rows, **kw):
+        seen.append(json.loads(out.read_text())["result"])
+        real_run(engine, rows, apply=True, expect_digest=rows.digest, expect_database=book["database"],
+                 now=lambda: NOON)
+        raise ConnectionError("server closed the connection")
+
+    monkeypatch.setattr(tool, "run", lost_after_commit)
+    with pytest.raises(ConnectionError):
+        tool.main(["--list", str(book["path"]), "--out", str(out), "--apply"], engine=book["db"])
+    monkeypatch.undo()
+    assert seen == ["STARTED"] and json.loads(out.read_text())["result"] == "ERROR"
+    assert _apply(book, apply=False)["result"] == "ALREADY_APPLIED"
+
+
+def test_the_served_check_reads_what_pit_store_reads(book):
+    """The same rows as store/pit.py, with a future-dated row and a hidden one in the way."""
+    _resolved(book["db"], book["fid"]["gold_full"], book["src"]["yfinance"], DAYS[2], date(2099, 1, 1), 9.0)
+    today = _today(book)
+    with book["db"].connect() as conn:
+        served = tool._served(conn, book["rows"], book["fid"], today, [])
+        values = {k: conn.execute(text("SELECT value FROM resolved_series WHERE id = :i"), {"i": v}).scalar()
+                  for k, v in served.items()}
+    assert values == _prices(book, today)
 
 
 def test_apply_needs_the_reviewed_digest_and_an_open_window(book):

@@ -298,8 +298,10 @@ The same list is in the script's JSON output under `downstream`.
 
 `scripts/repair_listed_prices.py` hides or restores only the rows named in a reviewed list
 (`docs/research/r1-receipts/price-repair-20261230.json`). It is not the qualified executor above
-and doesn't re-enable the planner's apply: it plans nothing, and a list of a few hundred rows
-fits in one transaction, which is what lets it re-check every row, count every write and roll
-back whole. The list holds row ids, days and one SHA-256 over the rows with their values; the
-prices themselves stay in the database. `tests/test_repair_listed_prices_pg.py` covers changed
-rows, concurrent hides, a failed last write, a second run and earlier `as_of` reads.
+and doesn't re-enable the planner's apply: it plans nothing. The list names, for each wrong row,
+the row that must be served instead, and carries one SHA-256 over all of them with their values;
+the prices themselves stay in the database. The checks run read-only first and again under a
+table lock that holds other writers off for a second or two. The lock waits at most 2 s, because
+writers queue behind it and the options puller gives up after 5 s. If the tables are busy the run
+ends without a write. `tests/test_repair_listed_prices_pg.py` covers changed and future-dated
+rows, writers before and during the run, an interrupted run and earlier `as_of` reads.
