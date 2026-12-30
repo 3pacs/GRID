@@ -1,0 +1,606 @@
+{
+ "built_at": "2026-12-29T23:07:30Z",
+ "cash_lines": {
+  "accrued_current": {
+   "first_half": 8015,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": 9666,
+   "value": 1651
+  },
+  "ap": {
+   "first_half": 4125,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": 8550,
+   "value": 4425
+  },
+  "ar": {
+   "first_half": -24590,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": -42642,
+   "value": -18052
+  },
+  "capex": {
+   "first_half": -4434,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": -8856,
+   "value": -4422
+  },
+  "cfo": {
+   "first_half": 74421,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": 122675,
+   "value": 48254
+  },
+  "da": {
+   "first_half": 2124,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": 3378,
+   "value": 1254
+  },
+  "deferred_tax": {
+   "first_half": 982,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": 1658,
+   "value": 676
+  },
+  "equity_gains": {
+   "first_half": -23707,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": -25474,
+   "value": -1767
+  },
+  "inventory": {
+   "first_half": -10204,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": -18352,
+   "value": -8148
+  },
+  "net_income": {
+   "first_half": 118010,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": 183297,
+   "value": 65287
+  },
+  "other": {
+   "first_half": 222,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": 531,
+   "value": 309
+  },
+  "other_longterm": {
+   "first_half": 1970,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": 3867,
+   "value": 1897
+  },
+  "prepaid_other_assets": {
+   "first_half": -6480,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": -7846,
+   "value": -1366
+  },
+  "principal": {
+   "first_half": -92,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": -147,
+   "value": -55
+  },
+  "sbc": {
+   "first_half": 3954,
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "nine_months": 6042,
+   "value": 2088
+  }
+ },
+ "cash_timing": {
+  "cash_taxes_implied": {
+   "caveat": "An estimate. The 10-Q does not report income taxes paid; interest and penalties sit inside the payable and tax booked directly in equity is not removed.",
+   "formula": "tax expense - deferred tax - change in current and long-term tax payable",
+   "kind": "derived",
+   "value": 10826
+  },
+  "operating_cash_flow": {
+   "kind": "derived",
+   "value": 48254
+  },
+  "parts": {
+   "accounts_payable": {
+    "kind": "derived",
+    "persistence": "unknown",
+    "value": 4425
+   },
+   "customer_prepayments_and_deferred_revenue": {
+    "formula": "change in current and long-term deferred revenue",
+    "kind": "derived",
+    "persistence": "temporary",
+    "value": -1500
+   },
+   "earnings_before_working_capital": {
+    "formula": "net income plus noncash adjustments",
+    "kind": "derived",
+    "persistence": "unknown",
+    "value": 67847
+   },
+   "income_tax_accrued_not_yet_paid": {
+    "formula": "change in current taxes payable",
+    "kind": "derived",
+    "meaning": "change in the current taxes payable balance; the 10-Q does not report the amount of income taxes paid",
+    "persistence": "temporary",
+    "value": 1454
+   },
+   "inventory": {
+    "kind": "derived",
+    "persistence": "unknown",
+    "value": -8148
+   },
+   "long_term_income_tax_payable": {
+    "formula": "change in long-term income tax payable",
+    "kind": "derived",
+    "persistence": "unknown",
+    "value": 774
+   },
+   "other_accrued_liabilities": {
+    "formula": "accrued and long-term liability lines less the tax and deferred revenue parts",
+    "kind": "derived",
+    "persistence": "unknown",
+    "value": 2820
+   },
+   "receivables_at_constant_days": {
+    "formula": "opening receivables x (revenue / prior-quarter revenue - 1), sign reversed",
+    "kind": "derived",
+    "persistence": "unknown",
+    "value": -12860
+   },
+   "receivables_balance_vs_cash_flow_line": {
+    "formula": "cash-flow line less balance-sheet change",
+    "kind": "derived",
+    "persistence": "unknown",
+    "value": -78
+   },
+   "receivables_residual": {
+    "formula": "balance change less the constant-days part, sign reversed",
+    "kind": "derived",
+    "label": "receivables residual (constant AR/revenue assumption; includes shipment timing and payment terms)",
+    "persistence": "unknown",
+    "value": -5114
+   },
+   "supplier_prepayments_and_other_assets": {
+    "kind": "derived",
+    "persistence": "unknown",
+    "value": -1366
+   }
+  },
+  "status": "AVAILABLE"
+ },
+ "closing_balances": {
+  "accounts_receivable": {
+   "accession": "0001045810-26-000101",
+   "filed": "2026-12-09",
+   "kind": "observed",
+   "period_end": "2026-10-25",
+   "period_start": null,
+   "row_text": "Accounts receivable, net 81,033 38,466",
+   "value": 81033
+  },
+  "deferred_revenue_current": {
+   "accession": "0001045810-26-000101",
+   "filed": "2026-12-09",
+   "kind": "observed",
+   "period_end": "2026-10-25",
+   "period_start": null,
+   "row_text": "Deferred revenue (2) 2,738 1,379",
+   "value": 2738
+  },
+  "deferred_revenue_long_term": {
+   "accession": "0001045810-26-000101",
+   "filed": "2026-12-09",
+   "kind": "observed",
+   "period_end": "2026-10-25",
+   "period_start": null,
+   "row_text": "Deferred revenue (2) 2,174 1,193",
+   "value": 2174
+  },
+  "income_tax_payable_long_term": {
+   "accession": "0001045810-26-000101",
+   "filed": "2026-12-09",
+   "kind": "observed",
+   "period_end": "2026-10-25",
+   "period_start": null,
+   "row_text": "Income tax payable (1) $ 6,376 $ 3,958",
+   "value": 6376
+  },
+  "taxes_payable_current": {
+   "accession": "0001045810-26-000101",
+   "filed": "2026-12-09",
+   "kind": "observed",
+   "period_end": "2026-10-25",
+   "period_start": null,
+   "row_text": "Taxes payable 6,660 2,669",
+   "value": 6660
+  }
+ },
+ "conventions": {
+  "fcfe": {
+   "formula": "operating cash flow - capex - principal payments on property and equipment + net borrowing",
+   "kind": "derived",
+   "net_borrowing": {
+    "debt_change_not_from_cash": 5,
+    "formula": "debt proceeds, net of costs, less debt repayments",
+    "kind": "derived",
+    "proceeds": {},
+    "repayment_evidence": "listed financing lines add to the reported total; debt change matches the net",
+    "repayments": {
+     "Repayment of debt": -1000
+    },
+    "value": -1000
+   },
+   "principal_payments": "financing of property and equipment; not debt repayment, deducted once",
+   "value": 42777
+  },
+  "fcff": {
+   "formula": "operating cash flow - capex + after-tax interest expense - after-tax interest income",
+   "kind": "derived",
+   "value": 43682
+  },
+  "interest_tax_rate": {
+   "kind": "assumed",
+   "value": 0.17376,
+   "why": "interest taxed at the period's effective rate; the true marginal rate is not disclosed"
+  },
+  "issuer_free_cash_flow": {
+   "formula": "operating cash flow - capex - principal payments (NVIDIA's definition; neither FCFF nor FCFE)",
+   "kind": "derived",
+   "value": 43777
+  },
+  "stock_compensation_added_back": {
+   "kind": "derived",
+   "value": 2088
+  }
+ },
+ "inputs": {
+  "cash_reconciliation": {
+   "sha256": "f91269644600989380e6ec03dac43c9187b95232b8535557ca28d7c1934fd902"
+  },
+  "first_half_bridge": {
+   "built_at": "2026-12-29T22:26:54Z",
+   "schema": "r3-nvda-bridge/1",
+   "sha256": "fd68531b596e7e90d10c4b304ca5b4e65be1915b977f7bc36f82aa08903c47cf"
+  },
+  "q2_10q": {
+   "sha256": "318cab6d5d4180917258f9678db08e618ad37c233902ba9a3330fc2d05b63b82"
+  },
+  "q3_10q": {
+   "accession": "0001045810-26-000101",
+   "filed": "2026-12-09",
+   "sha256": "09d9f5be348132d9ace40504a0b98f7f3258fa8725159a838fce4b42af80e2d4",
+   "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000101/nvda-20261025.htm"
+  }
+ },
+ "label": "Historical accounting bridge. Not a forecast, valuation or trade signal.",
+ "net_cash": {
+  "as_of": "2026-10-25",
+  "formula": "cash + marketable debt securities - total debt",
+  "kind": "derived",
+  "parts": {
+   "cash": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": null,
+    "row_text": "Cash and cash equivalents $ 29,089 $ 10,605",
+    "value": 29089
+   },
+   "marketable_debt_securities": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": null,
+    "row_text": "Marketable debt securities 24,423 39,065",
+    "value": 24423
+   },
+   "total_debt": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": null,
+    "row_text": "Long-term debt 32,371 7,469",
+    "value": 32371
+   }
+  },
+  "value": 21141
+ },
+ "operating_bridge": {
+  "derived": {
+   "effective_tax_rate": {
+    "formula": "income_tax_expense / pretax_income",
+    "kind": "derived",
+    "value": 0.17376
+   },
+   "gross_margin": {
+    "formula": "gross_profit / revenue",
+    "kind": "derived",
+    "value": 0.748213
+   },
+   "non_operating_share_of_pretax": {
+    "formula": "other_income_net / pretax_income",
+    "kind": "derived",
+    "value": 0.018945
+   },
+   "operating_margin": {
+    "formula": "operating_income / revenue",
+    "kind": "derived",
+    "value": 0.669176
+   }
+  },
+  "gross_margin_by_product": {
+   "kind": "unknown",
+   "missing": [
+    "NVIDIA does not disclose gross margin by product"
+   ],
+   "status": "UNAVAILABLE",
+   "value": null
+  },
+  "lines": {
+   "cost_of_revenue": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Cost of revenue 29,168 15,157 73,705 45,441",
+    "value": 29168
+   },
+   "equity_gains": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Gains from equity securities, net 1,767 1,354 25,474 3,426",
+    "value": 1767
+   },
+   "gross_profit": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Gross profit 86,676 41,849 219,976 102,370",
+    "value": 86676
+   },
+   "income_tax_expense": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Income tax expense 13,730 6,026 37,130 13,945",
+    "value": 13730
+   },
+   "interest_expense": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Interest expense ( 399 ) ( 61 ) ( 728 ) ( 186 )",
+    "value": 399
+   },
+   "interest_income": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Interest income $ 581 $ 624 $ 1,618 $ 1,732",
+    "value": 581
+   },
+   "net_income": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Net income $ 65,287 $ 31,910 $ 183,297 $ 77,107",
+    "value": 65287
+   },
+   "operating_expenses": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Total operating expenses 9,156 5,839 25,185 16,282",
+    "value": 9156
+   },
+   "operating_income": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Operating income 77,520 36,010 194,791 86,088",
+    "value": 77520
+   },
+   "other_income_net": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Other income, net 1,497 1,926 25,636 4,964",
+    "value": 1497
+   },
+   "pretax_income": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Income before income tax 79,017 37,936 220,427 91,052",
+    "value": 79017
+   },
+   "research_and_development": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Research and development 7,454 4,705 20,829 12,985",
+    "value": 7454
+   },
+   "revenue": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Revenue $ 115,844 $ 57,006 $ 293,681 $ 147,811",
+    "value": 115844
+   },
+   "sales_general_admin": {
+    "accession": "0001045810-26-000101",
+    "filed": "2026-12-09",
+    "kind": "observed",
+    "period_end": "2026-10-25",
+    "period_start": "2026-07-27",
+    "row_text": "Sales, general and administrative 1,702 1,134 4,356 3,297",
+    "value": 1702
+   }
+  },
+  "rounding_gaps": {
+   "gross_profit": 0,
+   "net_income": 0,
+   "operating_expenses": 0,
+   "operating_income": 0,
+   "pretax_income": 0
+  },
+  "status": "AVAILABLE"
+ },
+ "period_end": "2026-10-25",
+ "period_start": "2026-07-27",
+ "q2_to_q3_operating_cash_flow_swing": {
+  "kind": "derived",
+  "parts": {
+   "accounts_payable": 2510,
+   "customer_prepayments_and_deferred_revenue": -4795,
+   "earnings_before_working_capital": 13062,
+   "income_tax_accrued_not_yet_paid": 6886,
+   "inventory": -2364,
+   "long_term_income_tax_payable": 2,
+   "other_accrued_liabilities": 450,
+   "receivables_at_constant_days": -5574,
+   "receivables_balance_vs_cash_flow_line": -80,
+   "receivables_residual": 9949,
+   "supplier_prepayments_and_other_assets": 4131
+  },
+  "total": 24177
+ },
+ "recognition": {
+  "deferred_revenue_roll": {
+   "first_half": {
+    "additions": {
+     "accession": "0001045810-26-000075",
+     "kind": "observed",
+     "row_text": "Deferred revenue additions (1) 17,709 8,275",
+     "value": 17709
+    },
+    "closing": {
+     "accession": "0001045810-26-000075",
+     "kind": "observed",
+     "row_text": "Balance at end of period $ 6,412 $ 2,035",
+     "value": 6412
+    },
+    "opening": {
+     "accession": "0001045810-26-000075",
+     "kind": "observed",
+     "row_text": "Balance at beginning of period $ 2,572 $ 1,813",
+     "value": 2572
+    },
+    "recognized": {
+     "accession": "0001045810-26-000075",
+     "kind": "observed",
+     "row_text": "Revenue recognized (2) ( 13,869 ) ( 8,053 )",
+     "value": -13869
+    }
+   },
+   "nine_months": {
+    "additions": {
+     "accession": "0001045810-26-000101",
+     "kind": "observed",
+     "row_text": "Deferred revenue additions (1) 32,251 9,785",
+     "value": 32251
+    },
+    "closing": {
+     "accession": "0001045810-26-000101",
+     "kind": "observed",
+     "row_text": "Balance at end of period $ 4,912 $ 2,413",
+     "value": 4912
+    },
+    "opening": {
+     "accession": "0001045810-26-000101",
+     "kind": "observed",
+     "row_text": "Balance at beginning of period $ 2,572 $ 1,813",
+     "value": 2572
+    },
+    "recognized": {
+     "accession": "0001045810-26-000101",
+     "kind": "observed",
+     "row_text": "Revenue recognized (2) ( 29,911 ) ( 9,185 )",
+     "value": -29911
+    }
+   }
+  },
+  "from_customer_prepayments_and_deferred_revenue": {
+   "formula": "nine months less first half",
+   "kind": "derived",
+   "value": 16042
+  },
+  "linked_to_ledger": {
+   "kind": "unknown",
+   "missing": [
+    "a delivery lot with NVIDIA dollars"
+   ],
+   "status": "UNAVAILABLE",
+   "value": null
+  },
+  "not_through_deferred_revenue": {
+   "formula": "revenue less the deferred revenue part",
+   "kind": "derived",
+   "value": 99802
+  },
+  "remaining_performance_obligations_contracts_over_one_year": {
+   "accession": "0001045810-26-000101",
+   "kind": "observed",
+   "scope": "contracts longer than one year only; not all orders",
+   "value": 3900
+  }
+ },
+ "schema": "r3-nvda-bridge-q3/1",
+ "source_quality": {
+  "controls": "NVIDIA reports material weaknesses in internal control and no misstatement.",
+  "quotes": [
+   "These material weaknesses did not result in a misstatement of our previously issued historical consolidated financial statements or the Condensed Consolidated Financial Statements for the fiscal quarter ended October 25, 2026.",
+   "Management’s conclusions related to the effectiveness of our disclosure controls and procedures included in Item 9A of such Form 10-K and Item 4 of our Quarterly Reports on Form 10-Q for the quarterly periods ended April 26, 2026 and July 26, 2026, should no longer be relied upon."
+  ]
+ },
+ "unit": "USD millions"
+}

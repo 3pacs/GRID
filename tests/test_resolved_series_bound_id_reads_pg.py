@@ -184,7 +184,8 @@ def _seed(engine) -> None:
         # the reverse of every caller's candidate order, so neither id order
         # nor physical order gives the caller's first choice.
         for name, value in (("tie", 1.0), ("tie_usd_full", 2.0), ("tie_full", 3.0), ("tie_close", 4.0)):
-            _rows(conn, _feature(conn, name), [(_d(0), value), (_d(1), value - 0.5), (_d(31), value - 0.9)])
+            _rows(conn, _feature(conn, name), [(_d(0), value), (_d(1), value - 0.5), (_d(4), value - 0.9),
+                                           (_d(31), value - 0.9)])
         # Competing vintages with different values on the newest dates; the
         # older vintage of each date is inserted first.
         for name, base in (("rev_close", 20.0), ("rev_full", 10.0)):
@@ -498,6 +499,8 @@ def test_two_name_spot_reads_follow_the_policy(pg, ticker):
     assert VolSurfaceEngine(pg)._get_spot_price(ticker.upper(), _d(2)) == latest_le_d[2]
     if ticker == "tie":
         assert latest == ("tie_close", _d(0), 4.0) and latest_le_d[2] == pytest.approx(3.1)
+        # The newest close on or before this day is 11 days older: no spot (store/options_age.py).
+        assert VolSurfaceEngine(pg)._get_spot_price("TIE", _d(20)) == 0.0
     else:
         assert latest == ("rev_close", _d(0), pytest.approx(20.1))
 
