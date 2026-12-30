@@ -6,7 +6,7 @@
 # missed_by_polls. A reconcile run is never a session's scheduled collector run (ruling (c)). It waits up to 30
 # minutes for the shared collector lock, so it never runs beside a poll.
 # EDGAR publishes no daily index for a weekend or a federal holiday: the timer runs Tuesday to Saturday, and a
-# holiday's reconcile ends FAILED (HTTP 404), which is expected and harmless.
+# holiday's reconcile ends FAILED (HTTP 403), which is expected and harmless.
 #
 # The gates. They run inside the run's own shell, after `cd` to the release tree's resolved directory, so the gates
 # and the producer read the same per-commit tree even if a deploy repoints the release symlink meanwhile (N3 of
@@ -19,8 +19,11 @@
 # Any merge that touches a file of the record halts every D1 producer this way, and each halted closing poll is a
 # session that is not OK: treat the record's files as frozen for the forward window.
 #
-# The date is computed when the run starts (TZ=America/New_York, "yesterday"). A day whose reconcile never ran is
-# reconciled by hand for its date (docs/research/d1-forward-timers-v0.md, "Hand runs").
+# The date is computed when the run starts (TZ=America/New_York, "yesterday"). Before it, the run catches up every
+# earlier day still owed a reconcile (ingestion/d1_forward/reconcile_owed.py: the last 14 days, oldest first): the
+# SEC can publish a daily index late, as for 2026-12-29. One day's failure never stops the next day's run. The unit
+# exits with the first failure's status, so it reads failed while a day is owed. An older day is reconciled by hand
+# for its date (docs/research/d1-forward-timers-v0.md, "Hand runs").
 # Stop the schedule: sudo systemctl disable --now grid-d1-edgar-reconcile.timer   (a run already going is left to finish)
 # Stop a run now:    sudo systemctl stop grid-d1-edgar-reconcile.service
 [Unit]
@@ -42,7 +45,11 @@ ExecStart=/bin/sh -c 'R=$$(/usr/bin/readlink -f /data/grid_v4/grid_release) && c
     && /usr/bin/git diff --quiet HEAD -- \
     && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions check \
     && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions versions | /usr/bin/grep -qw d1-edgar-collector-v2 \
-    && exec /usr/bin/flock -w 1800 /tmp/grid-d1-edgar-collector.lock /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.edgar_collector_v2 reconcile --date "$$(TZ=America/New_York /usr/bin/date -d yesterday -I)"'
+    && { F=0; Y="$$(TZ=America/New_York /usr/bin/date -d yesterday -I)"; \
+    O="$$(/data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.reconcile_owed --before "$$Y")" || F=1; \
+    for D in $$O "$$Y"; do \
+    /usr/bin/flock -w 1800 /tmp/grid-d1-edgar-collector.lock /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.edgar_collector_v2 reconcile --date "$$D" \
+    || { C=$$?; test "$$F" -ne 0 || F=$$C; }; done; exit "$$F"; }'
 TimeoutStartSec=90min
 Nice=10
 StandardOutput=journal

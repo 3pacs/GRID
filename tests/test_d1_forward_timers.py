@@ -55,8 +55,15 @@ UNITS = {
     },
     "grid-d1-edgar-reconcile": {
         "version": C2.PRODUCER_VERSION,
+        # each day still owed a reconcile, oldest first, then yesterday; the first failure's status is the unit's
+        "body": ("{ F=0; Y=\"$$(TZ=America/New_York /usr/bin/date -d yesterday -I)\"; "
+                 f"O=\"$$({PY} -m ingestion.d1_forward.reconcile_owed --before \"$$Y\")\" || F=1; "
+                 "for D in $$O \"$$Y\"; do "
+                 f"/usr/bin/flock -w 1800 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector_v2 "
+                 "reconcile --date \"$$D\" "
+                 "|| { C=$$?; test \"$$F\" -ne 0 || F=$$C; }; done; exit \"$$F\"; }"),
         "run": (f"/usr/bin/flock -w 1800 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector_v2 "
-                "reconcile --date \"$$(TZ=America/New_York /usr/bin/date -d yesterday -I)\""),
+                "reconcile --date \"$$D\""),
         "calendars": ["Tue..Sat *-*-* 06:15:00 America/New_York"],
         "persistent": "true", "accuracy": "1min",
     },
@@ -95,7 +102,7 @@ def _exec(name: str) -> str:
             "&& /usr/bin/git diff --quiet HEAD -- "
             f"&& {PY} -m ingestion.d1_forward.qualified_versions check "
             f"&& {PY} -m ingestion.d1_forward.qualified_versions versions | /usr/bin/grep -qw {u['version']} "
-            f"&& exec {u['run']}'")
+            f"&& {u.get('body') or 'exec ' + u['run']}'")
 
 
 def _parse(path: Path) -> dict[str, list[str]]:
@@ -302,6 +309,8 @@ STUB = """#!/bin/sh
 case "$*" in
   *"qualified_versions check"*) exit "${STUB_CHECK:-0}" ;;
   *"qualified_versions versions"*) echo "${STUB_VERSIONS}"; exit 0 ;;
+  *reconcile_owed*) for d in ${STUB_OWED}; do echo "$d"; done; exit "${STUB_OWED_EXIT:-0}" ;;
+  *"--date ${STUB_FAIL_DATE:-never}"*) echo "RAN $*" >> "$STUB_LOG"; exit "${STUB_FAIL_CODE:-2}" ;;
   *) echo "RAN $* CWD=$(pwd -P) PYTHONPATH=$PYTHONPATH" >> "$STUB_LOG"; exit "${STUB_RUN:-0}" ;;
 esac
 """
@@ -375,6 +384,29 @@ def test_the_reconcile_date_is_yesterday_in_new_york(tree: dict) -> None:
     code, ran = _sh(tree, "grid-d1-edgar-reconcile")
     want = (datetime.now(NY).date() - timedelta(days=1)).isoformat()
     assert code == 0 and f"reconcile --date {want} " in ran
+
+
+def _dates(ran: str) -> list[str]:
+    return re.findall(r"reconcile --date (\d{4}-\d{2}-\d{2})", ran)
+
+
+def test_the_reconcile_catches_up_owed_days_first_and_ends_with_yesterday(tree: dict) -> None:
+    code, ran = _sh(tree, "grid-d1-edgar-reconcile", owed="2026-01-05 2026-01-06")
+    yesterday = (datetime.now(NY).date() - timedelta(days=1)).isoformat()
+    assert code == 0 and _dates(ran) == ["2026-01-05", "2026-01-06", yesterday]
+
+
+@pytest.mark.parametrize(("stub", "want"), [
+    ({"fail_date": "2026-01-06"}, 2),  # the collector's own FAILED
+    ({"fail_date": "2026-01-05", "run": "3"}, 2),  # the first failure's status, not the last one's
+    ({"run": "2"}, 2),
+    ({"owed_exit": "1"}, 1),  # the list could not be read: yesterday still runs, and the unit reads failed
+    ({"owed_exit": "1", "run": "2"}, 1),
+])
+def test_one_days_failure_fails_the_unit_but_never_stops_the_other_days(tree: dict, stub: dict, want: int) -> None:
+    code, ran = _sh(tree, "grid-d1-edgar-reconcile", owed="2026-01-05 2026-01-06", **stub)
+    yesterday = (datetime.now(NY).date() - timedelta(days=1)).isoformat()
+    assert code == want and _dates(ran) == ["2026-01-05", "2026-01-06", yesterday]
 
 
 @pytest.mark.parametrize("unit", UNIVERSE)

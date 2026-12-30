@@ -18,6 +18,7 @@ from ingestion.d1_forward import edgar_collector as EC
 from ingestion.d1_forward import morning_check as MC
 from ingestion.d1_forward import price_capture as PC
 from ingestion.d1_forward import qualified_versions as QV
+from ingestion.d1_forward import reconcile_owed as RO
 from ingestion.d1_forward import store as ST
 from ingestion.d1_forward import universe_run as UR
 
@@ -453,7 +454,7 @@ SEC = "https://www.sec.gov/announcement"
 @pytest.fixture
 def announced(monkeypatch) -> None:
     """S, an ordinary trading day, as if the SEC had announced EDGAR closed on it."""
-    monkeypatch.setitem(MC.EDGAR_CLOSED, S, SEC)
+    monkeypatch.setitem(RO.EDGAR_CLOSED, S, SEC)
 
 
 def _failed(*units: str, shown: str = SHOWN, code: int = 0):
@@ -614,8 +615,8 @@ def test_a_reconcile_that_ended_partial_is_not_a_closed_day_whatever_it_logged(a
 
 
 def test_every_listed_closure_is_a_session_with_its_sec_announcement() -> None:
-    assert date(2026, 12, 24) in MC.EDGAR_CLOSED
-    for day, url in MC.EDGAR_CLOSED.items():
+    assert date(2026, 12, 24) in RO.EDGAR_CLOSED
+    for day, url in RO.EDGAR_CLOSED.items():
         assert MC.S.RegularCalendar().is_open(day) and url.startswith("https://www.sec.gov/")
 
 
@@ -643,3 +644,37 @@ def test_an_earlier_reconcile_that_failed_otherwise_is_not_hidden(announced, tmp
     _reconcile(tmp_path, {"stage": "run", "error": "OperationalError", "reason": "x"}, run_id="first")
     _reconcile(tmp_path, BLOCKED, at=datetime(2026, 12, 16, 11, 40, tzinfo=UTC))
     assert MC.edgar_closed(tmp_path, S) is None
+
+
+# --------------------------------------------------------------------------- an earlier day still owed a reconcile
+
+
+def test_an_earlier_day_whose_index_came_late_stays_red_until_it_is_reconciled(tmp_path: Path) -> None:
+    monday = date(2026, 12, 14)
+    _reconcile(tmp_path, BLOCKED, day=monday, run_id="monday", at=datetime(2026, 12, 15, 11, 15, tzinfo=UTC))
+    build(tmp_path)  # S itself is green
+    code, pusher = _main(tmp_path)
+    line = _log(tmp_path)[0]
+    item = next(i for i in line["items"] if i["name"] == "reconcile")
+    assert code == 1 and line["red"] == ["reconcile"] and len(pusher.calls) == 1
+    assert item["detail"] == "OK: missed_by_polls 0; still owed: 2026-12-14" and item["data"]["owed"] == ["2026-12-14"]
+    _reconcile(tmp_path, day=monday, status="OK", run_id="caught-up", at=datetime(2026, 12, 16, 11, 14, tzinfo=UTC))
+    assert _main(tmp_path)[0] == 0
+
+
+def _journal_runs(*runs: tuple[str, str]):
+    out = "\n".join(json.dumps({"run_id": r, "status": s}) for r, s in runs)
+    return lambda _i: subprocess.CompletedProcess([], 0, stdout=out, stderr="")
+
+
+@pytest.mark.parametrize(("runs", "green"), [
+    ((("caught-up", "OK"), ("reconcile", "FAILED")), True),
+    ((("caught-up", "PARTIAL"), ("reconcile", "FAILED")), False),
+    ((("caught-up", "FAILED"), ("reconcile", "FAILED")), False),
+    ((("reconcile", "FAILED"), ("later", "OK")), False),
+])
+def test_a_catch_up_before_a_closed_day_is_excused_only_when_it_ended_ok(announced, tmp_path: Path, runs: tuple,
+                                                                       green: bool) -> None:
+    code, _ = _main(_closed(tmp_path), systemctl=_reconcile_failed_unit, journal=_journal_runs(*runs))
+    assert (code == 0) is green
+    assert _log(tmp_path)[0]["red"] == ([] if green else ["units"])
