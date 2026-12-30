@@ -1045,7 +1045,7 @@ def test_a_runner_is_never_asked_to_reason(tmp_path: Path, agent: str) -> None:
 
 @pytest.mark.unit
 def test_the_reasoner_is_not_spent_on_errands_and_no_role_asks_nothing(tmp_path: Path) -> None:
-    call = _caller(answer=_claude_json(modelUsage={"claude-opus-5-6": {}}))
+    call = _caller(answer=_claude_json(modelUsage={"claude-opus-5-6": {"outputTokens": 4}}))
     assert R.run("opus", "fetch", task="t", data_dir=tmp_path, role=R.RUNNER, caller=call).status == "skipped"
     assert R.run("opus", "judge", task="t", data_dir=tmp_path, role=R.REASONER, caller=call).status == "ok"
     call = _caller(answer=_claude_json(modelUsage={"claude-haiku-5-5": {}}))
@@ -1064,7 +1064,7 @@ def test_opus_is_as_locked_down_as_haiku() -> None:
 @pytest.mark.unit
 def test_opus_stops_at_thirty_calls_in_five_hours(tmp_path: Path) -> None:
     clock = _Clock()
-    call = _caller(answer=_claude_json(modelUsage={"claude-opus-5-6": {}}))
+    call = _caller(answer=_claude_json(modelUsage={"claude-opus-5-6": {"outputTokens": 4}}))
     statuses = []
     for _ in range(31):
         statuses.append(R.run("opus", "judge", task="t", data_dir=tmp_path, role=R.REASONER, caller=call, now=clock).status)
@@ -1088,6 +1088,38 @@ def test_another_models_answer_is_not_the_reasoners(tmp_path: Path) -> None:
     assert said() == ("failed", "the CLI did not name its model")
     res = R.run("opus", "judge", task="t", data_dir=tmp_path, caller=_caller(answer=_claude_json(modelUsage={"claude-sonnet-5-6": {}})))
     assert (res.status, res.text) == ("failed", "") and R.read_ledger(tmp_path)[-1]["reason"] == "another model answered"
+
+
+def _usage(out: object) -> dict:
+    """One model's entry as the CLI reports it (shape of a real answer, 2026-12-30)."""
+    return {"inputTokens": 2, "outputTokens": out, "cacheReadInputTokens": 1745, "cacheCreationInputTokens": 303,
+            "webSearchRequests": 0, "costUSD": 0.0014, "contextWindow": 1000000, "maxOutputTokens": 128000}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("usage, reason", [
+    ({"claude-opus-5-6": _usage(4)}, ""),
+    ({"claude-opus-5-6": _usage(4), "claude-haiku-5-5": _usage(0)}, ""),
+    ({"claude-opus-5-6[1m]": _usage(4), "claude-opus-5-6": _usage(0)}, ""),
+    ({"claude-opus-5-6": _usage(0), "claude-haiku-5-5": _usage(4)}, "another model wrote some or all of the answer"),
+    ({"claude-opus-5-6": _usage(4), "claude-haiku-5-5": _usage(1)}, "another model wrote some or all of the answer"),
+    ({"claude-opus-5-6": _usage(0)}, "another model wrote some or all of the answer"),
+    ({"claude-haiku-5-5": _usage(4)}, "another model answered"),
+    ({"claude-opus-5-6": {}}, "the CLI did not say which model wrote the answer"),
+    ({"claude-opus-5-6": 4}, "the CLI did not say which model wrote the answer"),
+    ({"claude-opus-5-6": _usage(True)}, "the CLI did not say which model wrote the answer"),
+    ({"claude-opus-5-6": _usage(4), "claude-haiku-5-5": _usage(-1)}, "the CLI did not say which model wrote the answer"),
+    ({}, "the CLI did not name its model"),
+])
+def test_a_judgement_is_written_by_the_reasoner_alone(tmp_path: Path, usage: dict, reason: str) -> None:
+    res = R.run("opus", "judge", task="t", data_dir=tmp_path, role=R.REASONER, caller=_caller(answer=_claude_json(modelUsage=usage)))
+    assert (res.status, res.reason, res.text) == (("failed", reason, "") if reason else ("ok", "", "ready"))
+
+
+@pytest.mark.unit
+def test_an_errand_needs_only_the_name(tmp_path: Path) -> None:
+    call = _caller(answer=_claude_json(modelUsage={"claude-haiku-5-5": _usage(0), "claude-sonnet-5-6": _usage(3)}))
+    assert R.run("haiku", "fetch", task="t", data_dir=tmp_path, caller=call).status == "ok"
 
 
 @pytest.mark.unit

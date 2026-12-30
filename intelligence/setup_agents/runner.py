@@ -667,9 +667,26 @@ def _notice(text: str) -> str:
     return "limit" if LIMIT_PATTERN.search(text) else ""
 
 
+def _wrong_author(served: object, model: str, sole: bool) -> str:
+    """Why the CLI's per-model usage does not show ``model`` as the author, or ""."""
+    if not isinstance(served, dict) or not served:
+        return "the CLI did not name its model"
+    asked = {k for k in served if k == model or k.startswith((f"{model}-", f"{model}["))}
+    if not asked:
+        return "another model answered"
+    if not sole:
+        return ""
+    wrote = {k: v.get("outputTokens") if isinstance(v, dict) else None for k, v in served.items()}
+    if any(type(n) is not int or n < 0 for n in wrote.values()):
+        return "the CLI did not say which model wrote the answer"
+    if not any(wrote[k] for k in asked) or any(n for k, n in wrote.items() if k not in asked):
+        return "another model wrote some or all of the answer"
+    return ""
+
+
 def classify(
     code: int | None, answer: str, stderr: str, prompt: str = "", output: str = "stdout",
-    model: str | None = None,
+    model: str | None = None, sole_author: bool = False,
 ) -> tuple[str, str, str]:
     """(status, reason, answer) for one call. The reason never quotes output.
 
@@ -682,8 +699,9 @@ def classify(
     echoes the prompt on stderr).
 
     With ``model``, a ``claude_json`` answer counts only if the CLI's own usage
-    report names that model: a plan can serve another one, and its answer must
-    not pass as the reasoner's.
+    report names that model: a plan can serve another one. A name there proves
+    only that the model took part, so a judgement also sets ``sole_author``: that
+    model wrote output tokens and no other model did.
     """
     if output == "agy_stream":
         return _classify_agy(code, answer, stderr, prompt)
@@ -716,11 +734,8 @@ def classify(
                     return "limited", "limit:cli notice", ""
             return "failed", f"cli error {doc.get('subtype') or 'unknown'} {status_code or ''}".strip()[:80], ""
         if code == 0 and result.strip():
-            served = doc.get("modelUsage")
-            if model and not (isinstance(served, dict) and any(
-                    k == model or k.startswith(f"{model}-") or k.startswith(f"{model}[") for k in served)):
-                return "failed", "another model answered" if served else "the CLI did not name its model", ""
-            return "ok", "", result.strip()
+            doubt = _wrong_author(doc.get("modelUsage"), model, sole_author) if model else ""
+            return ("failed", doubt, "") if doubt else ("ok", "", result.strip())
         return "failed", f"exit {code}, empty result", ""
 
     if code == 0 and answer:
@@ -817,7 +832,8 @@ def run(
                 })
             code, answer, stderr = caller(spec, prompt)
             with stops_held():  # an answer that is here gets its own row
-                status, reason, answer = classify(code, answer, stderr, prompt, spec.output, spec.model)
+                status, reason, answer = classify(
+                    code, answer, stderr, prompt, spec.output, spec.model, sole_author=spec.role == REASONER)
                 if status == "timeout" and stderr.startswith(STILL_RUNNING):
                     reason = "timeout; the CLI may still be running"
                 elif status == "timeout" and shortened:
