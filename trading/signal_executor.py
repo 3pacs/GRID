@@ -1046,7 +1046,7 @@ def execute_signals(
         err = entry_errors.get(strategy_id) or close_errors.get(strategy_id) or listing_error
         try:
             if err is not None:
-                breaker.record_failure(strategy_id, str(err))
+                breaker.record_failure(strategy_id, str(err), type(err).__name__)
             else:
                 breaker.record_success(strategy_id)
         except Exception as bexc:  # noqa: BLE001
