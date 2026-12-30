@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+import weakref
 from typing import Any
 
 import requests
@@ -24,6 +25,7 @@ from urllib3.exceptions import ReadTimeoutError
 from urllib3.util import Timeout
 
 from knowledge.loader import inject_knowledge, load_all_knowledge_docs, load_knowledge_doc
+from llm.liveness import UNSURE, check_llama_server
 
 # Module-level cached singleton
 _client_instance: LlamaCppClient | None = None
@@ -34,6 +36,15 @@ _ENDPOINT_BACKOFF_SECONDS = 300.0
 # monotonic time counted up to). See _note_budget_timeout.
 _UNANSWERED_WAIT: dict[str, tuple[float, float]] = {}
 _UNANSWERED_LOCK = threading.Lock()
+
+# base_urls that hung on a real request. /health answers from a separate thread
+# and stays 200 while the GPU is locked up (gridz4, 2026-12-29), so these must
+# show that they can still answer before they are trusted again.
+_SUSPECT_ENDPOINTS: set[str] = set()
+# Live clients, so a hang seen on one route also reaches cached clients of the
+# other routes to the same GPU.
+_CLIENTS: weakref.WeakSet[LlamaCppClient] = weakref.WeakSet()
+_CLIENTS_LOCK = threading.Lock()
 
 # Failed /health probes are cached per base_url for this long, so a dead
 # endpoint (e.g. a retired host still named in .env) is not re-probed — and
@@ -95,17 +106,36 @@ def _post_json(
     )
 
 
+def _timed_out(exc: Exception) -> bool:
+    """True for a timeout, also one that requests reports as a ConnectionError."""
+    # requests reports a timeout while reading the body as a ConnectionError.
+    return isinstance(exc, RequestTimeout) or (
+        isinstance(exc, RequestConnectionError)
+        and bool(exc.args) and isinstance(exc.args[0], ReadTimeoutError)
+    )
+
+
+def _same_gpu_urls(base_url: str) -> set[str]:
+    """Other base_urls that reach the same GPU (``LLAMACPP_SAME_GPU_URLS``)."""
+    try:
+        from config import settings
+
+        raw = str(getattr(settings, "LLAMACPP_SAME_GPU_URLS", "") or "")
+    except Exception:
+        return set()
+    for group in raw.split(";"):
+        urls = {url.strip().rstrip("/") for url in group.split(",") if url.strip()}
+        if base_url in urls:
+            return urls - {base_url}
+    return set()
+
+
 def _budget_ended_it(exc: Exception, deadline: float | None) -> bool:
     """True when the caller's budget, not the endpoint, is why a call failed."""
     if isinstance(exc, _BudgetSpent):
         return True
-    # requests reports a timeout while reading the body as a ConnectionError.
-    timed_out = isinstance(exc, RequestTimeout) or (
-        isinstance(exc, RequestConnectionError)
-        and bool(exc.args) and isinstance(exc.args[0], ReadTimeoutError)
-    )
     # A socket may report its timeout a moment early.
-    return timed_out and deadline is not None and time.monotonic() >= deadline - 0.05
+    return _timed_out(exc) and deadline is not None and time.monotonic() >= deadline - 0.05
 
 
 def _ctx_size_from_props(props: Any) -> int | None:
@@ -183,6 +213,8 @@ class LlamaCppClient:
         # endpoint fresh on every request (2026-09-11 stepdad.finance
         # composer fail-fast investigation).
         self._backoff_key = self.base_url
+        with _CLIENTS_LOCK:
+            _CLIENTS.add(self)
 
         backoff_until = _ENDPOINT_BACKOFF_UNTIL.get(self._backoff_key)
         if backoff_until and time.time() < backoff_until:
@@ -240,6 +272,9 @@ class LlamaCppClient:
             return False
 
         _PROBE_FAILED_UNTIL.pop(self._backoff_key, None)
+        if self._backoff_key in _SUSPECT_ENDPOINTS and not self._answers_again(deadline):
+            self.is_available = False
+            return False
         if self._backoff_key in _UNAVAILABLE_WARNED:
             _UNAVAILABLE_WARNED.discard(self._backoff_key)
             log.info("llama.cpp server reachable again — {url}", url=self.base_url)
@@ -249,6 +284,30 @@ class LlamaCppClient:
             # would keep the default context size for good.
             self.is_available = False
         return self.is_available
+
+    def _answers_again(self, deadline: float | None) -> bool:
+        """Make an endpoint that hung prove it can answer (seconds, not a full timeout).
+
+        Still hung: back off again. Cut short by the caller's ``deadline``: it
+        stays suspect and the next call checks again.
+        """
+        try:
+            state = check_llama_server(
+                self.base_url, self.model, connect_timeout=self.connect_timeout,
+                make_timeout=lambda connect, read: _http_timeout(connect, read, deadline),
+            )
+        except Exception as exc:
+            if not _budget_ended_it(exc, deadline):
+                _ENDPOINT_BACKOFF_UNTIL[self._backoff_key] = time.time() + _ENDPOINT_BACKOFF_SECONDS
+                log.debug(
+                    "llama.cpp endpoint passes /health but still gives no answer — {url}: {e}",
+                    url=self.base_url, e=str(exc)[:200],
+                )
+            return False
+        _SUSPECT_ENDPOINTS.discard(self._backoff_key)
+        if state != UNSURE:
+            log.info("llama.cpp endpoint answers again — {url}", url=self.base_url)
+        return True
 
     def _refresh_ctx_size(self, deadline: float | None = None) -> None:
         """Read the per-slot context size from /props (not hardcoded)."""
@@ -496,7 +555,7 @@ class LlamaCppClient:
             if _budget_ended_it(exc, deadline):
                 self._note_budget_timeout(started)
             else:
-                self._mark_chat_failure(str(exc))
+                self._mark_chat_failure(str(exc), hung=_timed_out(exc))
             return None
 
     # ------------------------------------------------------------------
@@ -649,11 +708,23 @@ class LlamaCppClient:
             hung = waited >= self.timeout
             _UNANSWERED_WAIT[self._backoff_key] = (0.0 if hung else waited, now)
         if hung:
-            self._mark_chat_failure(f"no answer in {waited:.0f}s of budgeted waits")
+            self._mark_chat_failure(f"no answer in {waited:.0f}s of budgeted waits", hung=True)
 
-    def _mark_chat_failure(self, reason: str) -> None:
-        """Back off endpoints that pass /health but fail real chat calls."""
+    def _mark_chat_failure(self, reason: str, hung: bool = False) -> None:
+        """Back off endpoints that pass /health but fail real chat calls.
+
+        After a hang the endpoint must also show that it answers before it is
+        used again. So must the other routes to the same GPU; they get no
+        backoff, because the route itself may be what failed.
+        """
         self.is_available = False
+        if hung:
+            siblings = _same_gpu_urls(self._backoff_key)
+            _SUSPECT_ENDPOINTS.update({self._backoff_key}, siblings)
+            with _CLIENTS_LOCK:
+                for client in list(_CLIENTS):
+                    if client._backoff_key == self._backoff_key or client._backoff_key in siblings:
+                        client.is_available = False
         _ENDPOINT_BACKOFF_UNTIL[self._backoff_key] = time.time() + _ENDPOINT_BACKOFF_SECONDS
         log.warning(
             "llama.cpp endpoint disabled for {s:.0f}s after chat failure — {url}: {reason}",
@@ -830,6 +901,9 @@ class LlamaCppClient:
         except Exception:
             log.debug("llama.cpp health check failed — server may be offline", exc_info=True)
 
+        if self._backoff_key in _SUSPECT_ENDPOINTS:
+            # /health says nothing about an endpoint that hung; chat() checks it.
+            result["available"] = False
         self.is_available = result["available"]
         return result
 

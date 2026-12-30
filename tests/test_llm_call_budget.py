@@ -25,7 +25,8 @@ _MESSAGES = [{"role": "user", "content": "hi"}]
 
 @pytest.fixture(autouse=True)
 def _clean_endpoint_state():
-    tables = (lc._ENDPOINT_BACKOFF_UNTIL, lc._PROBE_FAILED_UNTIL, lc._CTX_SIZE_BY_URL, lc._UNANSWERED_WAIT)
+    tables = (lc._ENDPOINT_BACKOFF_UNTIL, lc._PROBE_FAILED_UNTIL, lc._CTX_SIZE_BY_URL, lc._UNANSWERED_WAIT,
+              lc._SUSPECT_ENDPOINTS)
     for table in tables:
         table.clear()
     yield

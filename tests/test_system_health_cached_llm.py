@@ -9,30 +9,17 @@ from __future__ import annotations
 import ast
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from enum import Enum
 import json
-import os
 from pathlib import Path
 import sys
+import time
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from llm import liveness
+
 ROOT = Path(__file__).resolve().parents[1]
-OLD_LLM_BLOCK = '''    # --- LLM availability ---
-    try:
-        from llm.router import get_llm, Tier
-        client = get_llm(Tier.LOCAL)
-        checks["llm_available"] = client.is_available
-    except Exception as exc:
-        log.debug("Health: LLM availability check failed: {e}", e=str(exc))
-        checks["llm_available"] = False
-'''
-NEW_LLM_BLOCK = '''    # --- Optional LLM: stored state only; never select or initialize a client. ---
-    llm_state = _cached_local_llm_state()
-    checks["llm"] = llm_state
-    checks["llm_available"] = llm_state["state"] == "available"
-'''
 
 
 def load_nodes(path, names, namespace):
@@ -52,17 +39,6 @@ def module(name, **values):
     result = ModuleType(name)
     result.__dict__.update(values)
     return result
-
-
-class FakeSettings:
-    """Plain stored fields with the ordinary object getter on Python 3.11+.
-
-    SimpleNamespace has its own getter on 3.11, so it is deliberately rejected
-    by the route's safety guard there. Keep that guard intact and use a plain
-    instance for configured-state fixtures on every supported Python version.
-    """
-    def __init__(self, **values):
-        self.__dict__.update(values)
 
 
 class SchemaBase:
@@ -95,15 +71,10 @@ class FakeEngine:
 
 
 @contextmanager
-def route_fixture(cache=None, *, router_present=True, config_settings=None,
-                  engine=None, thread_names=('ingestion',), systemd=False, old=False):
+def route_fixture(*, engine=None, thread_names=('ingestion',), systemd=False):
     engine = engine or FakeEngine()
-    settings = config_settings if config_settings is not None else FakeSettings(LLM_LOCAL_PROVIDER='llamacpp_quick')
-    # Runtime route consumers of settings also use fakes.
-    if type(settings) is FakeSettings:
-        settings.AGENTS_ENABLED = False
-        settings.AGENTS_SCHEDULE_ENABLED = False
-        settings.audit_api_keys = lambda: {'synthetic': True}
+    settings = SimpleNamespace(AGENTS_ENABLED=False, AGENTS_SCHEDULE_ENABLED=False,
+                               audit_api_keys=lambda: {'synthetic': True})
     noop = lambda *args, **kwargs: None
     log = SimpleNamespace(debug=noop, warning=noop)
     pool = load_nodes(ROOT/'db.py', ['get_pool_stats'], {'get_pool_peak_checked_out': lambda: 0,
@@ -116,178 +87,82 @@ def route_fixture(cache=None, *, router_present=True, config_settings=None,
     def forbidden(*args, **kwargs):
         calls.append('forbidden_provider_probe')
         raise RuntimeError('forbidden synthetic provider probe')
-    router = module('llm.router', _client_cache={} if cache is None else cache,
-                    _PROVIDER_BACKOFF_UNTIL={'synthetic': 999},
-                    _PROVIDER_BACKOFF_REASONS={'synthetic': 'keep'}, get_llm=forbidden,
-                    _create_client=forbidden, Tier=SimpleNamespace(LOCAL='local'))
+    forbidden_router = module('llm.router', get_llm=forbidden, _create_client=forbidden)
     modules = {
         'config': module('config', settings=settings),
         'db': module('db', get_pool_stats=pool),
         'api': module('api'), 'api.main': module('api.main', _ws_clients=[]),
-        'llm': module('llm'),
+        'llm.router': forbidden_router,
         'trading': module('trading'),
         'trading.robinhood': module('trading.robinhood', get_robinhood_trader=lambda: robinhood),
         'threading': module('threading', enumerate=lambda: [SimpleNamespace(name=n) for n in thread_names]),
         'shutil': module('shutil', disk_usage=lambda _: SimpleNamespace(total=100, used=10, free=90)),
     }
-    if router_present:
-        modules['llm.router'] = router
     namespace = {'get_db_engine': lambda: engine, 'text': lambda s: s, 'log': log,
-                 'HealthResponse': schema, '_systemd_service_active': lambda _: systemd}
+                 'HealthResponse': schema, '_systemd_service_active': lambda _: systemd,
+                 'llm_health_state': liveness.health_state}
     source = ROOT/'api/routers/system.py'
-    if old:
-        original = os.environ.get('GRID_HEALTH_ORIGINAL_SOURCE')
-        if original:
-            source = Path(original)
-        else:
-            # Portable baseline reconstructed from the authenticated old block.
-            tree = ast.parse(source.read_text().replace(NEW_LLM_BLOCK, OLD_LLM_BLOCK, 1))
-            node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'health')
-            node.decorator_list = []
-            exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), '<original-health-block>', 'exec'), namespace)
-    if not old or os.environ.get('GRID_HEALTH_ORIGINAL_SOURCE'):
-        names = ['health'] if old else ['_cached_local_llm_state', 'health']
-        load_nodes(source, names, namespace)
+    load_nodes(source, ['health'], namespace)
     with patch.dict(sys.modules, modules):
-        if not router_present:
-            sys.modules.pop('llm.router', None)
-        yield namespace['health'], router, calls, namespace
+        with patch('requests.sessions.Session.request', side_effect=forbidden):
+            yield namespace['health'], calls
 
 
 class CachedHealthTests(unittest.TestCase):
-    def test_original_actual_route_reaches_forbidden_probe(self):
-        for cache in [{}, {'llamacpp_quick': SimpleNamespace(is_available=False),
-                           'ollama': SimpleNamespace(is_available=True)}]:
-            with self.subTest(cache=list(cache)), route_fixture(cache, old=True) as (health, _, calls, _):
-                # Use the real router selection mechanism with only its factory
-                # replaced by a forbidden-probe stub; no provider module loads.
-                router = sys.modules['llm.router']
-                def forbidden_factory(provider):
-                    calls.append('forbidden_provider_probe')
-                    raise RuntimeError('forbidden synthetic provider probe')
-                real_router = load_nodes(ROOT/'llm/router.py',
-                    ['Tier', '_gemma_or_default', '_fallback_chain', '_fallback_warning',
-                     '_build_client', 'get_llm'],
-                    {'Enum': Enum, '_client_cache': cache,
-                     '_provider_in_backoff': lambda _: False,
-                     '_create_client': forbidden_factory,
-                     '_mark_provider_answered': lambda _p: None,
-                     '_mark_provider_refused': lambda _p, _r: None,
-                     '_FALLBACK_WARNED': set(),
-                     'log': SimpleNamespace(warning=lambda *a, **k: None,
-                                            debug=lambda *a, **k: None)})
-                router.get_llm = real_router['get_llm']
-                router.Tier = real_router['Tier']
-                response = health()
-                self.assertEqual(calls, ['forbidden_provider_probe'])
-                self.assertFalse(response.checks['llm_available'])
+    def setUp(self):
+        patcher = patch.object(liveness, '_snapshot', None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
-    def test_primary_states_no_provider_calls_or_mutation(self):
-        cases = [({}, 'not_initialized', False),
-                 ({'llamacpp_quick': SimpleNamespace(is_available=False), 'ollama': SimpleNamespace(is_available=True)}, 'unavailable', False),
-                 ({'llamacpp_quick': SimpleNamespace(is_available=True)}, 'available', True),
-                 ({'llamacpp_oracle': SimpleNamespace(is_available=True)}, 'not_initialized', False),
-                 ({'llamacpp_quick': None}, 'unknown', False)]
-        for cache, state, available in cases:
-            before = cache.copy()
-            with self.subTest(state=state), route_fixture(cache) as (health, router, calls, _):
+    def see(self, *, age_s=0.0, provider='llamacpp_quick', **nodes):
+        liveness._snapshot = {'provider': provider, 'nodes': nodes, 'checked_at': '2026-12-30T00:00:00+00:00',
+                              'monotonic': time.monotonic() - age_s, 'max_age_s': 900.0}
+
+    def test_reports_what_the_monitor_saw_without_any_call(self):
+        cases = [(dict(llamacpp_quick='answering'), 'available', True),
+                 (dict(llamacpp_quick='busy'), 'available', True),
+                 # The fallback answering does not make the primary available.
+                 (dict(llamacpp_quick='not_answering', llamacpp_oracle='answering'), 'unavailable', False),
+                 (dict(llamacpp_oracle='answering'), 'unavailable', False),  # primary switched off
+                 (dict(llamacpp_quick='answering', age_s=901.0), 'unknown', False),
+                 (dict(llamacpp_quick='unsure'), 'unknown', False),
+                 (dict(provider='ollama', llamacpp_quick='answering'), 'unknown', False)]
+        for seen, state, available in cases:
+            self.see(**seen)
+            with self.subTest(seen=seen), route_fixture() as (health, calls):
                 response = health()
-                self.assertEqual(response.status, 'ok')
-                self.assertEqual(response.degraded_reasons, [])
+                self.assertEqual((response.status, response.degraded_reasons), ('ok', []))
                 self.assertIs(response.checks['llm_available'], available)
-                self.assertEqual(response.checks['llm'], {'state': state, 'provider': 'llamacpp_quick',
-                                 'scope': 'configured_local_primary', 'source': 'process_cache', 'fresh': False})
-                self.assertEqual(cache, before)
-                self.assertEqual(router._PROVIDER_BACKOFF_UNTIL, {'synthetic': 999})
-                self.assertEqual(router._PROVIDER_BACKOFF_REASONS, {'synthetic': 'keep'})
+                llm = response.checks['llm']
+                self.assertEqual(llm['state'], state)
+                self.assertIs(llm['fresh'], seen.get('age_s', 0.0) <= 900)
+                self.assertEqual(llm['nodes'], {k: v for k, v in seen.items() if k.startswith('llamacpp')})
                 self.assertEqual(calls, [])
 
-    def test_router_absent_never_imported(self):
-        with route_fixture(router_present=False) as (health, _, calls, _):
-            self.assertEqual(health().checks['llm']['state'], 'not_initialized')
-            self.assertNotIn('llm.router', sys.modules)
-            self.assertEqual(calls, [])
-
-    def test_bad_cache_and_nonboolean_states(self):
-        class BadDict(dict):
-            def get(self, *args): raise AssertionError('cache callback')
-            def __contains__(self, *args): raise AssertionError('cache callback')
-        for cache in [[], BadDict(), {1: SimpleNamespace(is_available=True)},
-                      {'llamacpp_quick': SimpleNamespace(is_available=1)},
-                      {'llamacpp_quick': SimpleNamespace(is_available=lambda: True)}]:
-            with self.subTest(cache_type=type(cache).__name__), route_fixture(cache) as (health, _, calls, _):
-                self.assertEqual(health().checks['llm']['state'], 'unknown')
-                self.assertEqual(calls, [])
-
-    def test_descriptors_and_dynamic_attributes_never_execute(self):
-        hits = []
-        class ProbingAvailability:
-            @property
-            def is_available(self):
-                hits.append('is_available'); raise AssertionError('probe')
-        class ProbingDict:
-            @property
-            def __dict__(self):
-                hits.append('__dict__'); raise AssertionError('probe')
-            is_available = True
-        class Dynamic:
-            def __getattribute__(self, name):
-                hits.append(name); raise AssertionError('probe')
-        for client in [ProbingAvailability(), ProbingDict(), Dynamic()]:
-            with route_fixture({'llamacpp_quick': client}) as (health, _, calls, _):
-                self.assertEqual(health().checks['llm']['state'], 'unknown')
-                self.assertEqual(calls, [])
-        with route_fixture() as (_, _, _, namespace):
-            class ConfigProbe:
-                @property
-                def LLM_LOCAL_PROVIDER(self):
-                    hits.append('selector'); raise AssertionError('probe')
-            for settings in [ConfigProbe(), ProbingDict(), Dynamic()]:
-                sys.modules['config'].settings = settings
-                self.assertEqual(namespace['_cached_local_llm_state']()['state'], 'unknown')
-        self.assertEqual(hits, [])
-
-    def test_legacy_config_primary_resolution(self):
-        cases = [(FakeSettings(LLM_LOCAL_PROVIDER='', LLM_QUICK_PROVIDER='ollama'), 'ollama'),
-                 (FakeSettings(GEMMA_PRIMARY=True, GEMMA_ENABLED=True), 'gemma'),
-                 (FakeSettings(), 'llamacpp')]
-        for settings, primary in cases:
-            with route_fixture({primary: SimpleNamespace(is_available=True)}, config_settings=settings) as (health, _, _, _):
-                self.assertTrue(health().checks['llm_available'])
-                self.assertEqual(health().checks['llm']['provider'], primary)
-
-    def test_partial_module_state_and_exception_are_unknown(self):
-        with route_fixture() as (_, router, _, namespace):
-            helper = namespace['_cached_local_llm_state']
-            del router._client_cache
-            self.assertEqual(helper()['state'], 'unknown')
-            router._client_cache = {}
-            sys.modules['config'].settings = None
-            self.assertEqual(helper()['state'], 'unknown')
-            sys.modules['config'].settings = FakeSettings(LLM_LOCAL_PROVIDER='llamacpp_quick')
-            with patch('inspect.getattr_static', side_effect=RuntimeError('synthetic read failure')):
-                self.assertEqual(helper()['state'], 'unknown')
-            sys.modules['llm.router'] = SimpleNamespace(_client_cache={})
-            self.assertEqual(helper()['state'], 'unknown')
+    def test_before_the_first_check_nothing_is_claimed(self):
+        with route_fixture() as (health, calls):
+            checks = health().checks
+        self.assertEqual((checks['llm']['state'], checks['llm_available']), ('not_checked', False))
+        self.assertEqual(calls, [])
 
     def test_essential_db_pool_and_scheduler_behavior(self):
         for engine, reason in [(FakeEngine(fail=True), 'database unreachable'),
                                (FakeEngine(checked_out=50, overflow=30), 'connection pool exhausted')]:
-            with route_fixture(engine=engine) as (health, _, _, _):
+            with route_fixture(engine=engine) as (health, _):
                 response = health()
                 self.assertEqual(response.status, 'degraded')
                 self.assertIn(reason, response.degraded_reasons)
         for checked_out, overflow in [(15, -5), (12, -10)]:
-            with route_fixture(engine=FakeEngine(checked_out, overflow)) as (health, _, _, _):
+            with route_fixture(engine=FakeEngine(checked_out, overflow)) as (health, _):
                 self.assertTrue(health().checks['pool_healthy'])
                 self.assertEqual(health().checks['pool_size'], 20)
                 self.assertEqual(health().checks['pool_checked_out'], checked_out)
                 self.assertEqual(health().checks['pool_overflow'], overflow)
-        with route_fixture(thread_names=()) as (health, _, _, _):
+        with route_fixture(thread_names=()) as (health, _):
             response = health()
             self.assertEqual(response.status, 'degraded')
             self.assertIn("thread 'ingestion' not running", response.degraded_reasons)
-        with route_fixture(thread_names=(), systemd=True) as (health, _, _, _):
+        with route_fixture(thread_names=(), systemd=True) as (health, _):
             self.assertEqual(health().status, 'ok')
 
     def test_actual_response_consumers_preserve_absence(self):
@@ -307,11 +182,11 @@ class CachedHealthTests(unittest.TestCase):
         fields = {n.target.id: ast.unparse(n.annotation) for n in health_schema.body if isinstance(n, ast.AnnAssign)}
         self.assertEqual(fields, {'status': 'str', 'checks': 'dict[str, object]', 'degraded_reasons': 'list[str]'})
         for engine, expected in [(FakeEngine(), 'ok'), (FakeEngine(fail=True), 'degraded')]:
-            with route_fixture(engine=engine) as (health, _, _, _):
+            with route_fixture(engine=engine) as (health, _):
                 response = health()
                 payload = json.loads(json.dumps(response.__dict__))
                 self.assertIs(payload['checks']['llm_available'], False)
-                self.assertEqual(payload['checks']['llm']['state'], 'not_initialized')
+                self.assertEqual(payload['checks']['llm']['state'], 'not_checked')
                 request_calls = []
                 def request(*args, **kwargs):
                     request_calls.append((args, kwargs))
@@ -323,7 +198,7 @@ class CachedHealthTests(unittest.TestCase):
 
     def test_scoped_modules_restore_on_success_and_exception(self):
         previous = dict(sys.modules)
-        with route_fixture() as (health, _, _, _):
+        with route_fixture() as (health, _):
             health()
         self.assertEqual(dict(sys.modules), previous)
         with self.assertRaisesRegex(RuntimeError, 'synthetic teardown'):

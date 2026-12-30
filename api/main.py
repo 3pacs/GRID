@@ -113,6 +113,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as exc:
         log.debug("Alert scheduler start skipped: {e}", e=str(exc))
 
+    # Ask the local model servers now and then whether they really answer, so
+    # /api/v1/system/health can report it (fast — just spawns a daemon thread).
+    try:
+        from llm.liveness import start_monitor
+        start_monitor()
+    except Exception as exc:
+        log.warning("LLM liveness monitor not started: {e}", e=str(exc))
+
     # ── Schedule slow startup work in a separate thread so it NEVER blocks requests ──
 
     def _run_deferred_sync():

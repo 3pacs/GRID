@@ -77,3 +77,20 @@ def test_email_never_raises_even_when_send_alert_is_missing(monkeypatch):
 
     monkeypatch.setattr("alerts.email.send_alert", _boom, raising=False)
     mod._email("test subject", "test body", "info")  # must not raise
+
+
+def test_a_gpu_that_needs_a_reset_is_down_although_it_is_listed(monkeypatch):
+    # gridz4, 2026-12-30 00:25 UTC: exit code 0 and one card on stdout.
+    locked = "0, NVIDIA RTX PRO 4000 Blackwell, 18999 MiB, [GPU requires reset]"
+    healthy = "0, NVIDIA GeForce RTX 3090, 20480 MiB, 52"
+    monkeypatch.setattr(mod, "_run", lambda *_a, **_k: (0, healthy))
+    monkeypatch.setattr(mod, "_ssh", lambda *_a, **_k: (0, locked))
+    assert mod.probe_gpus() == [
+        ("grid-svr:gpu", "gpu", "up", "1 cards ok", None),
+        ("gridz4:gpu", "gpu", "down", locked, None),
+    ]
+
+    # Reloading the driver of a locked card can hang the host, so --heal leaves it alone.
+    monkeypatch.setattr(mod, "_ssh", lambda *_a, **_k: pytest.fail("no command on a locked card"))
+    assert mod._heal("gridz4:gpu", "gpu", locked) == (
+        False, "needs a reboot of the node (GPU requires reset)")

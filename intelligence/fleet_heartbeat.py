@@ -226,6 +226,12 @@ def probe_gpus() -> list[tuple]:
         if len(cards) < cfg["gpu"]:
             results.append((f"{node}:gpu", "gpu", "degraded",
                             f"{len(cards)}/{cfg['gpu']} cards enumerate", None))
+            continue
+        # A locked-up card is still listed with exit code 0; its temperature
+        # then reads "[GPU requires reset]" (gridz4, 2026-12-29).
+        unreadable = [c for c in cards if not c.rsplit(",", 1)[-1].strip().isdigit()]
+        if unreadable:
+            results.append((f"{node}:gpu", "gpu", "down", "; ".join(unreadable)[:300], None))
         else:
             results.append((f"{node}:gpu", "gpu", "up",
                             f"{len(cards)} cards ok", None))
@@ -400,6 +406,8 @@ def _heal(entity: str, kind: str, detail: str) -> tuple[bool, str]:
         cfg = FLEET.get(node, {})
         if not cfg.get("heal"):
             return False, "heal disabled for node"
+        if "requires reset" in detail.lower():
+            return False, "needs a reboot of the node (GPU requires reset)"
         # stop ollama (frees module refs), reload nvidia stack, re-probe
         seq = ("sudo -n systemctl stop ollama 2>/dev/null; sleep 2; "
                "sudo -n timeout 30 modprobe -r nvidia_uvm nvidia_drm nvidia_modeset nvidia; "
