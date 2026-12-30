@@ -290,6 +290,7 @@ def test_chat_options_context_reads_measured_values_and_never_a_schwab_day(db, m
     from api.routers import chat
 
     monkeypatch.setattr(chat, "_get_db_engine", lambda: db)
+    monkeypatch.setattr("store.options_age._utc_today", lambda: SCHWAB_DAY)
     for ticker in ("spy", None):
         block, source = chat._gather_options_context(ticker)
         assert source == "options_signals", block

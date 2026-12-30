@@ -838,6 +838,11 @@ class Settings(BaseSettings):
     AUTORESEARCH_MAX_ITER: int = 5
     AUTORESEARCH_LAYER: str = "REGIME"
 
+    # Stops and losses the overall kill switch could not save in the database
+    # wait here (oracle/breaker_pending.py). Keep it outside the releases and
+    # writable by the user that runs the GRID services: every process looks here.
+    GRID_KILL_SWITCH_DIR: str = "/data/grid/run/kill-switch"
+
     # S11 trial ledger for scored discovered_hypotheses (intelligence.
     # hypothesis_trials). An existing analysis.ledger_steered_exploration
     # ledger file and its anchor (keep the anchor on a separate append-only

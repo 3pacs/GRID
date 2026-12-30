@@ -554,7 +554,7 @@ def robinhood_orders(
 #: Result statuses that mean "the connector made a deliberate decision, not
 #: a client error" — a guard block, a wallet gate, or a recognized replay.
 #: These come back 200 with the reason in the body, never a 400.
-_NON_ERROR_STATUSES = ("rejected", "blocked", "duplicate")
+_NON_ERROR_STATUSES = ("rejected", "blocked", "duplicate", "unknown")
 
 
 @router.post("/robinhood/trade")
