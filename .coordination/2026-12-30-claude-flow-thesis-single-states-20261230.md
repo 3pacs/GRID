@@ -1,0 +1,8 @@
+- 2026-12-30 claude, branch `claude/flow-thesis-single-states-20261230`, base origin/main 7ae5b0c91. The flow-thesis adapter was written to publish one signal per thesis, and the image prompt to list each thesis. Both read `current_state` from `FLOW_KNOWLEDGE`, which is read-only and never holds one, so neither ever showed a single thesis.
+  - Decision taken here: the single theses are listed on the unified signal (`metadata.theses`: key, direction, confidence, detail) and are not signals of their own. The unified view is their weighted sum and has no ticker, so `flow_momentum` counts it on every ticker. A row per thesis would add up to 24 more votes from the same evidence to every forecast of that model. A separate source name would not have kept them out either: the model evolvers offer every `source_module` in the registry to new models.
+  - `intelligence/adapters/flow_thesis_adapter.py`: the dead loop is gone; direction, value, confidence and id of the unified signal are unchanged, so Oracle's votes are too.
+  - `intelligence/image_gen.py`: the prompt uses the states that `update_current_states` returns.
+  - Both leave out a thesis without a reading, by the unified score's own rule.
+  - Verified: new `tests/test_flow_thesis_adapter.py`; counts are in the pull request.
+  - Found and not changed: `generate_unified_thesis` returns `theses`, but `snapshot_thesis` stores `model_states`, so stored snapshots hold no single thesis and `_load_learned_weights` never finds one. Filling it would start changing the unified view's weights, so it needs its own decision.
+  - Left: independent review, CI, Anik's word for the merge.

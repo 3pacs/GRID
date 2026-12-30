@@ -1,14 +1,21 @@
 """
 GRID Intelligence — Flow Thesis Signal Adapter.
 
-Translates analysis.flow_thesis output into RegisteredSignal objects.
-Produces 10 per-thesis DIRECTIONAL signals + 1 unified market signal.
+Translates analysis.flow_thesis output into one RegisteredSignal: the unified
+market view. The state of every thesis behind it is listed in the signal's
+metadata (``theses``), so the registry shows what the view is made of.
+
+The single theses are not signals of their own. The unified view already is
+their weighted sum, and it has no ticker, so an Oracle model subscribed to
+``flow_thesis`` counts it on every ticker. A row per thesis would count the same
+evidence again, some twenty times over.
 Validity window: now -> now + 4 hours. Refresh: every 2 hours.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import Any
 
 from loguru import logger as log
 from sqlalchemy.engine import Engine
@@ -25,8 +32,6 @@ _SOURCE_MODULE = "flow_thesis"
 _VALID_HOURS = 4.0
 _REFRESH_HOURS = 2.0
 
-_CONFIDENCE_MAP = {"high": 0.75, "moderate": 0.55, "low": 0.35}
-
 
 def _direction_to_value(direction: str) -> tuple[Direction, float]:
     mapping = {
@@ -35,6 +40,24 @@ def _direction_to_value(direction: str) -> tuple[Direction, float]:
         "neutral":  (Direction.NEUTRAL,  0.0),
     }
     return mapping.get(direction.lower() if direction else "neutral", (Direction.NEUTRAL, 0.0))
+
+
+def _thesis_states(unified: dict[str, Any]) -> list[dict[str, Any]]:
+    """The theses that had a reading, by the same rule the unified score uses.
+
+    A thesis without a value (no data, too old, or a failed read) is left out:
+    its "neutral" is a placeholder, not a view.
+    """
+    return [
+        {
+            "key": thesis.get("key"),
+            "direction": thesis.get("direction"),
+            "confidence": thesis.get("confidence"),
+            "detail": thesis.get("detail"),
+        }
+        for thesis in unified.get("theses") or []
+        if thesis.get("current_value") is not None
+    ]
 
 
 class FlowThesisAdapter(BaseAdapter):
@@ -47,37 +70,11 @@ class FlowThesisAdapter(BaseAdapter):
         signals: list[RegisteredSignal] = []
 
         try:
-            from analysis.flow_thesis import FLOW_KNOWLEDGE, generate_unified_thesis
+            from analysis.flow_thesis import generate_unified_thesis
             unified = generate_unified_thesis(engine)
         except Exception as exc:
             log.error("FlowThesisAdapter: generate_unified_thesis failed - {e}", e=exc)
             return []
-
-        # Per-thesis signals
-        for thesis_key, thesis in FLOW_KNOWLEDGE.items():
-            state = thesis.get("current_state")
-            if not state:
-                continue
-            try:
-                raw_dir = state.get("direction", "neutral")
-                direction_enum, numeric_value = _direction_to_value(raw_dir)
-                confidence = _CONFIDENCE_MAP.get(thesis.get("confidence", "low"), 0.35)
-                signals.append(RegisteredSignal(
-                    signal_id=make_signal_id(_SOURCE_MODULE, thesis_key),
-                    source_module=_SOURCE_MODULE,
-                    signal_type=SignalType.DIRECTIONAL,
-                    ticker=None,
-                    direction=direction_enum,
-                    value=numeric_value,
-                    confidence=confidence,
-                    valid_from=now,
-                    valid_until=valid_until,
-                    freshness_hours=_VALID_HOURS,
-                    metadata={"detail": state.get("detail", ""), "thesis_key": thesis_key},
-                    provenance=f"flow_thesis:{thesis_key}",
-                ))
-            except Exception as exc:
-                log.warning("FlowThesisAdapter: failed for {k} - {e}", k=thesis_key, e=exc)
 
         # Unified signal
         try:
@@ -99,7 +96,12 @@ class FlowThesisAdapter(BaseAdapter):
                 valid_from=now,
                 valid_until=valid_until,
                 freshness_hours=_VALID_HOURS,
-                metadata={"bullish_score": bull, "bearish_score": bear, "active_theses": unified.get("active_theses", 0)},
+                metadata={
+                    "bullish_score": bull,
+                    "bearish_score": bear,
+                    "active_theses": unified.get("active_theses", 0),
+                    "theses": _thesis_states(unified),
+                },
                 provenance="flow_thesis:unified",
             ))
         except Exception as exc:
