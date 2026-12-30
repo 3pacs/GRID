@@ -1,0 +1,5 @@
+- 2026-12-29 claude, branch `claude/worker-test-own-clock-20261229`, base origin/main a02ee0428. Tests only: fixes a flaky test that came in with #1948 and failed once on #1951.
+  - Cause: the worker tests patched `sleep` on the process-wide `time` module, so a 30-second wait from another test's leftover thread was recorded as the worker's own.
+  - `tests/worker_clock.py` (`own_clock`): replaces `time` for `scripts.worker` only. Used in `tests/test_worker_unacknowledged_jobs.py`, `tests/test_worker_drain.py` and `tests/test_hermes_repairs.py`. No production file changes.
+  - Verified: see the pull request.
+  - Left: independent review, CI.

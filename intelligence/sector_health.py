@@ -39,22 +39,29 @@ from typing import Any
 from loguru import logger as log
 from sqlalchemy import text
 
-from store.financial_generation import get_financial_generation
+from store.financial_generation import (
+    ListBuildSuperseded,
+    SECTOR_HEALTH_LIST,
+    get_financial_generation,
+    scope_id,
+    start_list_build,
+    verified_financial_actors,
+)
 from sqlalchemy.engine import Engine
 
 class FinancialGenerationRetry(RuntimeError):
     """Financial sources changed or could not be verified; retry this job."""
 
 
-def _verified_generation(conn: Any) -> str:
+def _verified_generation(conn: Any, actor_ids: list[str]) -> str:
     try:
-        return get_financial_generation(conn)
+        return get_financial_generation(conn, actor_ids)
     except Exception as exc:
         raise FinancialGenerationRetry("Financial source generation unavailable") from exc
 
 
-def _require_generation(conn: Any, expected: str) -> None:
-    if _verified_generation(conn) != expected:
+def _require_generation(conn: Any, expected: str, actor_ids: list[str]) -> None:
+    if _verified_generation(conn, actor_ids) != expected:
         raise FinancialGenerationRetry("Financial sources changed during computation or publication")
 
 
@@ -137,45 +144,59 @@ def _id_variants(tickers: list[str]) -> list[str]:
 
 # ── Sub-score computations ────────────────────────────────────────
 
-def _margin_score(conn: Any, tickers: list[str]) -> float | None:
+AnnualFlows = dict[str, dict[Any, dict[str, float]]]
+
+
+def _load_annual_flows(conn: Any, tickers: list[str]) -> AnnualFlows:
+    """``{TICKER: {fiscal_period: {flow_type: amount}}}`` for a whole sector.
+
+    One statement on purpose. ``capital_flows_current`` opens the companies'
+    stored snapshots for every statement, so one statement per ticker took 26 to
+    46 s for a large sector and the 120 s Hermes step stopped after two or three
+    sectors (GRID #1990). Both financial scorers read this one result.
+    """
+    if not tickers or not _table_exists(conn, "public.capital_flows"):
+        return {}
+    rows = conn.execute(
+        text(
+            """
+            SELECT UPPER(actor_id) AS ticker, fiscal_period, flow_type, SUM(amount_usd) AS amt
+            FROM capital_flows_current
+            WHERE actor_id = ANY(:ids)
+              AND period_type = 'annual'
+              AND flow_type IN (
+                'revenue', 'cogs', 'opex', 'capex',
+                'dividends', 'buybacks', 'debt_issuance'
+              )
+            GROUP BY UPPER(actor_id), fiscal_period, flow_type
+            """
+        ).bindparams(ids=_id_variants(tickers))
+    ).fetchall()
+    out: AnnualFlows = {}
+    for ticker, fp, ft, amt in rows:
+        if amt is not None:
+            out.setdefault(ticker, {}).setdefault(fp, {})[ft] = float(amt)
+    return out
+
+
+def _margin_score(flows: AnnualFlows, tickers: list[str]) -> float | None:
     """Average 3y gross-margin trend across tickers.
 
-    Uses ``capital_flows`` directly and mirrors the logic from
+    Mirrors the logic from
     ``api/routers/capital_flow.py::_compute_ratios`` — gross_margin =
     (revenue - cogs) / revenue, computed on the most recent 4 annual
     periods. Trend is measured as latest minus 4y-ago: >+0.5pp is
     "expanding" (1.0), <-0.5pp is "contracting" (0.0), otherwise
     0.5.
     """
-    if not tickers or not _table_exists(conn, "public.capital_flows"):
-        return None
-
-    _id_variants(tickers)
     scores: list[float] = []
     for t in tickers:
-        # Try both upper and lower variants of this ticker.
-        variants = list({t, t.upper(), t.lower()})
-        rows = conn.execute(
-            text(
-                """
-                SELECT fiscal_period, flow_type, SUM(amount_usd) AS amt
-                FROM capital_flows_current
-                WHERE actor_id = ANY(:ids)
-                  AND period_type = 'annual'
-                  AND flow_type IN ('revenue', 'cogs')
-                GROUP BY fiscal_period, flow_type
-                ORDER BY fiscal_period DESC
-                """
-            ).bindparams(ids=variants)
-        ).fetchall()
-        if not rows:
+        by_period = {
+            fp: amts for fp, amts in flows.get(t.upper(), {}).items()
+            if "revenue" in amts or "cogs" in amts
+        }
+        if not by_period:
             continue
-
-        # Fold (period, flow_type) → amount into {period: {revenue, cogs}}
-        by_period: dict[Any, dict[str, float]] = {}
-        for fp, ft, amt in rows:
-            if amt is not None:
-                by_period.setdefault(fp, {})[ft] = float(amt)
 
         periods = sorted(by_period.keys(), reverse=True)
         margins: list[float | None] = []
@@ -237,40 +258,14 @@ def _chokepoint_score(conn: Any, tickers: list[str]) -> float | None:
     return 1.0 - avg_cp
 
 
-def _capital_allocation_score(conn: Any, tickers: list[str]) -> float | None:
+def _capital_allocation_score(flows: AnnualFlows, tickers: list[str]) -> float | None:
     """Reward high fcf_conversion + shareholder_yield, penalize high
     net-debt-issuance intensity. All ratios are derived from the latest
     annual ``capital_flows`` row per ticker.
     """
-    if not tickers or not _table_exists(conn, "public.capital_flows"):
-        return None
-
     sub_scores: list[float] = []
     for t in tickers:
-        variants = list({t, t.upper(), t.lower()})
-        rows = conn.execute(
-            text(
-                """
-                SELECT fiscal_period, flow_type, SUM(amount_usd) AS amt
-                FROM capital_flows_current
-                WHERE actor_id = ANY(:ids)
-                  AND period_type = 'annual'
-                  AND flow_type IN (
-                    'revenue', 'cogs', 'opex', 'capex',
-                    'dividends', 'buybacks', 'debt_issuance'
-                  )
-                GROUP BY fiscal_period, flow_type
-                ORDER BY fiscal_period DESC
-                """
-            ).bindparams(ids=variants)
-        ).fetchall()
-        if not rows:
-            continue
-
-        by_period: dict[Any, dict[str, float]] = {}
-        for fp, ft, amt in rows:
-            if amt is not None:
-                by_period.setdefault(fp, {})[ft] = float(amt)
+        by_period = flows.get(t.upper())
         if not by_period:
             continue
 
@@ -425,11 +420,12 @@ def _trend_from_snapshots(conn: Any, sector_name: str, latest_score: float) -> s
             SELECT score
             FROM sector_health_snapshots_current
             WHERE sector_name = :s
+              AND sec_scope_id = :scope
               AND snapshot_date <= (CURRENT_DATE - INTERVAL '25 days')
             ORDER BY snapshot_date DESC
             LIMIT 1
             """
-        ).bindparams(s=sector_name)
+        ).bindparams(s=sector_name, scope=scope_id(_sector_tickers(sector_name)))
     ).fetchone()
 
     if row is None or row[0] is None:
@@ -490,6 +486,10 @@ def _unavailable(sector_name: str, reason: str) -> dict[str, Any]:
     }
 
 
+#: Scorers that read SEC data. They get the sector's annual flows, and only for
+#: companies with a verified snapshot; the others get the connection.
+_FINANCIAL_SCORERS = frozenset({"margin", "capital_allocation"})
+
 _SCORERS = {
     "margin": _margin_score,
     "chokepoints": _chokepoint_score,
@@ -522,16 +522,22 @@ def compute_sector_health(engine: Engine, sector_name: str) -> dict[str, Any]:
     missing: list[str] = []
     try:
         with engine.connect() as conn:
-            sec_generation = _verified_generation(conn)
+            sec_generation = _verified_generation(conn, tickers)
+            verified = verified_financial_actors(conn, tickers)
+            verified_tickers = [t for t in tickers if t.upper() in verified]
+            flows = _load_annual_flows(conn, verified_tickers)
             for key, scorer in _SCORERS.items():
-                raw = scorer(conn, tickers)
+                if key in _FINANCIAL_SCORERS:
+                    raw = scorer(flows, verified_tickers)
+                else:
+                    raw = scorer(conn, tickers)
                 if raw is None:
                     components[key] = NEUTRAL
                     missing.append(key)
                 else:
                     components[key] = _clamp01(raw)
 
-            _require_generation(conn, sec_generation)
+            _require_generation(conn, sec_generation, tickers)
             if len(missing) == len(WEIGHTS):
                 return _unavailable(
                     sector_name, "no underlying data for any component",
@@ -540,7 +546,7 @@ def compute_sector_health(engine: Engine, sector_name: str) -> dict[str, Any]:
             score_01 = sum(WEIGHTS[k] * components[k] for k in WEIGHTS)
             score = round(100.0 * score_01, 2)
             trend = _trend_from_snapshots(conn, sector_name, score)
-            _require_generation(conn, sec_generation)
+            _require_generation(conn, sec_generation, tickers)
     except FinancialGenerationRetry:
         raise
     except Exception as exc:
@@ -549,7 +555,7 @@ def compute_sector_health(engine: Engine, sector_name: str) -> dict[str, Any]:
             s=sector_name,
             e=str(exc),
         )
-        return _unavailable(sector_name, f"computation failed: {exc}")
+        return {**_unavailable(sector_name, f"computation failed: {exc}"), "failed": True}
 
     narrative = _build_narrative(sector_name, score, components, trend)
     if missing:
@@ -571,12 +577,52 @@ def compute_sector_health(engine: Engine, sector_name: str) -> dict[str, Any]:
     }
 
 
+def _upsert_snapshot(
+    conn: Any, sector_name: str, result: dict[str, Any], today: date,
+    computed_at: datetime, sid: str, build_id: int,
+) -> int:
+    """Write one sector's row for the day. 0 when a newer row or moved SEC data rejects it."""
+    import json
+
+    return conn.execute(
+        text(
+            """
+            INSERT INTO sector_health_snapshots
+                (sector_name, score, components, snapshot_date, as_of, sec_generation,
+                 sec_scope_id, sec_build_id)
+            SELECT :s, :sc, CAST(:c AS JSONB), :d, :as_of, :sec_generation, :sid, :build_id
+            WHERE :sec_generation = (
+                SELECT generation FROM sec_financial_scope_generation WHERE scope_id = :sid)
+            ON CONFLICT (sector_name, snapshot_date) DO UPDATE
+            SET score = EXCLUDED.score,
+                components = EXCLUDED.components,
+                as_of = EXCLUDED.as_of,
+                sec_generation = EXCLUDED.sec_generation,
+                sec_scope_id = EXCLUDED.sec_scope_id,
+                sec_build_id = EXCLUDED.sec_build_id
+            WHERE sector_health_snapshots.as_of IS NULL
+               OR sector_health_snapshots.as_of < EXCLUDED.as_of
+            """
+        ).bindparams(
+            s=sector_name,
+            sc=float(result["score"]),
+            c=json.dumps(result["components"]),
+            d=today,
+            as_of=computed_at,
+            sec_generation=result["sec_generation"],
+            sid=sid,
+            build_id=build_id,
+        )
+    ).rowcount
+
+
 def snapshot_all_sectors(
     engine: Engine,
     snapshot_date: date | None = None,
     *,
     computed_at: datetime | None = None,
     should_continue: Callable[[], bool] | None = None,
+    sectors: list[str] | None = None,
 ) -> dict[str, Any]:
     """Compute health for every sector in ``SECTOR_MAP`` and upsert one
     row per (sector, ``snapshot_date``) into ``sector_health_snapshots``.
@@ -622,7 +668,7 @@ def snapshot_all_sectors(
             attempt whose ``computed_at`` happened to equal the stored row's
             ``as_of`` clobber it; ``<`` closes that.
         should_continue: Optional callable, checked before each sector's
-            compute AND again immediately before each sector's upsert.
+            compute AND again right after it, before anything is written.
             When it returns False, the loop stops where it is (an ordinary
             return, not an exception) and the result carries
             ``"aborted_stale": True`` plus the counters accumulated so far.
@@ -634,9 +680,13 @@ def snapshot_all_sectors(
             is a same-process guard only (checked in Python between DB
             calls); it does not by itself prevent an in-flight upsert from
             landing — that is what the ``as_of`` WHERE guard below is for.
-    """
-    import json
+        sectors: Limits the run to these sectors, for a rebuild after new
+            filings. Default: every sector.
 
+    Each sector is checked against its own companies' SEC data. A sector whose
+    data moves is not reported as written; the others are still finished, and
+    ``FinancialGenerationRetry`` is raised at the end so the day stays due.
+    """
     from analysis.sector_map import SECTOR_MAP
 
     today = snapshot_date if snapshot_date is not None else datetime.now(timezone.utc).date()
@@ -646,11 +696,12 @@ def snapshot_all_sectors(
     upsert_failed = 0
     stale_skipped = 0
     aborted_stale = False
+    retry: dict[str, str] = {}
     out: dict[str, Any] = {"date": today.isoformat(), "sectors": {}}
-    with engine.connect() as conn:
-        attempt_generation = _verified_generation(conn)
 
     for sector_name in SECTOR_MAP.keys():
+        if sectors is not None and sector_name not in sectors:
+            continue
         if should_continue is not None and not should_continue():
             aborted_stale = True
             log.info(
@@ -660,99 +711,84 @@ def snapshot_all_sectors(
             )
             break
 
+        tickers = _sector_tickers(sector_name)
         try:
+            with engine.connect() as conn:
+                attempt_generation = _verified_generation(conn, tickers)
             result = compute_sector_health(engine, sector_name)
-        except FinancialGenerationRetry:
-            raise
+        except FinancialGenerationRetry as exc:
+            retry[sector_name] = str(exc)
+            continue
         except Exception as exc:
+            # Not "nothing to score": the sector stays due, and an earlier build
+            # of the same SEC data must not make this run look finished.
+            upsert_failed += 1
             log.warning("snapshot_all_sectors: {s} failed: {e}",
                         s=sector_name, e=str(exc))
             continue
 
-        out["sectors"][sector_name] = {
-            "score": result["score"],
-            "trend_30d": result["trend_30d"],
-        }
-
-        if result.get("score") is None or not result.get("sec_generation"):
-            # An unavailable sector must not be written as a 50.0 row:
-            # the 30d trend and the oracle's sector routing both read
-            # this table as measured history.
-            out["sectors"][sector_name]["status"] = "unavailable"
-            skipped += 1
-            log.info("snapshot_all_sectors: {s} unavailable, not written ({r})",
-                     s=sector_name, r=result.get("reason"))
-            continue
-
-        if result["sec_generation"] != attempt_generation:
-            raise FinancialGenerationRetry("Sector snapshot attempt spans financial generations")
-
         if should_continue is not None and not should_continue():
             aborted_stale = True
             log.info(
-                "snapshot_all_sectors: aborting immediately before {s}'s upsert "
-                "— should_continue() returned False (a newer attempt has "
+                "snapshot_all_sectors: aborting before {s} is written — "
+                "should_continue() returned False (a newer attempt has "
                 "superseded this one)",
                 s=sector_name,
             )
             break
 
+        entry = {"score": result["score"], "trend_30d": result["trend_30d"]}
+        out["sectors"][sector_name] = entry
+        scored = result.get("score") is not None
+        if result.get("failed") or (scored and not result.get("sec_generation")):
+            entry["status"] = "failed"
+            upsert_failed += 1
+            log.warning("snapshot_all_sectors: {s} not computed, not written ({r})",
+                        s=sector_name, r=result.get("reason", "no SEC generation"))
+            continue
+        if not scored:
+            # An unavailable sector must not be written as a 50.0 row:
+            # the 30d trend and the oracle's sector routing both read
+            # this table as measured history. Its build is recorded with no
+            # rows, so it is not taken for a list that waits for a rebuild.
+            entry["status"] = "unavailable"
+            skipped += 1
+            log.info("snapshot_all_sectors: {s} unavailable, not written ({r})",
+                     s=sector_name, r=result.get("reason"))
+        elif result["sec_generation"] != attempt_generation:
+            retry[sector_name] = "Sector snapshot attempt spans financial generations"
+            continue
+
         try:
             with engine.begin() as conn:
-                _require_generation(conn, attempt_generation)
-                upsert_result = conn.execute(
-                    text(
-                        """
-                        INSERT INTO sector_health_snapshots
-                            (sector_name, score, components, snapshot_date, as_of, sec_generation)
-                        SELECT :s, :sc, CAST(:c AS JSONB), :d, :as_of, :sec_generation
-                        WHERE :sec_generation = (SELECT generation FROM sec_financial_generation)
-                        ON CONFLICT (sector_name, snapshot_date) DO UPDATE
-                        SET score = EXCLUDED.score,
-                            components = EXCLUDED.components,
-                            as_of = EXCLUDED.as_of,
-                            sec_generation = EXCLUDED.sec_generation
-                        WHERE sector_health_snapshots.as_of IS NULL
-                           OR sector_health_snapshots.as_of < EXCLUDED.as_of
-                        """
-                    ).bindparams(
-                        s=sector_name,
-                        sc=float(result["score"]),
-                        c=json.dumps(result["components"]),
-                        d=today,
-                        as_of=computed_at,
-                        sec_generation=result["sec_generation"],
-                    )
-                )
-                _require_generation(conn, attempt_generation)
-                if upsert_result.rowcount == 0:
-                    # A generation rejection is not evidence that another job
-                    # completed the work. Only a current-source replacement
-                    # qualifies as an older/equal-attempt supersession.
-                    replacement = conn.execute(text(
-                        "SELECT sec_generation FROM sector_health_snapshots "
-                        "WHERE sector_name=:s AND snapshot_date=:d"
-                    ).bindparams(s=sector_name, d=today)).scalar_one_or_none()
-                    if replacement != attempt_generation:
-                        raise FinancialGenerationRetry(
-                            "Sector write rejected without a current-generation replacement"
-                        )
-                elif upsert_result.rowcount != 1:
-                    raise FinancialGenerationRetry("Sector write outcome could not be verified")
+                _require_generation(conn, attempt_generation, tickers)
+                build_id, sid = start_list_build(
+                    conn, SECTOR_HEALTH_LIST, sector_name, tickers, attempt_generation,
+                    as_of=today, computed_at=computed_at, rows_served=int(scored))
+                rows = 1
+                if scored:
+                    rows = _upsert_snapshot(
+                        conn, sector_name, result, today, computed_at, sid, build_id)
+                _require_generation(conn, attempt_generation, tickers)
+                if rows != 1:
+                    # The build record goes with it: no build without its row.
+                    raise FinancialGenerationRetry(
+                        "Sector write rejected without a current-generation replacement")
 
             # Catch a source change between the statement snapshot and commit.
             with engine.connect() as conn:
-                _require_generation(conn, attempt_generation)
-            if upsert_result.rowcount == 1:
-                written += 1
-            else:
+                _require_generation(conn, attempt_generation, tickers)
+            written += int(scored)
+        except ListBuildSuperseded as exc:
+            # Only a build of the same companies and SEC data has done this work.
+            if exc.same_sources:
                 stale_skipped += 1
-                log.info(
-                    "snapshot_all_sectors: {s} superseded by a current-generation row",
-                    s=sector_name,
-                )
-        except FinancialGenerationRetry:
-            raise
+                log.info("snapshot_all_sectors: {s} superseded by a current-generation row",
+                         s=sector_name)
+            else:
+                retry[sector_name] = str(exc)
+        except FinancialGenerationRetry as exc:
+            retry[sector_name] = str(exc)
         except Exception as exc:
             upsert_failed += 1
             log.warning(
@@ -760,9 +796,6 @@ def snapshot_all_sectors(
                 s=sector_name, e=str(exc),
             )
 
-    if not aborted_stale:
-        with engine.connect() as conn:
-            _require_generation(conn, attempt_generation)
     out["snapshots_written"] = written
     out["snapshots_skipped_unavailable"] = skipped
     out["upsert_failed"] = upsert_failed
@@ -774,4 +807,8 @@ def snapshot_all_sectors(
         n=written, k=skipped, f=upsert_failed, st=stale_skipped,
         ab=", aborted stale" if aborted_stale else "",
     )
+    if retry and not aborted_stale:
+        raise FinancialGenerationRetry(
+            f"Sector health unfinished for {len(retry)} sector(s), {written} kept: "
+            + "; ".join(f"{name}: {why}" for name, why in sorted(retry.items())))
     return out

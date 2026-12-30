@@ -20,6 +20,12 @@ TODAY = datetime.now(timezone.utc).date()
 SOCIAL, CNN, FED = 11, 12, 13
 
 
+@pytest.fixture(autouse=True)
+def _same_day_throughout(monkeypatch):
+    """The scorer asks for the date on each call; a run may cross midnight UTC."""
+    monkeypatch.setattr(ss, "_utc_today", lambda: TODAY)
+
+
 @pytest.fixture
 def engine():
     eng = _make_engine()

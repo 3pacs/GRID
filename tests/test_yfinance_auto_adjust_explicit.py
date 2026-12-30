@@ -40,16 +40,6 @@ import pytest
 os.environ.setdefault("DB_PASSWORD", "test-password")
 
 
-@pytest.fixture(autouse=True)
-def _clear_yf_negative_cache():
-    """Keep the module-level yfinance negative caches from leaking between tests."""
-    from intelligence import trust_scorer
-
-    trust_scorer._YF_NO_DATA.clear()
-    yield
-    trust_scorer._YF_NO_DATA.clear()
-
-
 def _ohlc_frame(dates, close, *, adj_close=None, volume=1_000_000):
     """Minimal yfinance-shaped daily frame."""
     cols = {
@@ -62,54 +52,6 @@ def _ohlc_frame(dates, close, *, adj_close=None, volume=1_000_000):
     if adj_close is not None:
         cols["Adj Close"] = list(adj_close)
     return pd.DataFrame(cols, index=pd.to_datetime(dates))
-
-
-# ── 1. intelligence/trust_scorer.py — signal outcome scoring ───────────────
-
-def test_trust_scorer_price_fetch_passes_auto_adjust_false():
-    """The last-resort price fetch must ask for raw closes explicitly."""
-    from intelligence.trust_scorer import _fetch_yfinance_price
-
-    frame = _ohlc_frame(["2026-03-10", "2026-03-11"], [180.0, 182.0],
-                        adj_close=[178.0, 180.0])
-
-    with patch("yfinance.download", return_value=frame) as mock_dl:
-        price = _fetch_yfinance_price("AAPL", date(2026, 3, 11))
-
-    assert price == pytest.approx(182.0)
-    assert mock_dl.call_count == 1
-    assert mock_dl.call_args.kwargs["auto_adjust"] is False
-
-
-def test_trust_scorer_price_fetch_returns_raw_not_adjusted_close():
-    """Regression: a dividend-adjusted close must never reach the scorer.
-
-    ``_fetch_yfinance_price`` is the third leg of a price chain whose other two
-    legs (``options_daily_signals.spot_price`` and ``raw_series
-    "YF:{ticker}:close"``) are raw. Before the fix this leg silently returned
-    back-adjusted closes, so an entry price sourced from the DB and an exit
-    price sourced from here differed by the cumulative dividend/split factor —
-    a fabricated return, against a MOVE_THRESHOLD_PCT of only 1.0%.
-    """
-    from intelligence.trust_scorer import _fetch_yfinance_price
-
-    raw = [180.0, 182.0]
-    adjusted = [176.4, 178.4]  # ~2% of dividends back-adjusted out
-
-    def fake_download(*_args, **kwargs):
-        # Mirror real yfinance: auto_adjust=True overwrites Close with the
-        # adjusted series and drops Adj Close entirely.
-        if kwargs.get("auto_adjust", True):
-            return _ohlc_frame(["2026-03-10", "2026-03-11"], adjusted)
-        return _ohlc_frame(["2026-03-10", "2026-03-11"], raw, adj_close=adjusted)
-
-    with patch("yfinance.download", side_effect=fake_download):
-        price = _fetch_yfinance_price("AAPL", date(2026, 3, 11))
-
-    assert price == pytest.approx(182.0), (
-        "trust_scorer must price off the raw close to stay on the same basis "
-        "as raw_series YF:*:close and options_daily_signals.spot_price"
-    )
 
 
 # ── 2. trading/options_tracker.py — expired option scoring ─────────────────

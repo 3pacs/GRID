@@ -55,7 +55,7 @@ def test_snapshot_never_calls_emission_helper(monkeypatch, write_outcome):
             ("MSFT", -60.0, "short_candidate"),
         ]
     ]
-    monkeypatch.setattr(fd, "get_financial_generation", lambda conn: "a" * 32)
+    monkeypatch.setattr(fd, "get_financial_generation", lambda conn, actor_ids: "a" * 32)
     engine = MagicMock()
     emitter = MagicMock()
     writer = MagicMock()
@@ -66,10 +66,11 @@ def test_snapshot_never_calls_emission_helper(monkeypatch, write_outcome):
     monkeypatch.setattr(fd, "compute_divergence", lambda *_args, **_kwargs: rows)
     monkeypatch.setattr(fd, "_table_exists", lambda *_args: True)
     monkeypatch.setattr(fd, "_upsert_divergence_chunk", writer)
+    monkeypatch.setattr(fd, "start_list_build", lambda *args, **kwargs: (1, "c" * 32))
     monkeypatch.setattr(fd, "_emit_divergence_signal", emitter)
 
-    if write_outcome == 0:
-        with pytest.raises(fd.FinancialGenerationRetry):
+    if write_outcome != 2:
+        with pytest.raises(fd.FinancialGenerationRetry if write_outcome == 0 else fd.DivergenceWriteError):
             fd.snapshot_all(engine, as_of=as_of)
         writer.assert_called_once()
         emitter.assert_not_called()
@@ -78,7 +79,7 @@ def test_snapshot_never_calls_emission_helper(monkeypatch, write_outcome):
 
     writer.assert_called_once()
     emitter.assert_not_called()
-    assert summary["written"] == (0 if write_outcome == "error" else write_outcome)
+    assert summary["written"] == 2
     assert summary["rows"] == 2
     assert summary["counts"] == {
         "long_candidate": 1, "short_candidate": 1, "aligned": 0,

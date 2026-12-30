@@ -239,13 +239,13 @@ class TestReads:
         assert str(LAST) not in json.dumps(body)
 
     def test_store_ages_fresh_rows_between_reads(self, client, monkeypatch):
-        reader = ParsingReader({"SPY": entry("SPY", age_s=19.5)})
-        monkeypatch.setattr(sp, "_enabled", lambda: True)
-        monkeypatch.setattr(sp, "_quote_source", lambda: reader)
+        # A fixed clock: on the real one, a pause of half a second on a busy runner made the quote stale.
+        clock = FakeClock()
+        _wire(monkeypatch, clock, ParsingReader({"SPY": entry("SPY", age_s=19.5, now=T0)}))
         first = client.get("/api/v1/schwab/private/quotes?symbols=SPY", headers=bearer()).json()
         assert first["view"]["rows"]["SPY"]["quote_status"] == "fresh"
-        later = datetime.now(timezone.utc) + timedelta(seconds=5)
-        row = sp._STORE.get("SPY", now=later)
+        clock.advance(5)
+        row = sp._STORE.get("SPY", now=clock())
         assert row is not None and row.status == "stale" and row.live is False
 
 

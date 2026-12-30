@@ -24,7 +24,9 @@ from intelligence import sector_health as sh
 
 @pytest.fixture(autouse=True)
 def stable_source_generation(monkeypatch):
-    monkeypatch.setattr(sh, "get_financial_generation", lambda conn: "a" * 32)
+    monkeypatch.setattr(sh, "get_financial_generation", lambda conn, actor_ids: "a" * 32)
+    monkeypatch.setattr(sh, "verified_financial_actors", lambda conn, tickers: {t.upper() for t in tickers})
+    monkeypatch.setattr(sh, "start_list_build", lambda *args, **kwargs: (1, "b" * 32))
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -87,28 +89,22 @@ def test_compute_sector_health_full_data_returns_0_to_100():
         s = sql.lower()
         if "to_regclass" in s:
             return _res(one=_regclass("public.dummy"))
-        if "from capital_flows" in s and "flow_type in ('revenue', 'cogs')" in s:
-            # margin_score path: expanding margins
+        if "from capital_flows" in s:
+            # One statement serves both financial scorers. Margins expand.
             return _res(rows=[
-                (date(2025, 12, 31), "revenue", 1000.0),
-                (date(2025, 12, 31), "cogs", 400.0),
-                (date(2024, 12, 31), "revenue", 900.0),
-                (date(2024, 12, 31), "cogs", 380.0),
-                (date(2023, 12, 31), "revenue", 800.0),
-                (date(2023, 12, 31), "cogs", 360.0),
-                (date(2022, 12, 31), "revenue", 700.0),
-                (date(2022, 12, 31), "cogs", 350.0),
-            ])
-        if "from capital_flows" in s and "debt_issuance" in s:
-            # capital_allocation_score path
-            return _res(rows=[
-                (date(2025, 12, 31), "revenue", 1000.0),
-                (date(2025, 12, 31), "cogs", 400.0),
-                (date(2025, 12, 31), "opex", 200.0),
-                (date(2025, 12, 31), "capex", 100.0),
-                (date(2025, 12, 31), "dividends", 30.0),
-                (date(2025, 12, 31), "buybacks", 40.0),
-                (date(2025, 12, 31), "debt_issuance", 20.0),
+                ("NVDA", date(2025, 12, 31), "revenue", 1000.0),
+                ("NVDA", date(2025, 12, 31), "cogs", 400.0),
+                ("NVDA", date(2024, 12, 31), "revenue", 900.0),
+                ("NVDA", date(2024, 12, 31), "cogs", 380.0),
+                ("NVDA", date(2023, 12, 31), "revenue", 800.0),
+                ("NVDA", date(2023, 12, 31), "cogs", 360.0),
+                ("NVDA", date(2022, 12, 31), "revenue", 700.0),
+                ("NVDA", date(2022, 12, 31), "cogs", 350.0),
+                ("NVDA", date(2025, 12, 31), "opex", 200.0),
+                ("NVDA", date(2025, 12, 31), "capex", 100.0),
+                ("NVDA", date(2025, 12, 31), "dividends", 30.0),
+                ("NVDA", date(2025, 12, 31), "buybacks", 40.0),
+                ("NVDA", date(2025, 12, 31), "debt_issuance", 20.0),
             ])
         if "from supply_chain_edges" in s:
             # low chokepoint avg → strong chokepoint sub-score
@@ -203,6 +199,8 @@ def test_compute_sector_health_query_failure_is_unavailable():
 def test_snapshot_all_sectors_skips_unavailable(monkeypatch):
     """An unavailable sector must never be persisted as a 50.0 snapshot row."""
     engine = MagicMock()
+    builds = MagicMock(return_value=(1, "c" * 32))
+    monkeypatch.setattr(sh, "start_list_build", builds)
     monkeypatch.setattr(
         sh, "compute_sector_health",
         lambda _engine, name: sh._unavailable(name, "no underlying data for any component"),
@@ -216,7 +214,10 @@ def test_snapshot_all_sectors_skips_unavailable(monkeypatch):
     for entry in out["sectors"].values():
         assert entry["score"] is None
         assert entry["status"] == "unavailable"
-    engine.begin.assert_not_called()
+    # Nothing to score is recorded as a finished build with no rows, so the
+    # rebuild step does not take it for a list that still waits.
+    assert [c.kwargs["rows_served"] for c in builds.call_args_list] == [0] * len(out["sectors"])
+    assert not any("sector_health_snapshots" in str(c) for c in engine.mock_calls)
 
 
 def test_snapshot_all_sectors_default_date_is_utc_not_local(monkeypatch):

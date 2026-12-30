@@ -32,7 +32,14 @@ from typing import Any
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
-from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
+from evaluation.prices import (
+    SESSION_MAX_GAP_DAYS,
+    in_basis_of,
+    recorded_splits,
+    session_closes,
+    session_has_closed,
+    session_on_or_before,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -198,44 +205,35 @@ def _get_price_after(
 ) -> float | None:
     """Get the price return in the N days after a given date.
 
+    From the close of the first session on or after ``after_date`` to the close
+    of the session the date ``days`` later names, whenever this runs: a window
+    that has not ended is ``None``, not a shorter one. Completed closes only,
+    on one share basis (``evaluation.prices``, "One session's close"): either
+    end without a usable close is ``None``.
+
     Returns fractional return (e.g. 0.03 for +3%) or None if data missing.
     """
     start = after_date.date() if isinstance(after_date, datetime) else after_date
-    end = start + timedelta(days=days + 5)  # extra buffer for weekends
 
     try:
         with engine.connect() as conn:
-            rows = conn.execute(visible_sql("""
-                SELECT signal_date, spot_price
-                FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-                WHERE ticker = :t
-                  AND signal_date >= :s
-                  AND signal_date <= :e
-                  AND spot_price > 0
-                ORDER BY signal_date
-                LIMIT 20
-            """), {"t": ticker, "s": start, "e": end}).fetchall()
-
-            if not rows:
-                rows = conn.execute(text("""
-                    SELECT obs_date, value
-                    FROM raw_series
-                    WHERE series_id = :sid
-                      AND obs_date >= :s
-                      AND obs_date <= :e
-                      AND pull_status = 'SUCCESS'
-                    ORDER BY obs_date
-                    LIMIT 20
-                """), {"sid": f"YF:{ticker}:close", "s": start, "e": end}).fetchall()
-
-            if len(rows) < 2:
+            now = datetime.now(timezone.utc)
+            first_day = next(
+                (d for d in (start + timedelta(days=i) for i in range(SESSION_MAX_GAP_DAYS + 1))
+                 if session_has_closed(d, now, ticker=ticker)), None)
+            last_day = session_on_or_before(start + timedelta(days=days), ticker=ticker)
+            if first_day is None or last_day is None or last_day <= first_day:
                 return None
-
-            p0 = float(rows[0][1])
-            p1 = float(rows[-1][1])
-            if p0 <= 0:
+            if not session_has_closed(last_day, now, ticker=ticker):
                 return None
-            return (p1 - p0) / p0
+            by_day = session_closes(conn, ticker, start=first_day, end=last_day, as_of_ts=now)
+            if first_day not in by_day or last_day not in by_day:
+                return None
+            splits = recorded_splits(conn, ticker, start=first_day, end=last_day, as_of_ts=now)
+            if splits is None:
+                return None
+            p0 = by_day[first_day]
+            return (in_basis_of(by_day[last_day], last_day, first_day, splits) - p0) / p0
     except Exception:
         return None
 
