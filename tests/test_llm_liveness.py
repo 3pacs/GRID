@@ -206,7 +206,10 @@ def test_check_llama_server_states(servers):
     server.slots = None
 
     # Only a token counts as an answer.
-    for reply in ({"choices": [{}]}, {"choices": [{"message": {"content": ""}}]}, [], {}):
+    for reply in ({"choices": [{}]}, {"choices": [{"message": {"content": ""}}]}, [], {},
+                  {"choices": [{"message": {"content": True}}]},
+                  {"choices": [{"message": {}}], "usage": {"completion_tokens": True}},
+                  {"choices": [{"message": {}}], "usage": {"completion_tokens": 0}}):
         server.reply = reply
         with pytest.raises(ValueError):
             liveness.check_llama_server(server.url, "m")
@@ -234,6 +237,46 @@ def test_monitor_stores_the_state_of_every_enabled_node(servers):
     servers[0].hang = False
     liveness.check_nodes(settings)
     assert liveness.health_state()["state"] == "available"
+
+
+def test_health_stays_down_after_a_hang_until_a_token_is_written(monkeypatch):
+    settings = SimpleNamespace(
+        LLM_LOCAL_PROVIDER="llamacpp_quick", LLAMACPP_SAME_GPU_URLS="http://z4:8080,http://proxy:8086",
+        LLAMACPP_ENABLED=True, LLAMACPP_BASE_URL="http://proxy:8086",
+        LLAMACPP_QUICK_ENABLED=True, LLAMACPP_QUICK_BASE_URL="http://z4:8080",
+        LLAMACPP_ORACLE_ENABLED=True, LLAMACPP_ORACLE_BASE_URL="http://3090:18081",
+    )
+    seen: dict[str, str] = {}
+
+    def check(url, _model, **_kwargs):
+        if seen[url] == liveness.NOT_ANSWERING:
+            raise requests.Timeout
+        return seen[url]
+
+    logged: list[str] = []
+    monkeypatch.setattr(liveness, "check_llama_server", check)
+    monkeypatch.setattr(liveness, "_snapshot", None)
+    monkeypatch.setattr(liveness, "log", SimpleNamespace(
+        debug=lambda *_a, **_k: None,
+        warning=lambda _m, p: logged.append(f"{p} down"), info=lambda _m, p: logged.append(f"{p} back")))
+
+    def step(z4, proxy="busy"):
+        seen.update({"http://z4:8080": z4, "http://proxy:8086": proxy, "http://3090:18081": "busy"})
+        logged.clear()
+        liveness.check_nodes(settings)
+        state = liveness.health_state()
+        return state["state"], state["suspects"], list(logged)
+
+    both = ["llamacpp", "llamacpp_quick"]
+    assert step("busy") == ("available", [], [])  # never hung: busy is fine
+    assert step("not_answering") == ("unavailable", both, ["llamacpp_quick down"])
+    assert step("busy") == ("unknown", both, [])
+    assert step("unsure") == ("unknown", both, [])
+    assert step("not_answering") == ("unavailable", both, [])  # one outage, one warning
+    assert step("answering") == ("available", [], ["llamacpp_quick back"])
+    assert step("busy") == ("available", [], [])
+    # Only the route failed: the same GPU wrote a token through the other one.
+    assert step("not_answering", proxy="answering") == ("unavailable", [], ["llamacpp_quick down"])
 
 
 def test_addresses_of_one_gpu_are_checked_in_turn_and_once_each(monkeypatch):

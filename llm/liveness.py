@@ -74,9 +74,11 @@ def _wrote_a_token(body: Any) -> bool:
     """True if a chat reply holds text or counts at least one written token."""
     try:
         message = body["choices"][0]["message"]
-        if message.get("content") or message.get("reasoning_content"):
+        if any(isinstance(text, str) and text
+               for text in (message.get("content"), message.get("reasoning_content"))):
             return True
-        return body["usage"]["completion_tokens"] >= 1
+        written = body["usage"]["completion_tokens"]
+        return type(written) is int and written >= 1
     except (AttributeError, IndexError, KeyError, TypeError):
         return False
 
@@ -185,19 +187,36 @@ def check_nodes(settings: Any) -> dict[str, Any]:
         if getattr(settings, f"{prefix}_ENABLED", False) and base_url:
             gpu = frozenset({base_url} | same_gpu_urls(settings, base_url))
             groups.setdefault(gpu, []).append((provider, base_url))
+    before = _snapshot or {"silent": set(), "suspect_gpus": set()}
+    # A GPU that gave no answer stays suspect, and a node that gave none stays
+    # silent, until it writes a token; "busy" or "unsure" proves nothing then.
+    silent, suspect_gpus = set(before["silent"]), set(before["suspect_gpus"])
     nodes: dict[str, str] = {}
+    suspects: list[str] = []
     with ThreadPoolExecutor(max_workers=len(_LLAMA_PROVIDERS)) as pool:
-        for states in pool.map(lambda group: _check_gpu(settings, group), groups.values()):
+        for gpu, states in zip(
+            groups, pool.map(lambda group: _check_gpu(settings, group), groups.values()), strict=True,
+        ):
             nodes.update(states)
-    before = (_snapshot or {}).get("nodes", {})
+            if ANSWERING in states.values():
+                suspect_gpus.discard(gpu)
+            elif NOT_ANSWERING in states.values():
+                suspect_gpus.add(gpu)
+            if gpu in suspect_gpus:
+                suspects.extend(states)
     for name, state in nodes.items():
-        if state == NOT_ANSWERING and before.get(name) != NOT_ANSWERING:
+        if state == NOT_ANSWERING and name not in silent:
+            silent.add(name)
             log.warning("LLM node {p} does not answer", p=name)
-        elif state != NOT_ANSWERING and before.get(name) == NOT_ANSWERING:
+        elif state == ANSWERING and name in silent:
+            silent.discard(name)
             log.info("LLM node {p} answers again", p=name)
     _snapshot = {
         "provider": _gemma_or_default(settings, "LLM_LOCAL_PROVIDER", "LLM_QUICK_PROVIDER", "llamacpp"),
         "nodes": nodes,
+        "suspects": sorted(suspects),
+        "silent": silent,
+        "suspect_gpus": suspect_gpus,
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "monotonic": time.monotonic(),
         "max_age_s": 3 * _interval_s(settings),
@@ -210,21 +229,24 @@ def health_state() -> dict[str, object]:
 
     ``state`` describes the configured LOCAL primary: ``available``,
     ``unavailable``, ``not_checked`` (no check finished yet) or ``unknown`` (the
-    last check is too old or was ``unsure``, or the primary is not a llama-server).
+    last check is too old or was ``unsure``, the primary is busy but has not
+    answered since it hung, or it is not a llama-server).
     """
     snapshot = _snapshot
     if snapshot is None:
         return {"state": "not_checked", "provider": None, "scope": "configured_local_primary",
-                "source": "liveness_monitor", "fresh": False, "checked_at": None, "nodes": {}}
+                "source": "liveness_monitor", "fresh": False, "checked_at": None, "nodes": {}, "suspects": []}
     fresh = time.monotonic() - snapshot["monotonic"] <= snapshot["max_age_s"]
     provider, nodes = snapshot["provider"], snapshot["nodes"]
-    if not fresh or provider not in _LLAMA_PROVIDERS or nodes.get(provider) == UNSURE:
+    seen = nodes.get(provider)
+    if (not fresh or provider not in _LLAMA_PROVIDERS or seen == UNSURE
+            or (seen == BUSY and provider in snapshot["suspects"])):
         state = "unknown"
     else:
-        state = "available" if nodes.get(provider) in (ANSWERING, BUSY) else "unavailable"
+        state = "available" if seen in (ANSWERING, BUSY) else "unavailable"
     return {"state": state, "provider": provider, "scope": "configured_local_primary",
             "source": "liveness_monitor", "fresh": fresh, "checked_at": snapshot["checked_at"],
-            "nodes": dict(nodes)}
+            "nodes": dict(nodes), "suspects": list(snapshot["suspects"])}
 
 
 def _interval_s(settings: Any) -> float:

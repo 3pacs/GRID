@@ -114,8 +114,8 @@ class CachedHealthTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def see(self, *, age_s=0.0, provider='llamacpp_quick', **nodes):
-        liveness._snapshot = {'provider': provider, 'nodes': nodes, 'checked_at': '2026-12-30T00:00:00+00:00',
+    def see(self, *, age_s=0.0, provider='llamacpp_quick', suspects=(), **nodes):
+        liveness._snapshot = {'provider': provider, 'nodes': nodes, 'suspects': list(suspects), 'checked_at': '2026-12-30T00:00:00+00:00',
                               'monotonic': time.monotonic() - age_s, 'max_age_s': 900.0}
 
     def test_reports_what_the_monitor_saw_without_any_call(self):
@@ -125,6 +125,7 @@ class CachedHealthTests(unittest.TestCase):
                  (dict(llamacpp_quick='not_answering', llamacpp_oracle='answering'), 'unavailable', False),
                  (dict(llamacpp_oracle='answering'), 'unavailable', False),  # primary switched off
                  (dict(llamacpp_quick='answering', age_s=901.0), 'unknown', False),
+                 (dict(llamacpp_quick='busy', suspects=['llamacpp_quick']), 'unknown', False),
                  (dict(llamacpp_quick='unsure'), 'unknown', False),
                  (dict(provider='ollama', llamacpp_quick='answering'), 'unknown', False)]
         for seen, state, available in cases:

@@ -33,12 +33,13 @@ the host's GPU watch. grid-svr's 3090 (127.0.0.1:18081) is in this state.
 | Field | Meaning |
 | --- | --- |
 | `checks.llm_available` | Boolean. True only if `checks.llm.state` is `available` |
-| `checks.llm.state` | `available`, `unavailable`, `not_checked` (no check has finished), `unknown` (last check too old or `unsure`, or the primary is not a llama-server) |
+| `checks.llm.state` | `available`, `unavailable`, `not_checked` (no check has finished), `unknown` (last check too old or `unsure`, the primary is busy but has not written a token since it hung, or it is not a llama-server) |
 | `checks.llm.provider` | The configured LOCAL primary |
 | `checks.llm.scope` | Always `configured_local_primary`; a fallback that answers does not make it available |
 | `checks.llm.source` | Always `liveness_monitor` |
 | `checks.llm.fresh` | True if the last check is at most three intervals old |
 | `checks.llm.checked_at` | UTC time of the last check |
+| `checks.llm.suspects` | Providers on a GPU that gave no answer and has not written a token since |
 | `checks.llm.nodes` | State per enabled provider: `answering`, `busy`, `unsure`, `not_answering` |
 
 The deploy smoke test lists `llm_available` under "not-ok subsystems" when it is
