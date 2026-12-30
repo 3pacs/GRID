@@ -28,7 +28,7 @@ def release(tmp_path: Path) -> Path:
     folder = tmp_path / "rel"
     folder.mkdir()
     _git(folder, "init", "-q", "-b", "main")
-    (folder / ".gitignore").write_text("pwa_dist/\n.release-record.json\n.release-record.json.partial\n")
+    (folder / ".gitignore").write_text("pwa_dist/\n.release-record.*\n")
     (folder / "app.py").write_text("one\n")
     _git(folder, "add", ".")
     _git(folder, "commit", "-qm", "base")
@@ -46,7 +46,7 @@ def release(tmp_path: Path) -> Path:
 
 
 def test_record_names_commit_build_packages_and_reviewer(release: Path) -> None:
-    record = rr.write_record(release, {"here": sys.executable})
+    record = rr.write_record(release, _git(release, "rev-parse", "HEAD"), {"here": sys.executable})
     assert record == rr.read_record(release)
     assert record["commit"] == _git(release, "rev-parse", "HEAD")
     assert record["tree"] == _git(release, "rev-parse", "HEAD^{tree}")
@@ -59,7 +59,7 @@ def test_record_names_commit_build_packages_and_reviewer(release: Path) -> None:
 
 @pytest.mark.parametrize("change", ["edited", "added", "renamed"])
 def test_any_change_to_the_build_is_found(release: Path, change: str) -> None:
-    rr.write_record(release, {})
+    rr.write_record(release, _git(release, "rev-parse", "HEAD"), {})
     asset = release / "pwa_dist/assets/a.js"
     if change == "edited":
         asset.write_text("2")
@@ -71,11 +71,11 @@ def test_any_change_to_the_build_is_found(release: Path, change: str) -> None:
 
 
 def test_edited_source_and_moved_commit_are_found(release: Path) -> None:
-    rr.write_record(release, {})
+    rr.write_record(release, _git(release, "rev-parse", "HEAD"), {})
     (release / "app.py").write_text("by hand\n")
     assert rr.verify(release) == ["tracked files were edited after the release was built"]
     _git(release, "commit", "-qam", "by hand")
-    assert [p.split(":")[0] for p in rr.verify(release)] == ["commit", "tree"]
+    assert [p.split(":")[0] for p in rr.verify(release)] == ["commit", "tree", "parents", "review"]
 
 
 @pytest.mark.parametrize(("message", "status"), [
@@ -87,6 +87,7 @@ def test_edited_source_and_moved_commit_are_found(release: Path) -> None:
     (f"Merge\n\nReviewed-by:\nReviewed-head: {HEAD}\n", "not_recorded"),
     (f"Merge\n\nReviewed-by: Codex\nReviewed-head: {HEAD}\nReviewed-head: {'b' * 40}\n", "not_recorded"),
     ("Merge\n\nReviewed by Codex\n", "not_recorded"),
+    (f"Merge\n\nReviewed-by: Codex\nReviewed-head: {HEAD}\n\nMore text.\n", "not_recorded"),    # not final trailers
 ])
 def test_a_reviewer_is_read_never_guessed(message: str, status: str) -> None:
     assert rr.review_of(message, ["c" * 40, HEAD])["status"] == status
@@ -98,17 +99,17 @@ def test_a_commit_that_merged_nothing_has_no_reviewed_head() -> None:
 
 
 def test_a_failed_write_leaves_no_older_record(release: Path) -> None:
-    rr.write_record(release, {})
+    rr.write_record(release, _git(release, "rev-parse", "HEAD"), {})
     shutil.rmtree(release / "pwa_dist")
     with pytest.raises(rr.RecordError, match="no built PWA"):
-        rr.write_record(release, {})
+        rr.write_record(release, _git(release, "rev-parse", "HEAD"), {})
     assert not (release / rr.RECORD_NAME).exists()
     assert rr.main(["verify", str(release)]) == 1
 
 
 def test_compare_shows_moved_packages_and_a_missing_list() -> None:
     def record(commit: str, **packages: dict) -> dict:
-        return {"commit": commit, "build": {"sha256": "d"}, "packages": packages}
+        return {"commit": commit, "build": {"sha256": "d", "tools": {}}, "packages": packages}
 
     def listed(**found: str) -> dict:
         return {"status": "listed", "python": "3.14.0", "packages": found}
@@ -132,9 +133,85 @@ def test_a_record_of_another_schema_is_refused(release: Path) -> None:
 
 def test_the_build_hook_records_after_the_build_and_before_any_migration() -> None:
     hook = (ROOT / "scripts/deploy_build_hook.sh").read_text(encoding="utf-8")
-    steps = ["deploy_pin_candidate_sha.sh\" ", "rm -f .release-record.json", "npm run build", "release_record.py\" write",
+    steps = ["deploy_pin_candidate_sha.sh\" ", "rm -f .release-record.*", "release_record.py\" check-source",
+             "npm run build", "\npip install", "release_record.py\" write",
              'if [ "$SKIP_MIGRATIONS"', "alembic upgrade head\n"]
     places = [hook.index(step) for step in steps]
     assert places == sorted(places)
     ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-    assert rr.RECORD_NAME in ignored and rr.RECORD_NAME + ".partial" in ignored
+    assert ".release-record.*" in ignored
+
+
+def test_a_folder_that_is_not_exactly_the_commit_gets_no_record(release: Path) -> None:
+    head = _git(release, "rev-parse", "HEAD")
+    with pytest.raises(rr.RecordError, match="not at"):
+        rr.write_record(release, "0" * 40, {})
+    (release / "app.py").write_text("by hand\n")
+    with pytest.raises(rr.RecordError, match="1 tracked files differ.*app.py"):
+        rr.write_record(release, head, {})
+    assert rr.main(["check-source", str(release), "--commit", head]) == 1
+    _git(release, "checkout", "app.py")
+    assert rr.main(["check-source", str(release), "--commit", head]) == 0
+
+
+@pytest.mark.parametrize("kind", ["file", "folder", "build"])
+def test_a_symlink_in_the_build_is_refused(release: Path, tmp_path: Path, kind: str) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "index.html").write_text("elsewhere")
+    if kind == "build":
+        shutil.rmtree(release / "pwa_dist")
+        (release / "pwa_dist").symlink_to(outside)
+    else:
+        (release / "pwa_dist/link").symlink_to(outside if kind == "folder" else outside / "index.html")
+    with pytest.raises(rr.RecordError, match="symlink|not a regular file"):
+        rr.build_digest(release)
+
+
+@pytest.mark.parametrize("output", ["[]", "{}", '{"python": "3", "packages": []}', '{"python": "3", "packages": {"a": 1}}', "x"])
+def test_malformed_package_output_never_stops_a_deploy(tmp_path: Path, output: str) -> None:
+    fake = tmp_path / "python"
+    fake.write_text(f"#!/bin/sh\ncat <<'E'\n{output}\nE\n")
+    fake.chmod(0o755)
+    assert rr.packages_of(str(fake))["status"] == "unavailable"
+
+
+@pytest.mark.parametrize(("path", "value", "problem"), [
+    (("commit",), "abc", "commit"),
+    (("parents",), None, "parents"),
+    (("review", "status"), "approved", "no review"),
+    (("build", "sha256"), "abc", "no build digest"),
+    (("packages", "here", "packages", "pytest"), "0.0.1", "do not match their digest"),
+    (("packages", "here"), {"status": "listed"}, "do not match their digest"),
+])
+def test_a_corrupted_record_is_refused(release: Path, path: tuple, value: object, problem: str) -> None:
+    record = rr.write_record(release, _git(release, "rev-parse", "HEAD"), {"here": sys.executable})
+    place = record
+    for key in path[:-1]:
+        place = place[key]
+    place[path[-1]] = value
+    (release / rr.RECORD_NAME).write_text(json.dumps(record))
+    with pytest.raises(rr.RecordError, match=problem):
+        rr.read_record(release)
+
+
+@pytest.mark.parametrize("field", ["reviewers", "reviewed_heads", "merged_head", "parents"])
+def test_an_altered_review_or_parent_no_longer_verifies(release: Path, field: str) -> None:
+    record = rr.write_record(release, _git(release, "rev-parse", "HEAD"), {})
+    if field == "parents":
+        record["parents"] = [HEAD, HEAD]
+    else:
+        record["review"][field] = "x" if field == "merged_head" else ["Someone else"]
+    (release / rr.RECORD_NAME).write_text(json.dumps(record))
+    assert [p.split(":")[0] for p in rr.verify(release)] == ["parents" if field == "parents" else "review"]
+
+
+def test_leftovers_and_untracked_sources_are_handled(release: Path) -> None:
+    (release / ".release-record.json.partial").write_text("left by a killed run")
+    (release / "pwa").mkdir()
+    (release / "pwa/stray.js").write_text("1")
+    record = rr.write_record(release, _git(release, "rev-parse", "HEAD"), {})
+    assert record["untracked_pwa_files"] == ["pwa/stray.js"]
+    assert sorted(p.name for p in release.glob(".release-record.*")) == [
+        ".release-record.json", ".release-record.json.partial"]
+    assert (release / rr.RECORD_NAME).stat().st_mode & 0o777 == 0o644

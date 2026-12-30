@@ -42,8 +42,7 @@ models/.cache/
 output/deploy/
 
 # Written into each release folder by scripts/release_record.py
-.release-record.json
-.release-record.json.partial
+.release-record.*
 
 # BMC / IPMI credentials — fill in bmc-env.example, save as bmc-env, never commit
 server_setup/bmc/bmc-env

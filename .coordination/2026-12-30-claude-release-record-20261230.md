@@ -6,3 +6,7 @@
   - Verified: see the pull request.
   - Kept out of #1975's files (`deploy.yml`, `docs/DEPLOY.md`, `docs/SERVER-SERVICES.md`, rollback scripts) and #1969's (`deploy_release_swap.sh`).
   - Left: independent review, CI, Anik's word for the merge. Merge away from the live rollback test on 2027-01-02, 9:00 AM PT (before 8:30 or after 10:00).
+- 2026-12-30 claude, same branch, after the review at 1b7f660e9.
+  - `write` and the new `check-source` refuse a folder that is not exactly the commit; symlinks in the build are refused; Node and npm versions and untracked files under `pwa` are recorded.
+  - A record is checked field by field and against its own package digests; `verify` reads parents and review from the commit again. Malformed package output is `unavailable`, never a failed deploy. The temporary file has its own name each time.
+  - The hook now builds the PWA before it installs packages, so a failed build no longer changes the shared interpreters first.
