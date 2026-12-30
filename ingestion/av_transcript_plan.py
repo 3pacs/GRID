@@ -186,8 +186,11 @@ AV_TRANSCRIPT_DATED_SQL = " AND NOT (" + AV_LEGACY_ROW_SQL + ") "
 # answer, and the earnings puller sets ``reported`` only together with an actual EPS, so the
 # shape is theirs alone (2026-12-30: 1,912 rows, each equal to a stored period_end).
 
-#: Append to a reader's WHERE clause (earnings_calendar aliased ``ec``): drops those copies.
-EARNINGS_CALENDAR_REAL_ROW_SQL = (
-    " AND NOT (ec.reported IS TRUE AND ec.eps_estimate IS NULL AND ec.eps_actual IS NULL "
-    "AND ec.revenue_estimate IS NULL AND ec.revenue_actual IS NULL AND ec.raw_payload IS NULL) "
+#: Whether a row (earnings_calendar aliased ``ec``) is such a copy.
+EARNINGS_CALENDAR_COPY_SQL = (
+    "(ec.reported IS TRUE AND ec.eps_estimate IS NULL AND ec.eps_actual IS NULL "
+    "AND ec.revenue_estimate IS NULL AND ec.revenue_actual IS NULL AND ec.raw_payload IS NULL)"
 )
+
+#: Append to a reader's WHERE clause: drops those copies.
+EARNINGS_CALENDAR_REAL_ROW_SQL = " AND NOT " + EARNINGS_CALENDAR_COPY_SQL + " "

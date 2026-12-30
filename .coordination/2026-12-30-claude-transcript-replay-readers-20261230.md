@@ -4,6 +4,8 @@
   - `ingestion/av_transcript_plan.py`: `EARNINGS_CALENDAR_REAL_ROW_SQL` leaves those copies out, in the aggregator, `earnings_calendar.py`, `earnings_intel.py`, the earnings adapter and `causation_graph.py`. `AV_TRANSCRIPT_DATED_SQL` replaces `AV_TRANSCRIPT_NOT_SUPERSEDED_SQL`: a pre-#1051 transcript's date is a guess, so a date window never holds it.
   - `catalyst_aggregator.py` no longer reads `earnings_events`: a filing already made is not an upcoming event.
   - `gem_hunter/cross_class.py`: the filings score counts only rows received by `known_at` (the as-of time by default, now for the live gate). A date without a time zone is read as UTC.
+  - `earnings_calendar.py` upserts (Codex's finding on the first head): a real provider date can land on a copy. The provider's answer now replaces the copy's `reported` flag and quarter label and is kept as `raw_payload`; before, a date alone stayed hidden and an estimate alone became a reported quarter. Rows that aren't copies keep their flag.
+  - `gem_rules.py`: a filing dated in the future is not a recent filing.
   - Behavior to review: a "latest reported earnings" that was a copy (1,054 of 1,274 tickers) now shows the last real one, or none; beat rates no longer count copies as quarters.
   - Left: the other four cross-class scores still read by event date only, and `earnings_calendar` keeps only the newest value, so a replay of the catalyst score reads today's calendar. The fiscal year check in `verified_periods` (finding 3) is a separate change.
   - Verified: see the pull request. Production was only read.

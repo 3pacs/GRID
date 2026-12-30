@@ -282,6 +282,7 @@ def test_gem_rules_recent_filings_carries_the_predicate():
     recent = cur.sql[0].split("insider_window AS")[0]
     assert "FROM earnings_events e" in recent and plan.AV_TRANSCRIPT_DATED_SQL in recent
     assert recent.index(plan.AV_TRANSCRIPT_DATED_SQL) < recent.index("GROUP BY ticker")
+    assert "filing_date <= CURRENT_DATE" in recent              # a future date is not a recent filing
 
 
 def test_dry_run_reports_and_writes_nothing(engine):

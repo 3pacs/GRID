@@ -415,6 +415,7 @@ def earnings_proximity_gems(cur) -> list[dict]:
                    MAX(confidence) AS max_conf
               FROM earnings_events e
              WHERE filing_date > CURRENT_DATE - INTERVAL '7 days'
+               AND filing_date <= CURRENT_DATE
                AND ticker IS NOT NULL
         """ + AV_TRANSCRIPT_DATED_SQL + """
              GROUP BY ticker
