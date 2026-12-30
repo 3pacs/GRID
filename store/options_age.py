@@ -22,6 +22,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from store.options_iv import CALL_WING, PUT_WING, WING_SPREAD
 from store.options_provenance import VISIBLE_DAILY_SIGNALS
 
 #: Calendar days. Covers a long weekend plus one late capture, the same limit
@@ -77,3 +78,18 @@ def options_day_status(day: Any, as_of: date | None = None) -> str:
         return "invalid"
     window = options_window(as_of)
     return "future" if day > window["as_of"] else "stale" if day < window["floor"] else "ok"
+
+
+#: Endings of the per-ticker features built from an options chain
+#: (``ingestion/options.py``, ``scripts/bulk_historical_pull.py``), such as
+#: ``spy_pcr``. Schwab days never reach ``resolved_series``, so these stop
+#: ageing out by themselves too.
+OPTION_FEATURE_SUFFIXES = tuple("_" + name for name in (
+    "pcr", "max_pain", "total_oi", "opt_vol", "oi_conc", "term_slope",
+    "iv_atm", "iv_skew", "iv_25d_put", "iv_25d_call", PUT_WING, CALL_WING, WING_SPREAD,
+))
+
+
+def is_aged_out_option_feature(name: str, day: Any, as_of: date | None = None) -> bool:
+    """True for an options feature whose day may not stand for ``as_of``. Other features are never aged here."""
+    return name.lower().endswith(OPTION_FEATURE_SUFFIXES) and options_day_status(day, as_of) != "ok"
