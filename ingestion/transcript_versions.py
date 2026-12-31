@@ -34,13 +34,15 @@ _ORDINALS = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, 
 _NAMED_QUARTER = re.compile(
     r"\b(?:(?:fiscal\s+(?:year\s+)?|fy\s?)(?P<before>20\d\d|\d\d)[\s,]+)?"
     r"(?:(?P<word>first|second|third|fourth|1st|2nd|3rd|4th)[\s-]+(?:fiscal\s+)?quarter|q(?P<q>[1-4])|(?P<n>[1-4])q)"
-    r"(?:(?:\s+(?:and|full|fiscal|year|of|for|the|our|results|earnings))*[\s,]*(?:fy\s?)?(?P<after>20\d\d)\b"
-    r"|\s*(?:(?:of\s+)?fy\s?|')(?P<short>\d\d)\b|(?<=q)(?P<tight>\d\d)\b)?", re.I)
-
-
-_TITLE = re.compile(r"\bwelcome\b[^.?!]*", re.I)
-_YEAR = re.compile(r"\b20(\d\d)|\bfy\s?(\d\d)\b|'(\d\d)\b|(?<=[/-])(\d\d)\b|\b(?:[1-4]q|q[1-4])(\d\d)\b", re.I)
-_COMPARES = re.compile(r"\b(?:compar\w*|versus|vs|against|than|last|prior|previous|lap\w*)\b", re.I)
+    r"(?:(?:\s+(?:and(?!\s+\d)|full|fiscal|year|of|for|the|our|results|earnings))*[\s,]*(?:fy\s?)?(?P<after>20\d\d)\b"
+    r"|\s*(?:(?:of\s+)?fy\s?|')(?P<short>\d\d)\b|(?<=q)(?P<tight>\d\d)\b)?", re.I | re.A)
+_TITLE = re.compile(
+    r"\bwelcome(?:,?\s+(?:you|everyone|everybody|each|one|of|all|back|again|and))*,?\s+to\b[^.?!]*", re.I | re.A)
+_YEAR = re.compile(r"\b20(\d\d)|\bfy\s?(\d\d)\b|'(\d\d)\b|(?<=[/-])(\d\d)\b|\b(?:[1-4]q|q[1-4])(\d\d)\b", re.I | re.A)
+# Words by which a title's quarter or year may not be the call's own fiscal one.
+_COMPARES = re.compile(
+    r"\b(?:compar\w*|versus|vs|against|than|last|prior|previous|lap\w*|since|after|follow\w*|calendar"
+    r"|outlook|guidance|forecast\w*|targets?|preview)\b", re.I | re.A)
 
 
 def _label(named: re.Match[str]) -> str | None:
@@ -55,8 +57,9 @@ def names_another_quarter(quarter: str, full_text: str) -> bool:
     The provider can answer with last year's call under the label asked for: on 2026-11-24 it gave
     Home Depot's "Third Quarter 2025" call for 2026Q3. A right call refused here is refused each time
     it is asked for, so only a plain title counts: the first "welcome to ... call" sentence that names
-    a quarter, in the first 1,500 characters. It must name one quarter and one fiscal year, compare
-    nothing, and the opening must not name ``quarter`` as well. Anything less proves nothing: False.
+    a quarter, in the first 1,500 characters. It must name one quarter and one fiscal year, without a
+    comparison or an outlook, and the opening must not name ``quarter`` as well. Anything less proves
+    nothing: False.
     """
     opening = full_text[:1500].replace("\u2019", "'").replace("\u2013", "-")
     for title in _TITLE.finditer(opening):
