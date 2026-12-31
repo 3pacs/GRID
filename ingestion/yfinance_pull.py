@@ -166,6 +166,13 @@ except (TypeError, ValueError):
     _YF_DOWNLOAD_ACCEPTS_TIMEOUT = False
 _YF_DOWNLOAD_TIMEOUT_SECONDS = 30
 
+# Since 2026-12-30 Yahoo can answer a futures request (GC=F, SI=F, HG=F, CL=F)
+# that starts only a few days back with an empty frame and no error, while the
+# same request with an earlier start returns every session, the recent ones
+# included. An empty daily futures answer is therefore asked once more with a
+# start this many days back. Only the days first asked for are kept.
+_FUTURES_RETRY_LOOKBACK_DAYS = 30
+
 # Default tickers to pull
 YF_TICKER_LIST: list[str] = [
     # US Equity Indices (ETF proxies — Tiingo compatible)
@@ -231,6 +238,38 @@ def _normalize_yahoo_ticker(ticker: str) -> str | None:
     if _CLASS_SHARE_RE.match(clean):
         clean = clean.replace(".", "-")
     return clean
+
+
+def _download(yf_ticker: str, kwargs: dict[str, Any]) -> pd.DataFrame:
+    # auto_adjust is passed literally at the call site (not via the kwargs
+    # dict) so tests/test_yfinance_auto_adjust_explicit.py can verify the
+    # basis statically.
+    return yf.download(yf_ticker, auto_adjust=False, **kwargs)
+
+
+def _download_with_futures_retry(yf_ticker: str, kwargs: dict[str, Any]) -> pd.DataFrame:
+    """Download; ask again with an earlier start if a recent futures window is empty.
+
+    See ``_FUTURES_RETRY_LOOKBACK_DAYS``. The second answer is cut back to the
+    requested start, so the caller never sees a day it did not ask for.
+    """
+    df = _download(yf_ticker, kwargs)
+    if (df is not None and not df.empty) or not yf_ticker.endswith("=F") or kwargs["interval"] != "1d":
+        return df
+    start = pd.Timestamp(kwargs["start"]).date()
+    earlier = _utc_now().date() - timedelta(days=_FUTURES_RETRY_LOOKBACK_DAYS)
+    if start <= earlier:
+        return df
+    wide = _download(yf_ticker, {**kwargs, "start": earlier.isoformat()})
+    if wide is None or wide.empty:
+        return df
+    days = pd.to_datetime(wide.index, errors="coerce")
+    kept = wide[[not pd.isna(d) and d.date() >= start for d in days]]
+    log.info(
+        "yfinance {t}: empty from {sd}, {n} day(s) of it returned when asked from {e}",
+        t=yf_ticker, sd=start, n=len(kept), e=earlier,
+    )
+    return kept
 
 
 class YFinancePuller(BasePuller):
@@ -573,12 +612,7 @@ class YFinancePuller(BasePuller):
             }
             if _YF_DOWNLOAD_ACCEPTS_TIMEOUT:
                 download_kwargs["timeout"] = _YF_DOWNLOAD_TIMEOUT_SECONDS
-            # auto_adjust is passed literally at the call site (not via the
-            # kwargs dict) so tests/test_yfinance_auto_adjust_explicit.py can
-            # verify the basis statically.
-            df: pd.DataFrame = yf.download(
-                yf_ticker, auto_adjust=False, **download_kwargs
-            )
+            df: pd.DataFrame = _download_with_futures_retry(yf_ticker, download_kwargs)
 
             # yfinance >=0.2.31 returns MultiIndex columns (field, ticker).
             # Wrong-instrument guard (GRID-YF-CLOSE-REPAIR-20260926, fix #3):

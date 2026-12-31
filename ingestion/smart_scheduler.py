@@ -1669,6 +1669,25 @@ def _cooldown_minutes(consecutive_fails: int) -> int:
     return min(30 * (2 ** (max(consecutive_fails, 1) - 1)), 1440)
 
 
+def _retry_minutes(name: str, consecutive_fails: int, *, partial: bool) -> int:
+    """Pause before a job that did not finish cleanly runs again.
+
+    A PARTIAL run committed what it could, so for the two jobs that pull many
+    symbols it must not lock the healthy ones out: ``options`` (tickers with no
+    chain are common) retries after a flat 30 minutes, and ``yfinance`` never
+    waits longer than its own cadence. On 2026-12-31 a few refused values
+    paused all 70 Yahoo symbols for 16 hours. FAILED and TIMEOUT keep the full
+    backoff everywhere.
+    """
+    if partial and name == "options":
+        return 30
+    minutes = _cooldown_minutes(consecutive_fails)
+    if partial and name == "yfinance":
+        entry = next(e for e in PULLER_REGISTRY if e["name"] == name)
+        return min(minutes, int(entry["freq_h"] * 60))
+    return minutes
+
+
 def _as_utc(value: Any) -> datetime | None:
     """Coerce a DB timestamp (datetime, or ISO text on SQLite) to aware UTC."""
     if value is None:
@@ -1914,7 +1933,7 @@ class SmartScheduler:
             cooldown_until = None
             if fails and last_fail is not None:
                 latest_status = next((str(r[1]) for r in recent if str(r[0]) == SMART_PULL_LOG_PREFIX + n), None)
-                retry_minutes = 30 if n == "options" and latest_status == "PARTIAL" else _cooldown_minutes(fails)
+                retry_minutes = _retry_minutes(n, fails, partial=latest_status == "PARTIAL")
                 cooldown_until = last_fail + timedelta(minutes=retry_minutes)
             self._state[n] = {
                 "last_success": success,
@@ -2309,11 +2328,7 @@ class SmartScheduler:
         else:
             fails = state.get("consecutive_fails", 0) + 1
             state["consecutive_fails"] = fails
-            # Exponential backoff: 30min, 1h, 2h, 4h, 8h, max 24h
-            # Incomplete options coverage is common (including tickers with
-            # no chain). Preserve PARTIAL truth without a 24h retry lockout.
-            # True FAILED/TIMEOUT outcomes retain normal failure backoff.
-            cooldown_min = 30 if name == "options" and partial else _cooldown_minutes(fails)
+            cooldown_min = _retry_minutes(name, fails, partial=partial)
             state["cooldown_until"] = (
                 datetime.now(timezone.utc) + timedelta(minutes=cooldown_min)
             )
