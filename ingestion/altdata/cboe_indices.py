@@ -63,6 +63,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from ingestion.base import BasePuller, _http_status_from_exc, retry_on_failure
+from ingestion.market_calendar import is_market_open
 
 # CBOE index download URLs and feature mappings. Keys are raw_series ids.
 CBOE_INDICES: dict[str, dict[str, str]] = {
@@ -112,11 +113,12 @@ PUT_CALL_PAGE_SERIES: dict[str, tuple[str, str]] = {
     PUT_CALL_SERIES_ID: (PUT_CALL_RATIO_NAME, "SUM OF ALL PRODUCTS"),
     EQUITY_PUT_CALL_SERIES_ID: (EQUITY_PUT_CALL_RATIO_NAME, "EQUITY OPTIONS"),
 }
-# Calendar days looked back on a scheduled run. Only missing weekdays are
-# requested, so a normal run asks for one or two pages.
+# Calendar days looked back on a scheduled run. Only missing trading
+# days are requested, so a normal run asks for one or two pages.
 PUT_CALL_DEFAULT_LOOKBACK_DAYS: int = 10
 # If at least this many dates were requested and every one was refused, the
-# CDN is blocking us rather than describing holidays: FAILED, not SUCCESS.
+# CDN is blocking us rather than waiting to publish: FAILED, not SUCCESS.
+# Closed days have no page, so they are never requested and can't count here.
 PUT_CALL_ALL_REFUSED_MIN: int = 3
 _PUT_CALL_DELAY: float = 0.3
 # One put/call writer at a time (Codex review 6029448579). The insert
@@ -270,7 +272,7 @@ class CBOEIndicesPuller(BasePuller):
     def pull_put_call_ratio(self, days_back: int | None = None) -> list[dict[str, Any]]:
         """Store the total and equity put/call ratios for recent trading days.
 
-        A weekday in the window is requested when any series in
+        A trading day in the window is requested when any series in
         PUT_CALL_PAGE_SERIES lacks it, once for all of them; each series
         stores only the dates it lacks. obs_date is the session date in the
         page URL. Three steps, so no transaction is open while pages are
@@ -303,7 +305,7 @@ class CBOEIndicesPuller(BasePuller):
             day = start
             while day <= end:
                 missing = [sid for sid in series if day not in existing[sid]]
-                if day.weekday() < 5 and missing:
+                if is_market_open(day) and missing:
                     url = PUT_CALL_URL.format(day=day.isoformat())
                     pages_requested += 1
                     page = self._download_json(url)
