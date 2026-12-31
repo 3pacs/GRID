@@ -1,6 +1,6 @@
 # The CPython 3.14 lock: requirements.txt + requirements-runtime.txt resolved together for cp314 manylinux x86_64
-# (2026-11-04), then two CPU pins for grid-svr's Sandy Bridge Xeon E5-2670 (AVX, no AVX2/FMA): duckdb==1.5.5 (the
-# version production runs; the r42 lane saw a SIGILL) and polars-runtime-compat (polars' loader prefers it over the AVX2
+# (2026-11-04), then two CPU pins for grid-svr's Sandy Bridge Xeon E5-2670 (AVX, no AVX2/FMA): duckdb on the 1.5 line (the
+# line production runs; 2.0.0 died with SIGILL at import; 1.5.6 was tried on that CPU on 2026-12-31) and polars-runtime-compat (polars' loader prefers it over the AVX2
 # runtime; the r43 fix). CI's 'Python 3.14' job installs exactly this; build_venv.sh installs the same into grid_venv-314.
 aiofiles==25.1.0
 aiohappyeyeballs==2.7.1
@@ -54,7 +54,7 @@ dill==0.4.1
 distro==1.9.0
 docker==7.2.0
 docstring_parser==0.18.0
-duckdb==1.5.5
+duckdb==1.5.6
 ecdsa==0.19.2
 edgartools==6.7.0
 et_xmlfile==2.0.0
@@ -266,7 +266,7 @@ websocket-client==1.9.2
 websockets==16.1.1
 whenever==0.11.0
 wrapt==2.5.2
-xgboost==3.4.1
+xgboost==3.5.0
 xlrd==2.0.2
 xxhash==4.0.2
 yarl==1.25.1
