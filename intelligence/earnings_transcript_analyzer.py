@@ -30,7 +30,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from ingestion.transcript_versions import names_earlier_quarter
+from ingestion.transcript_versions import names_another_quarter
 
 
 # ── Constants ────────────────────────────────────────────────────────────
@@ -581,7 +581,7 @@ class EarningsTranscriptAnalyzer:
                         or not payload["fiscal_period_accession"].strip()
                         or payload.get("symbol") != ticker or payload.get("quarter") != quarter
                         or not isinstance(end, date) or not body.strip()
-                        or names_earlier_quarter(quarter, body)):
+                        or names_another_quarter(quarter, body)):
                     raise ValueError("not yet received, or no verified transcript of this quarter")
             except (KeyError, TypeError, ValueError, AttributeError):
                 rejected += 1

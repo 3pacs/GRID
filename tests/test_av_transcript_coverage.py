@@ -325,35 +325,61 @@ def test_verified_period_query_uses_existing_sources_and_parameters(puller):
     assert "sec_filed_fundamentals.BRK.B.total_assets" in params["series"]
 
 
-@pytest.mark.parametrize("opening, earlier", [
-    ("Greetings, and welcome to The Home Depot Third Quarter 2025 Earnings Call.", True),
-    ("Welcome to the Second Quarter of Fiscal Year 2025 Conference Call.", True),
-    ("Welcome to our Q2 2026 results.", True),                                      # the quarter before
-    ("Welcome to the fourth quarter and full year 2025 earnings call.", True),
-    ("Welcome to the Third Quarter 2026 Earnings Call. Sales rose from the third quarter of 2025.", False),
-    ("Welcome to the third fiscal quarter 2026 call.", False),
-    ("Welcome to the Q3 FY2026 call.", False),
-    ("Welcome to the First Quarter 2027 Earnings Call.", False),                    # not earlier: kept
-    ("Welcome to the earnings call for the quarter ended June 27, 2026.", False),   # names no quarter
-    ("Thank you all for joining. " * 60 + "We lapped Q3 of 2025.", False),          # a comparison, far in
-    # The first quarter named decides, whichever way it is written; a later one is a comparison.
-    ("Welcome to our third quarter earnings call. Comparisons are to the third quarter of 2025.", False),
-    ("Welcome to the third quarter ended September 30, 2026. Sales rose from Q3 2025.", False),
-    ("Welcome to the Fiscal 2026 Third Quarter call. Sales rose from the third quarter of 2025.", False),
-    ("Welcome to the Q3 FY26 call. Sales rose from Q3 2025.", False),
-    ("Welcome to the 3Q26 call. Sales rose from 3Q25.", False),
-    ("Welcome to the Q3 '26 call. Sales rose from Q3 '25.", False),
-    ("On December 15, 2025, our third quarter fiscal 2026 call.", False),           # a date is not a fiscal year
-    ("On December 15, 2025 third quarter results were released.", False),
-    ("Welcome to the Fiscal Year 2025 Third Quarter call.", True),
-    ("Welcome to the Q3 FY25 call.", True),
-    ("Welcome to the 3Q25 call.", True),
-    ("Welcome to the Q3 '25 call.", True),
-    ("", False),
+COMPARED = " Sales rose from the third quarter of 2025, and we lapped Q3 2025."
+
+
+@pytest.mark.parametrize("opening", [
+    "Greetings, and welcome to The Home Depot Third Quarter 2025 Earnings Call.",
+    "Good morning, everyone, and welcome to American Superconductor Corporation's Second Quarter of "
+    "Fiscal Year 2025 Conference Call.",
+    "Good day. Welcome to the call. I would like to welcome you to the Q3 2025 earnings call.",
+    "Welcome to our Q2 2026 results call.",                                         # same year, another quarter
+    "Welcome to the First Quarter 2027 Earnings Call.",                             # a later one
+    "Welcome to the fourth quarter and full year 2025 earnings call.",
+    "Welcome to the Fiscal Year 2025 Third Quarter call.",
+    "Welcome to the Q3 FY25 call.",
+    "Welcome to the 3Q25 webcast.",
+    "Welcome to the Q3 \u201925 call.",
+    "Welcome to the Third Quarter 2025 Earnings Call. We expect fiscal 2026 to be better.",
 ])
-def test_an_opening_that_names_an_earlier_quarter(opening, earlier):
-    from ingestion.transcript_versions import names_earlier_quarter
-    assert names_earlier_quarter("2026Q3", opening) is earlier
+def test_a_title_that_names_another_quarter(opening):
+    from ingestion.transcript_versions import names_another_quarter
+    assert names_another_quarter("2026Q3", opening)
+
+
+@pytest.mark.parametrize("title", [
+    "the Third Quarter 2026 Earnings Call", "the third fiscal quarter 2026 call", "the Q3 FY2026 call",
+    "the Fiscal 2026 Third Quarter call", "the Q3 FY26 call", "the 3Q26 call", "the Q3 '26 call",
+    "our third quarter earnings call",                                              # no fiscal year
+    "the third quarter ended September 30, 2026 call", "the call for the quarter ended June 27, 2026",
+    "the FY26Q3 call", "the FY2026Q3 call", "the 2026Q3 call", "the third calendar quarter of 2026 call",
+    "the quarter three of fiscal 2026 call", "the quarter 3 2026 call", "the 3rd qtr 2026 call",
+    "the third financial quarter 2026 call", "the third fiscal-quarter 2026 call", "the September quarter call",
+    # Two years, two quarters or a comparison in the title itself
+    "the third quarter 2025/2026 call", "the third quarter of fiscal year 2025-2026 call", "the Q3 FY25/26 call",
+    "the Q3 2025\u201326 call", "the Fiscal 2026 third quarter and full year 2025 call",
+    "the third quarter call, with the third quarter 2025 call for reference",
+    "the replay of our second quarter 2026 call and to our third quarter call",
+    "a review against the third quarter 2025 call", "a call on results compared with the Q3 2025 call",
+    "the third quarter 2025 results",                                               # not called a call
+])
+@pytest.mark.parametrize("after", ["", COMPARED])
+def test_an_opening_that_proves_nothing_is_kept(title, after):
+    from ingestion.transcript_versions import names_another_quarter
+    assert not names_another_quarter("2026Q3", f"Welcome to {title}.{after}")
+
+
+@pytest.mark.parametrize("opening", [
+    "",
+    "Thank you all for joining." + COMPARED,                                        # no title
+    "On our third quarter 2025 call we gave a target.",
+    "Besides our 10-K for fiscal 2025, third quarter results are in today's release.",
+    "Welcome to the Third Quarter 2025 Earnings Call. Today we discuss the third quarter of 2026.",  # conflicting
+    "Thank you all for joining. " * 60 + "Welcome to the Third Quarter 2025 Earnings Call.",         # far in
+])
+def test_an_opening_without_a_clear_title_is_kept(opening):
+    from ingestion.transcript_versions import names_another_quarter
+    assert not names_another_quarter("2026Q3", opening)
 
 
 def test_a_refused_answer_is_counted_and_not_stored(puller, monkeypatch):
@@ -363,5 +389,5 @@ def test_a_refused_answer_is_counted_and_not_stored(puller, monkeypatch):
     monkeypatch.setattr(puller, "fetch_av_transcript", lambda t, q: {
         "symbol": t, "quarter": q, "transcript": [{"content": "Welcome to the Third Quarter 2019 Earnings Call."}]})
     calls, inserted = puller._pull_planned_transcripts(plans, counts, {})
-    assert calls > 0 and inserted == 0 and puller._av_earlier_call == calls
+    assert calls > 0 and inserted == 0 and puller._av_other_call == calls
     upsert.assert_not_called()
