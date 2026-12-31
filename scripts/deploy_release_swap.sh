@@ -207,6 +207,8 @@ fi
 PRESERVATION_FILE="${RELEASES_DIR}/.runtime-preservation"
 RETENTION_FILE="${RELEASES_DIR}/.runtime-retention"
 retained_release_dir=""
+previous_scheduler_dir=""
+previous_scheduler_unknown=0
 # Never taken from the environment: only the sandbox check below may set it.
 test_only_skip_preservation=0
 if [ -n "${GRID_DEPLOY_TEST_SANDBOX:-}" ]; then
@@ -223,6 +225,41 @@ if [ -n "${GRID_DEPLOY_TEST_SANDBOX:-}" ]; then
     *) echo "test sandbox does not contain live path" >&2; exit 2 ;;
   esac
 fi
+# Sets previous_scheduler_dir, or leaves it empty when no other release that a
+# backup names is left. Fails on the first backup that isn't exactly the record
+# the activation writes. Runs inside `if`, where errexit is off, so each step
+# that can fail says so.
+find_previous_scheduler() {
+  local backups backup dir keys now
+  local -a fields
+  backups="$(find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -name '.runtime-preservation.bak-*' | sort -r)" || return 1
+  while IFS= read -r backup; do
+    [ -n "$backup" ] || continue
+    [ -f "$backup" ] && [ ! -L "$backup" ] || return 1
+    mapfile -t fields < "$backup" || return 1
+    [ "${#fields[@]}" -eq 6 ] || return 1
+    keys="$(printf '%s ' "${fields[@]%%=*}")"
+    [ "$keys" = 'scheduler recovery scheduler_sha scheduler_tree recovery_sha recovery_tree ' ] || return 1
+    # Byte for byte, so a NUL or a cut last line can't hide in what was parsed.
+    cmp -s "$backup" <(printf '%s\n' "${fields[@]}") || return 1
+    for keys in "${fields[@]:2}"; do
+      [[ "${keys#*=}" =~ ^[0-9a-f]{40}$ ]] || return 1
+    done
+    dir="${fields[0]#scheduler=}"
+    [ "$(dirname -- "$dir")" = "$releases_root" ] && [ "$(realpath -m -- "$dir")" = "$dir" ] || return 1
+    [ "$dir" != "$scheduler_dir" ] && [ -e "$dir" ] || continue
+    [ -d "$dir" ] || return 1
+    previous_scheduler_dir="$dir"
+    now="$(git -C "$dir" rev-parse HEAD 'HEAD^{tree}' 2>/dev/null | paste -sd' ')"
+    if [ "$now" = "${fields[2]#*=} ${fields[3]#*=}" ]; then
+      echo "keeping $dir: grid-scheduler ran it before the current one" >&2
+    else
+      echo "keeping $dir: grid-scheduler ran it before the current one, but its commit is no longer the recorded one" >&2
+    fi
+    return 0
+  done <<< "$backups"
+}
+
 if [ "${test_only_skip_preservation:-0}" != 1 ]; then
   if [ ! -f "$PRESERVATION_FILE" ] || [ -L "$PRESERVATION_FILE" ]; then
     echo "runtime preservation record missing or linked: $PRESERVATION_FILE; bootstrap before any swap" >&2
@@ -322,6 +359,18 @@ if [ "${test_only_skip_preservation:-0}" != 1 ]; then
       exit 5
     fi
     verify_preserved_checkout rollback "$retained_release_dir" "$retained_release_sha" "$retained_release_tree"
+  fi
+
+  # The release grid-scheduler ran before its last activation is the way back if
+  # the new one fails. deploy_refresh_runtime_preservation.sh backs up the record
+  # at every activation, so the newest backup that names another release still on
+  # disk is that release, and the next activation moves this on by itself. It is
+  # kept as it is; nothing here says that it still fits the database. A backup
+  # that can't be trusted doesn't block a deploy, but then nothing is deleted.
+  if ! find_previous_scheduler; then
+    previous_scheduler_dir=""
+    previous_scheduler_unknown=1
+    echo "::warning::cannot tell which release grid-scheduler ran before; no old release will be deleted" >&2
   fi
 fi
 
@@ -619,6 +668,7 @@ if [ -e "$CANDIDATE_DIR" ]; then
   if [ "${test_only_skip_preservation:-0}" != 1 ] &&
      { [ "$CANDIDATE_DIR" = "$scheduler_dir" ] || [ "$CANDIDATE_DIR" = "$recovery_dir" ] ||
        [ "$CANDIDATE_DIR" = "$retained_release_dir" ] ||
+       [ "$CANDIDATE_DIR" = "$previous_scheduler_dir" ] || [ "$previous_scheduler_unknown" = 1 ] ||
        [ "${runtime_release_dirs[$CANDIDATE_DIR]:-0}" = 1 ]; }; then
     echo "candidate label names a protected runtime directory" >&2
     exit 5
@@ -703,28 +753,9 @@ if [ -n "$previous_target" ]; then
     exit 5
   fi
   mapfile -t all_releases <<< "$release_inventory"
-  # The release grid-scheduler ran before its last activation is the way back if
-  # the new one fails, and it fits today's database better than the recovery
-  # release does. deploy_refresh_runtime_preservation.sh backs up the record at
-  # every activation, so the newest backup that names another scheduler release
-  # still on disk is that release. The next activation moves this on by itself.
-  previous_scheduler_dir=""
-  if [ "${test_only_skip_preservation:-0}" != 1 ] && [ -n "$scheduler_dir" ]; then
-    record_backups="$(find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -type f \
-      -name '.runtime-preservation.bak-[0-9]*T[0-9]*Z' | sort -r)"
-    while IFS= read -r record_backup; do
-      [ -n "$record_backup" ] || continue
-      IFS= read -r backup_line < "$record_backup"
-      if [[ "$backup_line" != scheduler=/* ]]; then
-        echo 'cannot read which release grid-scheduler ran before; refusing prune' >&2
-        exit 5
-      fi
-      backup_dir="${backup_line#scheduler=}"
-      if [ "$backup_dir" != "$scheduler_dir" ] && [ -d "$backup_dir" ]; then
-        previous_scheduler_dir="$backup_dir"
-        break
-      fi
-    done <<< "$record_backups"
+  if [ "$previous_scheduler_unknown" = 1 ]; then
+    echo 'cannot tell which release grid-scheduler ran before; refusing prune' >&2
+    exit 5
   fi
   kept=0
   for rel in "${all_releases[@]}"; do

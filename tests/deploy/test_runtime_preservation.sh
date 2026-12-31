@@ -535,30 +535,88 @@ cmp "$box/recovery-before" "$box/recovery-after"
 # The release grid-scheduler ran before its last activation stays, with nobody
 # recording it by hand. Backups that name the running release, or one that is
 # already gone, are passed over; the release before the previous one still goes.
-backup_record() { sed "s|^scheduler=.*|scheduler=$2|" "$record" > "$root/.runtime-preservation.bak-$1"; }
+stale_pair() {  # plain folders, which the clean-up is free to delete
+  rm -rf "${root:?}/stale-a" "${root:?}/stale-b"
+  mkdir "$root/stale-a" "$root/stale-b"
+  echo untouched | tee "$root/stale-a/marker.txt" > "$root/stale-b/marker.txt"
+  touch -d '2018-01-01 UTC' "$root/stale-a" "$root/stale-b"
+}
+backup_record() {  # stamp dir [path as written]: the record as the activation of that release left it
+  local sha=0000000000000000000000000000000000000000 tree=0000000000000000000000000000000000000000
+  if [ -d "$2/.git" ]; then sha="$(git -C "$2" rev-parse HEAD)"; tree="$(git -C "$2" rev-parse 'HEAD^{tree}')"; fi
+  sed -e "s|^scheduler=.*|scheduler=${3:-$2}|" -e "s|^scheduler_sha=.*|scheduler_sha=$sha|" \
+    -e "s|^scheduler_tree=.*|scheduler_tree=$tree|" "$record" > "$root/.runtime-preservation.bak-$1"
+}
+stale_pair
 backup_record 20261201T000000Z "$root/stale-b"
 backup_record 20261202T000000Z "$root/stale-a"
 backup_record 20261203T000000Z "$root/already-gone"
 backup_record 20261204T000000Z "$activated_dir"
-stale_releases
 bash "$swap" "$live" previous-scheduler "$box/build" previous > "$box/previous-scheduler.log" 2>&1
-test -d "$root/stale-a" && test ! -d "$root/stale-b"
+test -d "$root/stale-a"
+test ! -d "$root/stale-b"
 if grep -q 'pruning stopped' "$box/previous-scheduler.log"; then cat "$box/previous-scheduler.log" >&2; exit 1; fi
 
-# If the newest backup can't be read, nothing is deleted and the deploy goes on.
-for broken in 'recovery=/elsewhere' ''; do
-  printf '%s' "$broken" > "$root/.runtime-preservation.bak-20261205T000000Z"
-  stale_releases
-  bash "$swap" "$live" "unread-${#broken}" "$box/build" unread > "$box/unread.log" 2>&1
-  test "$(readlink -f "$live")" = "$root/unread-${#broken}"
-  test -d "$root/stale-a" && test -d "$root/stale-b"
-  grep -q 'pruning stopped' "$box/unread.log"
+# Its name can't be deployed over either.
+set +e
+bash "$swap" "$live" stale-a "$box/build" overwrite > "$box/previous-collision.log" 2>&1
+collision_rc=$?
+set -e
+test "$collision_rc" -eq 5
+test "$(cat "$root/stale-a/marker.txt")" = untouched
+grep -q 'protected runtime directory' "$box/previous-collision.log"
+
+# The log says whether the kept release is still at the recorded commit.
+rm -rf "$root/stale-a"
+git clone -q --no-hardlinks "$activated_dir" "$root/stale-a"
+backup_record 20261202T000000Z "$root/stale-a"
+touch -d '2018-01-01 UTC' "$root/stale-a"
+bash "$swap" "$live" previous-recorded "$box/build" previous > "$box/previous-recorded.log" 2>&1
+grep -q "keeping $root/stale-a: grid-scheduler ran it before the current one\$" "$box/previous-recorded.log"
+git -C "$root/stale-a" -c user.name=Test -c user.email=test@example.invalid commit -q --allow-empty -m moved
+touch -d '2018-01-01 UTC' "$root/stale-a"
+bash "$swap" "$live" previous-moved "$box/build" previous > "$box/previous-moved.log" 2>&1
+test -d "$root/stale-a"
+grep -q 'its commit is no longer the recorded one' "$box/previous-moved.log"
+
+# When the newest backup isn't exactly what the activation writes, a new label
+# still deploys, nothing is deleted, and no existing release is deployed over.
+newest="$root/.runtime-preservation.bak-20261205T000000Z"
+ln -s "$root/stale-b" "$root/linked-release"
+for broken in linked dangling directory noncanonical trailing-slash linked-release outside empty cut-short extra-line \
+              short-sha nul; do
+  stale_pair
+  rm -rf "$newest"
+  case "$broken" in
+    linked) ln -s "$root/.runtime-preservation.bak-20261204T000000Z" "$newest" ;;
+    dangling) ln -s "$root/nowhere" "$newest" ;;
+    directory) mkdir "$newest" ;;
+    noncanonical) backup_record 20261205T000000Z "$root/stale-b" "$root/./stale-b" ;;
+    trailing-slash) backup_record 20261205T000000Z "$root/stale-b" "$root/stale-b/" ;;
+    linked-release) backup_record 20261205T000000Z "$root/stale-b" "$root/linked-release" ;;
+    outside) backup_record 20261205T000000Z "$root/stale-b" "$box/proc" ;;
+    empty) : > "$newest" ;;
+    *) backup_record 20261205T000000Z "$root/stale-b"
+       case "$broken" in
+         cut-short) truncate -s -1 "$newest" ;;
+         extra-line) echo more=1 >> "$newest" ;;
+         short-sha) sed -i 's|^scheduler_sha=.|scheduler_sha=|' "$newest" ;;
+         nul) printf '\0' >> "$newest" ;;
+       esac ;;
+  esac
+  bash "$swap" "$live" "unknown-$broken" "$box/build" unknown > "$box/unknown.log" 2>&1
+  test "$(readlink -f "$live")" = "$root/unknown-$broken"
+  test -d "$root/stale-a"
+  test -d "$root/stale-b"
+  grep -q 'cannot tell which release grid-scheduler ran before; refusing prune' "$box/unknown.log"
 done
-printf 'recovery=/elsewhere\n' > "$root/.runtime-preservation.bak-20261205T000000Z"
-bash "$swap" "$live" unread-line "$box/build" unread > "$box/unread.log" 2>&1
-test -d "$root/stale-b"
-grep -q 'cannot read which release grid-scheduler ran before; refusing prune' "$box/unread.log"
-rm -f "$root"/.runtime-preservation.bak-*
+set +e
+bash "$swap" "$live" stale-b "$box/build" overwrite > "$box/unknown-collision.log" 2>&1
+collision_rc=$?
+set -e
+test "$collision_rc" -eq 5
+test "$(cat "$root/stale-b/marker.txt")" = untouched
+rm -rf "$root"/.runtime-preservation.bak-* "$root/linked-release"
 
 set +e
 bash "$swap" "$live" scheduler-old "$box/build" overwrite > "$box/retention-collision.log" 2>&1
