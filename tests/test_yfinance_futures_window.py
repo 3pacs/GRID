@@ -83,6 +83,23 @@ def test_still_empty_or_only_older_days_stays_no_data(yahoo):
     assert result["outcome"] == "no_data" and result["status"] == "PARTIAL" and not db.rows
 
 
+@pytest.mark.parametrize(("ticker", "asked"), [("CL=F", 2), ("SPY", 1)])
+def test_no_answer_at_all_is_no_data_not_an_error(monkeypatch, ticker, asked):
+    calls = []
+    monkeypatch.setattr(yfp.yf, "download", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(yfp, "_utc_now", lambda: NOW)
+    result, db = _pull(ticker)
+    assert len(calls) == asked
+    assert result["outcome"] == "no_data" and result["status"] == "PARTIAL" and not db.rows
+
+
+def test_a_wider_answer_never_passes_the_requested_end(yahoo):
+    calls, _ = yahoo
+    result, db = _pull(end_date="2026-12-30")  # exclusive; Yahoo returns Dec 30 anyway
+    assert len(calls) == 2 and result["outcome"] == "inserted"
+    assert sorted(r["od"] for r in db.rows) == [date(2026, 12, 28), date(2026, 12, 29)]
+
+
 def test_another_instrument_in_the_second_answer_is_refused(yahoo, monkeypatch):
     honest = yfp.yf.download
 

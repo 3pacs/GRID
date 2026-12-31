@@ -244,27 +244,30 @@ def _download(yf_ticker: str, kwargs: dict[str, Any]) -> pd.DataFrame:
     # auto_adjust is passed literally at the call site (not via the kwargs
     # dict) so tests/test_yfinance_auto_adjust_explicit.py can verify the
     # basis statically.
-    return yf.download(yf_ticker, auto_adjust=False, **kwargs)
+    df = yf.download(yf_ticker, auto_adjust=False, **kwargs)
+    return pd.DataFrame() if df is None else df
 
 
 def _download_with_futures_retry(yf_ticker: str, kwargs: dict[str, Any]) -> pd.DataFrame:
     """Download; ask again with an earlier start if a recent futures window is empty.
 
     See ``_FUTURES_RETRY_LOOKBACK_DAYS``. The second answer is cut back to the
-    requested start, so the caller never sees a day it did not ask for.
+    requested start and (exclusive) end, so the caller never sees a day it
+    did not ask for.
     """
     df = _download(yf_ticker, kwargs)
-    if (df is not None and not df.empty) or not yf_ticker.endswith("=F") or kwargs["interval"] != "1d":
+    if not df.empty or not yf_ticker.endswith("=F") or kwargs["interval"] != "1d":
         return df
     start = pd.Timestamp(kwargs["start"]).date()
     earlier = _utc_now().date() - timedelta(days=_FUTURES_RETRY_LOOKBACK_DAYS)
     if start <= earlier:
         return df
     wide = _download(yf_ticker, {**kwargs, "start": earlier.isoformat()})
-    if wide is None or wide.empty:
+    if wide.empty:
         return df
     days = pd.to_datetime(wide.index, errors="coerce")
-    kept = wide[[not pd.isna(d) and d.date() >= start for d in days]]
+    end = pd.Timestamp(kwargs["end"]).date() if kwargs.get("end") else None
+    kept = wide[[not pd.isna(d) and d.date() >= start and (end is None or d.date() < end) for d in days]]
     log.info(
         "yfinance {t}: empty from {sd}, {n} day(s) of it returned when asked from {e}",
         t=yf_ticker, sd=start, n=len(kept), e=earlier,
