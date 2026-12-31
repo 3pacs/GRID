@@ -531,6 +531,35 @@ bash "$swap" "$live" retained-after-repin "$box/build" retained > "$box/retained
 test -d "$root/scheduler-old" && test -d "$root/recovery-old"
 grep '^recovery' "$record" > "$box/recovery-after"
 cmp "$box/recovery-before" "$box/recovery-after"
+
+# The release grid-scheduler ran before its last activation stays, with nobody
+# recording it by hand. Backups that name the running release, or one that is
+# already gone, are passed over; the release before the previous one still goes.
+backup_record() { sed "s|^scheduler=.*|scheduler=$2|" "$record" > "$root/.runtime-preservation.bak-$1"; }
+backup_record 20261201T000000Z "$root/stale-b"
+backup_record 20261202T000000Z "$root/stale-a"
+backup_record 20261203T000000Z "$root/already-gone"
+backup_record 20261204T000000Z "$activated_dir"
+stale_releases
+bash "$swap" "$live" previous-scheduler "$box/build" previous > "$box/previous-scheduler.log" 2>&1
+test -d "$root/stale-a" && test ! -d "$root/stale-b"
+if grep -q 'pruning stopped' "$box/previous-scheduler.log"; then cat "$box/previous-scheduler.log" >&2; exit 1; fi
+
+# If the newest backup can't be read, nothing is deleted and the deploy goes on.
+for broken in 'recovery=/elsewhere' ''; do
+  printf '%s' "$broken" > "$root/.runtime-preservation.bak-20261205T000000Z"
+  stale_releases
+  bash "$swap" "$live" "unread-${#broken}" "$box/build" unread > "$box/unread.log" 2>&1
+  test "$(readlink -f "$live")" = "$root/unread-${#broken}"
+  test -d "$root/stale-a" && test -d "$root/stale-b"
+  grep -q 'pruning stopped' "$box/unread.log"
+done
+printf 'recovery=/elsewhere\n' > "$root/.runtime-preservation.bak-20261205T000000Z"
+bash "$swap" "$live" unread-line "$box/build" unread > "$box/unread.log" 2>&1
+test -d "$root/stale-b"
+grep -q 'cannot read which release grid-scheduler ran before; refusing prune' "$box/unread.log"
+rm -f "$root"/.runtime-preservation.bak-*
+
 set +e
 bash "$swap" "$live" scheduler-old "$box/build" overwrite > "$box/retention-collision.log" 2>&1
 collision_rc=$?
