@@ -931,7 +931,15 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # cboe freq_h 24 -> 6 and its comment, so the VIX close is stored
         # before the next open. No SEC, FINRA, options-adapter, tick or
         # dispatch change. Needs reviewer acceptance like the prior pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','aefa8b073c083f02ff52b1a284d3d47d5389132dfa677c8e7e2ff95d4d79bc4c'),(SCHED,'\nimport calendar\n','302f214d2f3c163e8a4dd416c018dc495f4a08d4b40ce2a3355a9bc55b50f46f')]:
+        # SCHED re-pinned 302f214d -> 3bbce5a4 (2026-12-31,
+        # claude/yfinance-futures-window-20261231): new _retry_minutes() after
+        # _cooldown_minutes, used by _record_result and by the restart rebuild
+        # in place of the two inline options expressions. A PARTIAL yfinance
+        # run waits at most its own freq_h; options PARTIAL stays 30 min and
+        # every FAILED or TIMEOUT keeps the full backoff. No SEC, FINRA,
+        # options-adapter, tick, registry or dispatch change. Needs reviewer
+        # acceptance like the prior pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','aefa8b073c083f02ff52b1a284d3d47d5389132dfa677c8e7e2ff95d4d79bc4c'),(SCHED,'\nimport calendar\n','3bbce5a46a218baa62cf1e5cd3b01f8255721c92e83bc09bf297fa90a99957b2')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)
