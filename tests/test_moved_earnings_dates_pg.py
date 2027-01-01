@@ -1,7 +1,7 @@
-"""An earnings date the provider has replaced is no longer shown, on PostgreSQL.
+"""An earnings date the provider has replaced is no longer shown as the current one, on PostgreSQL.
 
 2027-01-01: UNH was listed for 2027-01-12 (last seen 12-21) and 2027-01-15 (seen 12-31), and every
-reader returned both. Skips without GRID_TEST_DB_URL (the "PostgreSQL tests" workflow sets it and
+upcoming reader returned both. Skips without GRID_TEST_DB_URL (the "PostgreSQL tests" workflow sets it and
 fails on a skip).
 """
 
@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import os
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
+import pandas as pd
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
@@ -77,7 +79,10 @@ COPY = {"est": None, "payload": None, "reported": True}
     ({"day": NEW - timedelta(days=21)}, {}, [NEW]),
     ({"day": NEW - timedelta(days=22)}, {}, [NEW - timedelta(days=22), NEW]),   # too far apart to be the same report
     ({"day": NEW + timedelta(days=22)}, {}, [NEW, NEW + timedelta(days=22)]),
-    ({}, {"seen": SEEN_OLD + timedelta(hours=2)}, [OLD, NEW]),             # one pull listed both
+    ({"day": NEW + timedelta(days=21)}, {}, [NEW]),
+    ({}, {"seen": SEEN_OLD + timedelta(hours=12)}, [OLD, NEW]),            # one pull's writes, even past midnight
+    ({}, {"seen": SEEN_OLD + timedelta(hours=12, seconds=1)}, [NEW]),
+    ({"seen": None}, {}, [OLD, NEW]),                                      # no pull time proves nothing
     ({"reported": True, "act": 4.2}, {}, [OLD, NEW]),                      # a report never disappears
     ({"act": 4.2}, {}, [OLD, NEW]),
     ({"reported": True}, {}, [OLD, NEW]),
@@ -110,12 +115,15 @@ def test_every_upcoming_reader_shows_only_the_current_date(engine, monkeypatch):
     _add(engine, old, now - timedelta(days=9))
     _add(engine, new, now - timedelta(hours=1))
 
+    ei._ensure_tables(engine)
     assert [r["earnings_date"] for r in cal.get_upcoming_earnings(engine)] == [new.isoformat()]
-    assert [r["earnings_date"] for r in cal.get_earnings_history(engine, "UNH")] == [new.isoformat()]
-    monkeypatch.setattr(ei, "_ensure_tables", lambda engine: None)
-    with engine.begin() as conn:
-        conn.execute(text("CREATE TABLE IF NOT EXISTS earnings_predictions (id TEXT, ticker TEXT, earnings_date DATE, "
-                          "predicted_direction TEXT, predicted_move_pct REAL, confidence REAL, verdict TEXT)"))
+    for name in ("_get_iv_data", "_get_sector_momentum", "_get_insider_signal", "_get_congressional_signal",
+                 "_store_prediction"):
+        monkeypatch.setattr(ei, name, lambda *a: None)
+    assert ei.predict_earnings_reaction(engine, "UNH")["earnings_date"] == new.isoformat()
+    asked = []
+    monkeypatch.setattr(ei, "predict_earnings_reaction", lambda engine, ticker: asked.append(ticker))
+    assert ei.run_earnings_cycle(engine)["predictions_generated"] == 1 and asked == ["UNH"]
     assert [r["earnings_date"] for r in ei.get_earnings_calendar(engine)] == [new.isoformat()]
     upcoming = [s for s in EarningsAdapter()._build_signals(engine, now) if "upcoming" in s.provenance]
     assert [s.metadata["report_date"] for s in upcoming] == [new.isoformat()]
@@ -126,9 +134,30 @@ def test_every_upcoming_reader_shows_only_the_current_date(engine, monkeypatch):
     assert proximity_score(engine, "UNH") == with_old               # the old date adds nothing
 
 
-def test_the_stored_row_stays(engine):
+def test_the_replaced_date_stays_in_the_history(engine):
     _add(engine, OLD, SEEN_OLD)
     _add(engine, NEW, SEEN_NEW)
-    _shown(engine)
-    with engine.connect() as conn:
-        assert conn.execute(text("SELECT count(*) FROM earnings_calendar")).scalar() == 2
+    assert _shown(engine) == [NEW]
+    assert [r["earnings_date"] for r in cal.get_earnings_history(engine, "UNH")] == [NEW.isoformat(), OLD.isoformat()]
+
+
+def test_a_date_only_one_half_of_a_pull_lists_comes_back_with_it(engine, monkeypatch):
+    """A pull asks .earnings_dates and .calendar separately, and either can fail."""
+    answer = {"Earnings Date": [NEW], "Revenue Average": 2e9}
+    frame = pd.DataFrame({"EPS Estimate": [4.0], "Reported EPS": [float("nan")], "Surprise(%)": [float("nan")]},
+                         index=pd.DatetimeIndex([pd.Timestamp(OLD, tz="America/New_York")]))
+    puller = cal.EarningsCalendarPuller.__new__(cal.EarningsCalendarPuller)
+    puller.engine, puller.source_id = engine, 1
+    monkeypatch.setattr(puller, "_store_raw_vintages", lambda *a: (0, 0))
+
+    def pull(calendar):
+        with engine.begin() as conn:                             # the last pull was a day ago
+            conn.execute(text("UPDATE earnings_calendar SET pull_timestamp = pull_timestamp - INTERVAL '1 day'"))
+        monkeypatch.setattr(cal, "yf", SimpleNamespace(Ticker=lambda t: SimpleNamespace(
+            earnings_dates=frame, calendar=calendar)))
+        assert puller.pull_ticker_earnings("UNH")["status"] == "SUCCESS"
+        return _shown(engine)
+
+    assert pull(answer) == [OLD, NEW]                            # one pull, two answers: both are shown
+    assert pull(None) == [OLD]
+    assert pull(answer) == [OLD, NEW]
