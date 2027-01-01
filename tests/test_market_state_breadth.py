@@ -388,6 +388,22 @@ def test_an_older_jump_moves_the_baseline_and_the_receipt_says_by_how_much(engin
     assert window["sessions_compared"] == window["sessions_with_value"] == int(panel["pct_above_50ma"].notna().sum())
 
 
+def test_the_estimate_difference_stops_at_the_given_session_and_counts_values_not_members() -> None:
+    d = SESSIONS[:5]
+    mine = pd.DataFrame({"pct_above_50ma": [None, 0.5, 0.5, 0.9, 0.2]}, index=d)
+    other = pd.DataFrame({"pct_above_50ma": [0.1, 0.5, None, 0.95, 0.9]}, index=d)
+    # d[0] has no recorded value, d[1] is equal (whatever the member counts), d[2] has no other value, d[3] differs;
+    # d[4] differs most but is after the cut.
+    assert M._estimate_difference(mine, other, d[3]) == {
+        "sessions_with_value": 3, "sessions_compared": 2, "sessions_without_other_value": 1,
+        "sessions_differing": 1, "first_differing_session": d[3].isoformat(),
+        "last_differing_session": d[3].isoformat(), "largest_abs_difference": 0.05,
+        "largest_difference_session": d[3].isoformat()}
+    assert M._estimate_difference(mine, other, d[4])["largest_abs_difference"] == 0.7
+    empty = M._estimate_difference(mine.iloc[:1], other, d[4])
+    assert empty["sessions_with_value"] == 0 and empty["largest_abs_difference"] == 0.0
+
+
 def test_two_real_crashes_do_not_erase_a_twenty_name_panel(engine, tmp_path):  # noqa: F811
     with engine.begin() as c:
         c.execute(text("INSERT INTO source_catalog (id, name) VALUES (:i, 'TIINGO')"), {"i": TIINGO})

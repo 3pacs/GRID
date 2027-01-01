@@ -561,9 +561,10 @@ class _Reads:
                                   "is an unrecorded split, that ticker is misread for up to 49 sessions; "
                                   "reported_session_with_jumps_also_removed shows breadth with those tickers left "
                                   "unobserved instead, and window_with_jumps_also_removed says how far the two "
-                                  "differ on the earlier sessions the baseline is drawn from. A recorded split "
-                                  "inside rows that already share one basis is removed all the same. Dividends "
-                                  "are not re-based.",
+                                  "differ on every session read that has a value, the reported one included: "
+                                  "more sessions than the baseline is drawn from. A recorded split inside rows "
+                                  "that already share one basis is removed all the same. Dividends are not "
+                                  "re-based.",
                 },
                 "latest_session": _breadth_row(panel),
                 "reported_session": _breadth_row(panel, reported) if reported is not None else None,
@@ -783,8 +784,9 @@ def _estimate_difference(panel: pd.DataFrame, other: pd.DataFrame, through: date
 
     The recorded value is standardized against its own earlier sessions, so a jump that is an unrecorded split
     moves the baseline as well as the reported session. ``sessions_without_other_value``: the other estimate has
-    no value there (too few members left observed), so nothing is compared. Differences are in share of members
-    (0.01 is one point)."""
+    no value there (too few members left observed), so nothing is compared. A session differs when the two values
+    differ: the same share from different member counts (10 of 20 and 9 of 18) is not counted. Differences are in
+    share of members (0.01 is one point)."""
     mine = panel["pct_above_50ma"].astype(float).dropna()
     mine = mine[[d <= through for d in mine.index]]
     theirs = other["pct_above_50ma"].astype(float).reindex(mine.index)
