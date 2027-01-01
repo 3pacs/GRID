@@ -64,6 +64,19 @@ case "$*" in
        [ "$(readlink -f "${TEST_RELEASE_ROOT%.releases}")" = "$TEST_RELEASE_ROOT/$TEST_POST_SWAP_SHOW_FAIL_LABEL" ]; then
       exit 42
     fi
+    # A short job whose process has ended by the time it is looked up, for as many
+    # readings after the swap as the file says. Then it is set to start elsewhere.
+    if [ -n "${TEST_ENDED_JOB:-}" ] &&
+       [ "$(readlink -f "${TEST_RELEASE_ROOT%.releases}")" = "$TEST_RELEASE_ROOT/$TEST_ENDED_JOB" ]; then
+      left="$(cat "$TEST_ENDED_JOB_READINGS")"
+      if [ "$left" -gt 0 ]; then
+        echo $((left - 1)) > "$TEST_ENDED_JOB_READINGS"
+        printf 'LoadState=loaded\nMainPID=%s\nWorkingDirectory=%s\nActiveState=active\nControlGroup=/realtime\nSubState=running\nType=oneshot\nRemainAfterExit=no\nExecMainPID=%s\n' "$TEST_ENDED_JOB_PID" "$TEST_REALTIME_WORKDIR" "$TEST_ENDED_JOB_PID"
+      else
+        printf 'LoadState=loaded\nMainPID=0\nWorkingDirectory=%s\nActiveState=inactive\nControlGroup=\nSubState=dead\nType=oneshot\nRemainAfterExit=no\nExecMainPID=%s\n' "$TEST_RELEASE_ROOT/newly-set" "$TEST_ENDED_JOB_PID"
+      fi
+      exit 0
+    fi
     printf 'LoadState=loaded\nMainPID=%s\nWorkingDirectory=%s\nActiveState=%s\nControlGroup=%s\nSubState=%s\nType=simple\nRemainAfterExit=no\nExecMainPID=%s\n' "$TEST_REALTIME_PID" "$TEST_REALTIME_WORKDIR" "$TEST_REALTIME_STATE" "$TEST_REALTIME_CGROUP" "${TEST_REALTIME_SUBSTATE-running}" "${TEST_REALTIME_EXEC_PID:-$TEST_REALTIME_PID}" ;;
   'show --property=LoadState,MainPID,WorkingDirectory,ActiveState,ControlGroup,SubState,Type,RemainAfterExit,ExecMainPID -- grid-db.service')
     printf 'LoadState=loaded\nMainPID=0\nWorkingDirectory=\nActiveState=active\nControlGroup=\nSubState=%s\nType=%s\nRemainAfterExit=%s\nExecMainPID=0\n' "${TEST_DB_SUBSTATE-exited}" "${TEST_DB_TYPE-oneshot}" "${TEST_DB_REMAIN-yes}" ;;
@@ -425,6 +438,35 @@ test "$(cat "$box/archive/stale-b/files/outputs/clash.txt")" = other
 grep -qx "keeping $root/stale-b: what only it holds could not be saved" "$box/save.log"
 if grep -q 'pruning stopped' "$box/save.log"; then cat "$box/save.log" >&2; exit 1; fi
 rm -rf "$root/stale-b"
+
+# A job that ends while the services are being read doesn't stop the clean-up:
+# the reading is taken again, and a release that only the new one finds stays
+# too. After four readings that fail, nothing is deleted.
+sleep 0 &
+ended_job_pid=$!
+wait "$ended_job_pid"
+export TEST_ENDED_JOB_PID="$ended_job_pid" TEST_ENDED_JOB_READINGS="$box/ended-job-readings"
+echo 3 > "$TEST_ENDED_JOB_READINGS"
+stale_releases
+mkdir "$root/newly-set"
+touch -d '2018-01-01 UTC' "$root/newly-set"
+TEST_ENDED_JOB=ended-job bash "$swap" "$live" ended-job "$box/build" ended > "$box/ended-job.log" 2>&1
+test "$(cat "$TEST_ENDED_JOB_READINGS")" = 0
+test ! -e "$root/stale-a"
+test ! -e "$root/stale-b"
+test -d "$root/newly-set"
+test -d "$root/scheduler-old"
+test -d "$root/recovery-old"
+if grep -q 'pruning stopped' "$box/ended-job.log"; then cat "$box/ended-job.log" >&2; exit 1; fi
+echo 4 > "$TEST_ENDED_JOB_READINGS"
+stale_releases
+TEST_ENDED_JOB=ended-jobs bash "$swap" "$live" ended-jobs "$box/build" ended > "$box/ended-jobs.log" 2>&1
+test "$(cat "$TEST_ENDED_JOB_READINGS")" = 0
+test -d "$root/stale-a"
+test -d "$root/stale-b"
+grep -q 'unverifiable main process identity for grid-realtime.service' "$box/ended-jobs.log"
+grep -q 'pruning stopped' "$box/ended-jobs.log"
+rm -rf "$root/stale-a" "$root/stale-b" "$root/newly-set"
 
 # Post-swap churn cannot turn success into a failed workflow build step. No
 # deletion occurs, the new pointer/marker remain, and activation may continue.
