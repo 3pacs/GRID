@@ -1,0 +1,5 @@
+- 2027-01-01 claude, branch `claude/cleanup-short-jobs-20270101`, base origin/main 31f5a4875. Pull request #2040, follows #1969. Nothing on the server touched by hand.
+  - Defect: the clean-up in deploy run 53118902159 stopped with 24 of 62 unused releases left. `grid-backtest-producer.service`, a short timer job, ended between two steps of one service reading, and a reading that doesn't add up stops the clean-up for good.
+  - Change, `scripts/deploy_release_swap.sh`: inside the clean-up loop a failed reading is thrown away and taken again, up to four times, one second apart. Only a complete one counts. After four failures nothing more is deleted, as before. The readings before the swap are unchanged.
+  - Verified: new cases in `tests/deploy/test_runtime_preservation.sh` (gone for three readings, gone for four, a release only the last reading finds). Each part fails its test when taken out. `test_deploy_release_swap.sh` 74 of 74.
+  - Left: review, CI, the merge coordinator's OK and the owner's word. It deploys when it merges, and that deploy also clears the releases unused by then.
