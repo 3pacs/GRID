@@ -192,5 +192,20 @@ EARNINGS_CALENDAR_COPY_SQL = (
     "AND ec.revenue_estimate IS NULL AND ec.revenue_actual IS NULL AND ec.raw_payload IS NULL)"
 )
 
-#: Append to a reader's WHERE clause: drops those copies.
-EARNINGS_CALENDAR_REAL_ROW_SQL = " AND NOT " + EARNINGS_CALENDAR_COPY_SQL + " "
+#: Whether the provider has replaced ``ec``'s date. A pull refreshes every date the provider
+#: still lists, so an unreported date that missed a later pull, with another date near it that
+#: did not, has moved. In production (2027-01-01) the replacement was at most 16 days away in
+#: 152 of 158 cases; the next nearest was 91 days, another quarter's report.
+EARNINGS_CALENDAR_MOVED_SQL = (
+    "(ec.reported IS NOT TRUE AND ec.eps_actual IS NULL AND ec.revenue_actual IS NULL AND EXISTS ("
+    "SELECT 1 FROM earnings_calendar n WHERE n.ticker = ec.ticker "
+    "AND n.earnings_date <> ec.earnings_date "
+    "AND n.earnings_date BETWEEN ec.earnings_date - 21 AND ec.earnings_date + 21 "
+    "AND CAST(n.pull_timestamp AS DATE) > CAST(ec.pull_timestamp AS DATE) "
+    "AND NOT " + EARNINGS_CALENDAR_COPY_SQL.replace("ec.", "n.") + "))"
+)
+
+#: Append to a reader's WHERE clause: drops those copies and replaced dates.
+EARNINGS_CALENDAR_REAL_ROW_SQL = (
+    " AND NOT " + EARNINGS_CALENDAR_COPY_SQL + " AND NOT " + EARNINGS_CALENDAR_MOVED_SQL + " "
+)
