@@ -444,6 +444,7 @@ class EarningsCalendarPuller(BasePuller):
                     if earn_date_raw:
                         # Can be a list of dates
                         dates = earn_date_raw if isinstance(earn_date_raw, list) else [earn_date_raw]
+                        dates = list({str(d)[:10]: d for d in dates}.values())    # one entry per day
                         for d in dates:
                             try:
                                 ed = d.date() if hasattr(d, "date") else d
@@ -475,8 +476,11 @@ class EarningsCalendarPuller(BasePuller):
                                             "payload": json.dumps({"source": "yfinance_calendar",
                                                                    "earnings_date": str(ed)}),
                                         })
+                                    # Counted only once the transaction has committed.
+                                    result["calendar_rows_upserted"] += 1
                             except Exception as exc:
                                 log.warning("Earnings estimate upsert failed for {t}: {e}", t=ticker, e=exc)
+                                result["errors"].append(f"calendar date not stored: {exc}")
             except Exception as e:
                 log.debug("No calendar for {t}: {e}", t=ticker, e=str(e))
 

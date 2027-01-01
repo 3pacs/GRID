@@ -454,19 +454,61 @@ def test_a_provider_date_on_a_copy_replaces_the_copys_flag(monkeypatch, stored, 
         assert payload == '{"first": 1}'
 
 
-@pytest.mark.parametrize("dates, stored", [([DAY], 1), (DAY, 1), ([DAY, date(2027, 1, 4)], 0), ([], 0)])
-def test_a_single_date_without_an_estimate_is_stored_and_a_window_is_not(monkeypatch, dates, stored):
+WINDOW = [DAY, date(2027, 1, 4)]
+
+
+def _calendar_only(monkeypatch, engine, answer):
+    monkeypatch.setattr(ec, "yf", types.SimpleNamespace(Ticker=lambda t: types.SimpleNamespace(
+        earnings_dates=None, calendar=answer)))
+    return _puller(engine)
+
+
+@pytest.mark.parametrize("dates, revenue, stored", [
+    ([DAY], None, 1), (DAY, None, 1), ([DAY, DAY], None, 1), (WINDOW, None, 0), ([], None, 0),
+    ([DAY], 2e9, 1), (WINDOW, 2e9, 2),
+])
+def test_a_single_date_without_an_estimate_is_stored_and_a_window_is_not(monkeypatch, dates, revenue, stored):
     from sqlalchemy import text
 
     engine = _stored_calendar("SELECT 1")
-    monkeypatch.setattr(ec, "yf", types.SimpleNamespace(Ticker=lambda t: types.SimpleNamespace(
-        earnings_dates=None, calendar={"Earnings Date": dates})))
-    puller = _puller(engine)
-    puller.pull_ticker_earnings("NVDA")
-    puller.pull_ticker_earnings("NVDA")                          # a second pull adds nothing
+    puller = _calendar_only(monkeypatch, engine, {"Earnings Date": dates, "Revenue Average": revenue})
+    for _ in range(2):                                           # a second pull refreshes, and adds no row
+        res = puller.pull_ticker_earnings("NVDA")
+        assert (res["status"], res["errors"], res["raw_series_inserted"]) == ("SUCCESS", [], 0)
+        assert res["rows_inserted"] == res["calendar_rows_upserted"] == stored
+        assert _classify_outcome([res])[0] == ("SUCCESS" if stored else "NO_NEW_DATA")
     with engine.connect() as conn:
         rows = conn.execute(text("SELECT reported, eps_estimate, revenue_estimate, raw_payload "
                                  "FROM earnings_calendar")).fetchall()
     assert len(rows) == stored
     for reported, eps, rev, payload in rows:
-        assert not reported and eps is None and rev is None and "yfinance_calendar" in str(payload)
+        assert not reported and eps is None and rev == revenue and "yfinance_calendar" in str(payload)
+
+
+def test_a_date_without_an_estimate_keeps_the_stored_one(monkeypatch):
+    from sqlalchemy import text
+
+    engine = _stored_calendar("SELECT 1")
+    _calendar_only(monkeypatch, engine, {"Earnings Date": [DAY], "Revenue Average": 2e9}).pull_ticker_earnings("NVDA")
+    _calendar_only(monkeypatch, engine, {"Earnings Date": [DAY]}).pull_ticker_earnings("NVDA")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT revenue_estimate FROM earnings_calendar")).scalars().all() == [2e9]
+
+
+def test_eps_rows_and_the_calendar_date_are_both_counted(monkeypatch):
+    engine = _stored_calendar("SELECT 1")
+    monkeypatch.setattr(ec, "yf", types.SimpleNamespace(Ticker=lambda t: types.SimpleNamespace(
+        earnings_dates=_frame([("2026-09-30T21:00:00Z", 1.0, 1.2, NAN)]), calendar={"Earnings Date": [DAY]})))
+    puller = _puller(engine)
+    monkeypatch.setattr(puller, "_store_raw_vintages", lambda *a: (0, 0))
+    assert puller.pull_ticker_earnings("NVDA")["calendar_rows_upserted"] == 2
+
+
+def test_a_failed_calendar_write_is_not_counted(monkeypatch):
+    from sqlalchemy import text
+
+    engine = _stored_calendar("SELECT 1")
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE earnings_calendar"))
+    res = _calendar_only(monkeypatch, engine, {"Earnings Date": [DAY]}).pull_ticker_earnings("NVDA")
+    assert res["rows_inserted"] == 0 and len(res["errors"]) == 1

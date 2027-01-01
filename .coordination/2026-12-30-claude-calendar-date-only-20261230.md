@@ -1,5 +1,6 @@
 - 2026-12-30 claude, branch `claude/calendar-date-only-20261230`, built on #2027, which merged as 1a6e40ea; current with main 31f5a487. GRID #1960. The case both reviews of #2027 left open. No migration.
   - `ingestion/altdata/earnings_calendar.py`: a provider date seen only in Yahoo's `.calendar`, with no revenue estimate, was dropped. It is now stored as an unreported date with empty figures and a `raw_payload` naming its source, and it replaces an old fiscal-period copy on that day.
   - Two dates are Yahoo's estimated window, so without a revenue estimate they are still not stored. With one, both dates are stored as before.
-  - Verified 2027-01-01 on main 31f5a487: every test file naming the calendar, the catalyst reader or the transcript plan, 624 passed and 6 skipped on PostgreSQL 15, 636 and 6 on 14 (with the coordination tests). No provider call was made.
-  - Left: an independent review, then the merge queue.
+  - After the reviews of 1e2dad21: each stored `.calendar` date is counted after its commit, a failed write is listed in the run's `errors`, and the same day given twice counts as one date.
+  - Verified 2027-01-01 on main 31f5a487: every related test file and the fast guards, 1,176 passed, 6 skipped, 2 expected failures, on PostgreSQL 14 and 15. No provider call was made.
+  - Left: a review of the new head, then the merge queue, after #2044.
