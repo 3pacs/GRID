@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import text  # noqa: E402
 
 from analysis.spy_vol_panel import (  # noqa: E402
-    INPUTS_SCHEMA, SYMBOL, build_panel, canonical, capture_problem, select_capture,
+    INPUTS_SCHEMA, SYMBOL, build_panel, canonical, capture_problem, long_expiries_of, select_capture,
 )
 from ingestion.market_calendar import LIVE_XNYS, SessionManifest  # noqa: E402
 from store.observations import read_splits, read_window_known_at  # noqa: E402
@@ -40,7 +40,8 @@ STATEMENT_TIMEOUT = "60s"
 
 _BATCHES = (
     "SELECT b.capture_batch_id, b.ticker, b.snap_date, b.capture_ordinal, b.capture_started_at, b.capture_completed_at,"
-    " b.registered_at, b.row_count, b.spot_price, b.provider_regular_market_at, b.spot_provider, b.backfilled FROM "
+    " b.registered_at, b.row_count, b.spot_price, b.provider_regular_market_at, b.spot_provider, b.backfilled,"
+    " b.capture_source, b.clock_metadata ->> 'companion_of' AS companion_of FROM "
     + VISIBLE_CAPTURE_BATCH_DAYS
     + " b WHERE b.ticker = :ticker AND b.snap_date BETWEEN :start AND :end AND b.registered_at <= :as_of"
     " ORDER BY b.snap_date, b.capture_ordinal"
@@ -84,9 +85,17 @@ def _rate_held(conn: Any, registered_at: str) -> dict[str, Any] | None:
             "received_at": _iso(newest.pull_timestamp)}
 
 
+def _contracts(conn: Any, day: date, batch: str, include_schwab: bool) -> list[dict[str, Any]]:
+    rows = conn.execute(visible_sql(_CONTRACTS, include_schwab), {"ticker": SYMBOL, "day": day, "batch": batch}).mappings()
+    return [{"batch_id": c["capture_batch_id"], "expiry": c["expiry"].isoformat(), "right": c["opt_type"],
+             "strike": c["strike"], "bid": c["bid"], "ask": c["ask"], "open_interest": c["open_interest"],
+             "quote_at": _quote_at(c["quote_ms"])} for c in rows]
+
+
 def read_inputs(conn: Any, start: date, end: date, as_of: datetime, calendar: Any, *,
                 include_schwab: bool = False) -> dict[str, Any]:
-    """Every input of the panel as GRID held it at ``as_of``. Contracts are read only for the capture each session uses."""
+    """Every input of the panel as GRID held it at ``as_of``. Contracts are read only for the capture each session uses and
+    for the longer expiry stored beside it."""
     captures = []
     by_day: dict[date, list[dict[str, Any]]] = {}
     batches = conn.execute(visible_sql(_BATCHES, include_schwab),
@@ -97,17 +106,14 @@ def read_inputs(conn: Any, start: date, end: date, as_of: datetime, calendar: An
             "ordinal": int(b["capture_ordinal"]), "started_at": _iso(b["capture_started_at"]),
             "completed_at": _iso(b["capture_completed_at"]), "registered_at": _iso(b["registered_at"]),
             "row_count": b["row_count"], "spot": b["spot_price"], "spot_at": _iso(b["provider_regular_market_at"]),
-            "provider": b["spot_provider"], "backfilled": b["backfilled"], "rate": None, "contracts": []})
+            "provider": b["spot_provider"], "backfilled": b["backfilled"],
+            "source": b["capture_source"], "companion_of": b["companion_of"], "rate": None, "contracts": []})
     for day, held in by_day.items():
         session = calendar.for_date(day)
         chosen = select_capture(held, session.closes) if session is not None else None
         if chosen is not None:
-            chosen["contracts"] = [
-                {"batch_id": c["capture_batch_id"], "expiry": c["expiry"].isoformat(), "right": c["opt_type"],
-                 "strike": c["strike"], "bid": c["bid"], "ask": c["ask"], "open_interest": c["open_interest"],
-                 "quote_at": _quote_at(c["quote_ms"])}
-                for c in conn.execute(visible_sql(_CONTRACTS, include_schwab),
-                                      {"ticker": SYMBOL, "day": day, "batch": chosen["batch_id"]}).mappings()]
+            for used in (chosen, *long_expiries_of(chosen, held)):
+                used["contracts"] = _contracts(conn, day, used["batch_id"], include_schwab)
             if capture_problem(chosen, session.closes, as_of) is None:
                 chosen["rate"] = _rate_held(conn, chosen["registered_at"])
         captures.extend(held)

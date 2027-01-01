@@ -63,6 +63,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from ingestion.base import BasePuller, _http_status_from_exc, retry_on_failure
+from ingestion.market_calendar import is_market_open
 
 # CBOE index download URLs and feature mappings. Keys are raw_series ids.
 CBOE_INDICES: dict[str, dict[str, str]] = {
@@ -112,11 +113,12 @@ PUT_CALL_PAGE_SERIES: dict[str, tuple[str, str]] = {
     PUT_CALL_SERIES_ID: (PUT_CALL_RATIO_NAME, "SUM OF ALL PRODUCTS"),
     EQUITY_PUT_CALL_SERIES_ID: (EQUITY_PUT_CALL_RATIO_NAME, "EQUITY OPTIONS"),
 }
-# Calendar days looked back on a scheduled run. Only missing weekdays are
-# requested, so a normal run asks for one or two pages.
+# Calendar days looked back on a scheduled run. Only missing trading
+# days are requested, so a normal run asks for one or two pages.
 PUT_CALL_DEFAULT_LOOKBACK_DAYS: int = 10
 # If at least this many dates were requested and every one was refused, the
-# CDN is blocking us rather than describing holidays: FAILED, not SUCCESS.
+# CDN is blocking us rather than waiting to publish: FAILED, not SUCCESS.
+# Closed days have no page, so they are never requested and can't count here.
 PUT_CALL_ALL_REFUSED_MIN: int = 3
 _PUT_CALL_DELAY: float = 0.3
 # One put/call writer at a time (Codex review 6029448579). The insert
@@ -129,6 +131,10 @@ _PUT_CALL_DELAY: float = 0.3
 PUT_CALL_WRITER_LOCK_KEY: str = "ingestion.altdata.cboe_indices.put_call_pages"
 _PUT_CALL_WRITER_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 _PUT_CALL_LOCK_TIMEOUT = text("SET LOCAL lock_timeout = '60s'")
+# The index files have the same race: grid-hermes and grid-scheduler both call
+# pull_index. One lock per series, taken the same way before the stored dates
+# are read.
+INDEX_WRITER_LOCK_PREFIX: str = "ingestion.altdata.cboe_indices.index:"
 
 _HEADERS: dict[str, str] = {
     # CBOE's CDN returns 403 for generic bot User-Agents. A mainstream
@@ -266,7 +272,7 @@ class CBOEIndicesPuller(BasePuller):
     def pull_put_call_ratio(self, days_back: int | None = None) -> list[dict[str, Any]]:
         """Store the total and equity put/call ratios for recent trading days.
 
-        A weekday in the window is requested when any series in
+        A trading day in the window is requested when any series in
         PUT_CALL_PAGE_SERIES lacks it, once for all of them; each series
         stores only the dates it lacks. obs_date is the session date in the
         page URL. Three steps, so no transaction is open while pages are
@@ -299,7 +305,7 @@ class CBOEIndicesPuller(BasePuller):
             day = start
             while day <= end:
                 missing = [sid for sid in series if day not in existing[sid]]
-                if day.weekday() < 5 and missing:
+                if is_market_open(day) and missing:
                     url = PUT_CALL_URL.format(day=day.isoformat())
                     pages_requested += 1
                     page = self._download_json(url)
@@ -517,6 +523,9 @@ class CBOEIndicesPuller(BasePuller):
                 start_date = max(start_date, cutoff)
 
             with self.engine.begin() as conn:
+                # After the download, so no transaction waits on the network.
+                conn.execute(_PUT_CALL_LOCK_TIMEOUT)
+                conn.execute(_PUT_CALL_WRITER_LOCK, {"key": INDEX_WRITER_LOCK_PREFIX + feature_name})
                 # One set lookup for the whole window. The previous per-row
                 # ``_row_exists`` check only looked back one hour, so every
                 # daily run re-inserted the full CSV history (vvix: 553,970

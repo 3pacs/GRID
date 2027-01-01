@@ -29,6 +29,8 @@ The deploy step never passes `--verbose`: unit contents must not land in CI logs
   (materialization plan slice G7). See the section at the end.
 * `grid-hypothesis-forward-log.{service,timer}`: the S10 hypothesis-loop
   forward log's daily run. See its section below.
+* `grid-net-call-record.{service,timer}`: the net-call paper record. See its
+  section below.
 
 ## `grid-goal-worker@.service`
 
@@ -476,6 +478,33 @@ Stop / roll back: `sudo systemctl disable --now grid-hypothesis-forward-log.time
 Never delete `/data/grid/paper_log/hypothesis_forward_v1/hypothesis_forward_v1.jsonl`
 — it is the permanent, append-only research record; archive it first if
 v1 is ever abandoned (see the pre-registration's Integrity section).
+
+## `grid-net-call-record.{service,timer}` (templates, not installed)
+
+Logs GRID's one net call a day on SPY and QQQ before the close it is judged
+from, and judges them once after 250 sessions (`scripts/net_call_record.py`;
+rules: `docs/paper_log/net-call-record-v1-preregistration.md`). It reads the
+database on a read-only connection and appends to one hash-chained file under
+`/data/grid/paper_log/net_call_record_v1/`. It makes no order and writes no
+table. The file is the owner's private view: nothing may serve it.
+
+Runs in the window from 30 to 10 minutes before the close (12:31 to 12:41 on
+half days) and at 21:30 New York for results, Monday to Friday. Install,
+opening and stop steps are in the service template's header, and all of them
+wait for the owner's yes. `status` exits 1 when the job has stopped.
+
+The code the record rests on (`pinned` and `pinned_code` in
+`docs/paper_log/net-call-record-v1.json`) must not change while the record is
+open: the job refuses to run until it is put back. Changed rules
+are a version 2 with its own file. Never delete the record.
+
+`grid-net-call-record-anchor-copy.{service,timer}` copies the record's anchor
+file (counts and hashes, no call) to `05-GRID/Paper-Log/net-call-record/` in the
+owner's vault every Friday evening, and again on Saturday and Sunday in case
+Friday's failed. `scripts/net_call_record_anchor_copy.sh` uses the E2 job's checks
+(`scripts/e2_witness_sync.sh`) in its own clone,
+`/home/grid/dev/obsidian-vault-netcallwitness`, then checks the record against
+the copy on GitHub and fails when the record has stopped.
 
 ## `grid-e2-scoreboard.{service,timer}`
 

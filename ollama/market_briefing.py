@@ -1263,7 +1263,10 @@ class MarketBriefingEngine:
                         {"fids": feature_ids, "as_of_date": as_of_date},
                     ).fetchall()
 
+                from store.options_age import is_aged_out_option_feature
+
                 snapshot["features"] = {}
+                aged_out = 0
                 for row in feature_rows:
                     obs_d, _, _ = self._parse_utc_clock(row[2])
                     if obs_d is None or obs_d > as_of_date:
@@ -1272,7 +1275,14 @@ class MarketBriefingEngine:
                             name=row[0], d=row[2], asof=as_of_date,
                         )
                         continue
+                    # The model's input, the data summary and the saved snapshot all
+                    # read this dict, so an old options figure is left out here.
+                    if is_aged_out_option_feature(row[0], obs_d, as_of_date):
+                        aged_out += 1
+                        continue
                     snapshot["features"][row[0]] = {"value": round(row[1], 4), "date": str(row[2])}
+                if aged_out:
+                    log.info("Market briefing left out {n} options features older than the age limit", n=aged_out)
 
                 # SPY put/call ratio — explicit lookup so the briefing writer
                 # has a real number to cite. On 2026-09-23 the LLM published

@@ -1,0 +1,39 @@
+# TEMPLATE — NOT INSTALLED, DISABLED BY DEFAULT. The operator installs it; nothing in a deploy does.
+# Net-call paper record, version 1 (scripts/net_call_record.py). Rules, fixed before the first entry:
+# docs/paper_log/net-call-record-v1-preregistration.md
+# Reads the database on a read-only connection and appends to one hash-chained file under LOG_DIR. It writes no table and
+# makes no order, on paper or for real. The file is the owner's private view (UMask 0077); nothing may serve it.
+# Install (on grid-svr), only after the owner's yes, as the grid user where shown:
+#   1. See what it would have logged lately (read only, writes nothing, shows no result):
+#        cd /data/grid_v4/grid_release && /data/grid_v4/grid_venv-314/bin/python -B -m scripts.net_call_record check
+#   2. sudo cp deploy/systemd/grid-net-call-record.service.template /etc/systemd/system/grid-net-call-record.service
+#      sudo cp deploy/systemd/grid-net-call-record.timer.template   /etc/systemd/system/grid-net-call-record.timer
+#      sudo systemctl daemon-reload
+#   3. Copies of the anchor file (counts and hashes, no call) go to the owner's Obsidian vault every week: the owner's choice of
+#      2026-12-30. Install that job first, but leave its timer off: grid-net-call-record-anchor-copy.service.template.
+#   4. Open the record, once. The next session whose cutoff is still ahead is its first:
+#        /data/grid_v4/grid_venv-314/bin/python -B -m scripts.net_call_record open --log-dir /data/grid/paper_log/net_call_record_v1 \
+#          --anchor-copies "3pacs/obsidian-vault:05-GRID/Paper-Log/net-call-record/net_call_record_v1.anchors.jsonl, every 7 days"
+#   5. sudo systemctl enable --now grid-net-call-record.timer
+#   6. Make the first copy and turn on the weekly one:
+#        sudo systemctl start grid-net-call-record-anchor-copy.service
+#        sudo systemctl enable --now grid-net-call-record-anchor-copy.timer
+#      That job also fails, and says so on the agent hub, when `status` finds a session nobody dealt with.
+# Stop: sudo systemctl disable --now grid-net-call-record.timer grid-net-call-record-anchor-copy.timer. Never delete the file: it is the permanent record.
+[Unit]
+Description=GRID net-call paper record (read-only database, no orders)
+After=network.target postgresql.service
+
+[Service]
+Type=oneshot
+User=grid
+WorkingDirectory=/data/grid_v4/grid_release
+EnvironmentFile=/home/grid/grid_v4/grid_repo/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=GRID_PYTHON_RUNTIME=3.14
+UMask=0077
+ExecStart=/usr/bin/flock -n /tmp/grid-net-call-record.lock /data/grid_v4/grid_venv-314/bin/python -B -m scripts.net_call_record run --log-dir /data/grid/paper_log/net_call_record_v1
+TimeoutStartSec=5min
+Nice=10
+StandardOutput=journal
+StandardError=journal

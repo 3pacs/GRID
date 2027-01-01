@@ -34,8 +34,8 @@
 # touched at all.
 #
 # One previous release is kept (<live_path>.releases/<previous label>) for
-# manual inspection or a manual rollback; older ones are pruned, for now only
-# those on deploy/release-prune-approved.txt (PRUNE_ONLY_APPROVED). After every
+# manual inspection or a manual rollback; older ones are pruned, after
+# release_save_unique.py saved what only they hold. After every
 # successful swap the release that WAS live is recorded at
 # <live_path>.releases/.previous-release (one absolute path, plain text) so
 # scripts/deploy_release_rollback.sh can repoint <live_path> back at it
@@ -207,6 +207,10 @@ fi
 PRESERVATION_FILE="${RELEASES_DIR}/.runtime-preservation"
 RETENTION_FILE="${RELEASES_DIR}/.runtime-retention"
 retained_release_dir=""
+previous_scheduler_dir=""
+previous_scheduler_unknown=0
+# Never taken from the environment: only the sandbox check below may set it.
+test_only_skip_preservation=0
 if [ -n "${GRID_DEPLOY_TEST_SANDBOX:-}" ]; then
   # Legacy filesystem failure-injection tests predate this production gate.
   # The escape hatch is confined to their temporary sandbox, never the live
@@ -221,6 +225,41 @@ if [ -n "${GRID_DEPLOY_TEST_SANDBOX:-}" ]; then
     *) echo "test sandbox does not contain live path" >&2; exit 2 ;;
   esac
 fi
+# Sets previous_scheduler_dir, or leaves it empty when no other release that a
+# backup names is left. Fails on the first backup that isn't exactly the record
+# the activation writes. Runs inside `if`, where errexit is off, so each step
+# that can fail says so.
+find_previous_scheduler() {
+  local backups backup dir keys now
+  local -a fields
+  backups="$(find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -name '.runtime-preservation.bak-*' | sort -r)" || return 1
+  while IFS= read -r backup; do
+    [ -n "$backup" ] || continue
+    [ -f "$backup" ] && [ ! -L "$backup" ] || return 1
+    mapfile -t fields < "$backup" || return 1
+    [ "${#fields[@]}" -eq 6 ] || return 1
+    keys="$(printf '%s ' "${fields[@]%%=*}")"
+    [ "$keys" = 'scheduler recovery scheduler_sha scheduler_tree recovery_sha recovery_tree ' ] || return 1
+    # Byte for byte, so a NUL or a cut last line can't hide in what was parsed.
+    cmp -s "$backup" <(printf '%s\n' "${fields[@]}") || return 1
+    for keys in "${fields[@]:2}"; do
+      [[ "${keys#*=}" =~ ^[0-9a-f]{40}$ ]] || return 1
+    done
+    dir="${fields[0]#scheduler=}"
+    [ "$(dirname -- "$dir")" = "$releases_root" ] && [ "$(realpath -m -- "$dir")" = "$dir" ] || return 1
+    [ "$dir" != "$scheduler_dir" ] && [ -e "$dir" ] || continue
+    [ -d "$dir" ] || return 1
+    previous_scheduler_dir="$dir"
+    now="$(git -C "$dir" rev-parse HEAD 'HEAD^{tree}' 2>/dev/null | paste -sd' ')"
+    if [ "$now" = "${fields[2]#*=} ${fields[3]#*=}" ]; then
+      echo "keeping $dir: grid-scheduler ran it before the current one" >&2
+    else
+      echo "keeping $dir: grid-scheduler ran it before the current one, but its commit is no longer the recorded one" >&2
+    fi
+    return 0
+  done <<< "$backups"
+}
+
 if [ "${test_only_skip_preservation:-0}" != 1 ]; then
   if [ ! -f "$PRESERVATION_FILE" ] || [ -L "$PRESERVATION_FILE" ]; then
     echo "runtime preservation record missing or linked: $PRESERVATION_FILE; bootstrap before any swap" >&2
@@ -320,6 +359,18 @@ if [ "${test_only_skip_preservation:-0}" != 1 ]; then
       exit 5
     fi
     verify_preserved_checkout rollback "$retained_release_dir" "$retained_release_sha" "$retained_release_tree"
+  fi
+
+  # The release grid-scheduler ran before its last activation is the way back if
+  # the new one fails. deploy_refresh_runtime_preservation.sh backs up the record
+  # at every activation, so the newest backup that names another release still on
+  # disk is that release, and the next activation moves this on by itself. It is
+  # kept as it is; nothing here says that it still fits the database. A backup
+  # that can't be trusted doesn't block a deploy, but then nothing is deleted.
+  if ! find_previous_scheduler; then
+    previous_scheduler_dir=""
+    previous_scheduler_unknown=1
+    echo "::warning::cannot tell which release grid-scheduler ran before; no old release will be deleted" >&2
   fi
 fi
 
@@ -435,8 +486,8 @@ protect_runtime_cgroup() {
 # environment entry that names the release root. Anything else, and any query
 # that fails, keeps the old answer: ambiguous.
 UNIT_TEMPLATE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/deploy/systemd"
-PRUNE_LIST="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/deploy/release-prune-approved.txt"
-PRUNE_ONLY_APPROVED=1
+SAVE_UNIQUE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/release_save_unique.py"
+RELEASE_ARCHIVE_DIR=/data/grid/outputs/archive-old-releases
 watcher_restart_gap_is_known() {
   local unit="$1" workdir="$2" template expected loaded line starts=0
   case "$unit" in
@@ -617,6 +668,7 @@ if [ -e "$CANDIDATE_DIR" ]; then
   if [ "${test_only_skip_preservation:-0}" != 1 ] &&
      { [ "$CANDIDATE_DIR" = "$scheduler_dir" ] || [ "$CANDIDATE_DIR" = "$recovery_dir" ] ||
        [ "$CANDIDATE_DIR" = "$retained_release_dir" ] ||
+       [ "$CANDIDATE_DIR" = "$previous_scheduler_dir" ] || [ "$previous_scheduler_unknown" = 1 ] ||
        [ "${runtime_release_dirs[$CANDIDATE_DIR]:-0}" = 1 ]; }; then
     echo "candidate label names a protected runtime directory" >&2
     exit 5
@@ -701,34 +753,9 @@ if [ -n "$previous_target" ]; then
     exit 5
   fi
   mapfile -t all_releases <<< "$release_inventory"
-  # The owner approved one exact list of releases to delete (path, commit and
-  # tree). With PRUNE_ONLY_APPROVED=1 nothing else is ever deleted here, also when
-  # none of the list is left, and a listed release goes only while its checkout
-  # still is that commit and tree with no edited tracked file. A list that is
-  # missing, linked, empty, malformed or names a release twice deletes nothing.
-  # Clearing other unused releases again is a separate, reviewed change to 0.
-  declare -A approved_tree=()
-  only_approved="$PRUNE_ONLY_APPROVED"
-  # The older filesystem tests have no real releases to list.
-  [ "${test_only_skip_preservation:-0}" != 1 ] || only_approved=0
-  if [ "$only_approved" != 0 ]; then
-    if [ ! -f "$PRUNE_LIST" ] || [ -L "$PRUNE_LIST" ]; then
-      echo 'approved prune list missing or linked; refusing prune' >&2
-      exit 5
-    fi
-    while read -r sha tree extra || [ -n "$sha" ]; do
-      [[ "$sha" != '' && "$sha" != '#'* ]] || continue
-      if [[ ! "$sha $tree" =~ ^[0-9a-f]{40}\ [0-9a-f]{40}$ ]] || [ -n "$extra" ] ||
-         [ -n "${approved_tree["$RELEASES_DIR/$sha"]:-}" ]; then
-        echo 'approved prune list malformed or repeats a release; refusing prune' >&2
-        exit 5
-      fi
-      approved_tree["$RELEASES_DIR/$sha"]="$tree"
-    done < "$PRUNE_LIST"
-    if [ "${#approved_tree[@]}" = 0 ]; then
-      echo 'approved prune list empty; refusing prune' >&2
-      exit 5
-    fi
+  if [ "$previous_scheduler_unknown" = 1 ]; then
+    echo 'cannot tell which release grid-scheduler ran before; refusing prune' >&2
+    exit 5
   fi
   kept=0
   for rel in "${all_releases[@]}"; do
@@ -740,23 +767,25 @@ if [ -n "$previous_target" ]; then
        { [ "${test_only_skip_preservation:-0}" != 1 ] &&
          { [ "$rel" = "$scheduler_dir" ] || [ "$rel" = "$recovery_dir" ] ||
            [ "$rel" = "$retained_release_dir" ] ||
+           [ "$rel" = "$previous_scheduler_dir" ] ||
            [ "${runtime_release_dirs[$rel]:-0}" = 1 ]; }; }; then
       kept=$((kept + 1))
       continue
     fi
-    if [ "$only_approved" != 0 ]; then
-      if [ -z "${approved_tree[$rel]:-}" ]; then
-        echo "keeping $rel: not on the approved prune list" >&2
-        kept=$((kept + 1))
-        continue
-      fi
-      if ! (verify_preserved_checkout "approved prune" "$rel" "${rel##*/}" "${approved_tree[$rel]}"); then
-        echo "keeping $rel: not the release that was approved" >&2
-        kept=$((kept + 1))
-        continue
-      fi
-    fi
     if [ "$kept" -ge "$KEEP_RELEASES" ]; then
+      # A service that ran from this release may have left its only copy of a
+      # result or log line here. Save that first; if it can't be saved, only this
+      # release stays. Saving takes a moment, so check once more for a new user.
+      if [ "${test_only_skip_preservation:-0}" != 1 ]; then
+        if ! timeout 300 python3 -I "$SAVE_UNIQUE" "$rel" "$CANDIDATE_DIR" "$RELEASE_ARCHIVE_DIR"; then
+          echo "keeping $rel: what only it holds could not be saved" >&2
+          continue
+        fi
+        refresh_runtime_release_dirs
+        if [ "${runtime_release_dirs[$rel]:-0}" = 1 ]; then
+          continue
+        fi
+      fi
       echo "pruning old release $rel" >&2
       rm -rf "$rel"
     else

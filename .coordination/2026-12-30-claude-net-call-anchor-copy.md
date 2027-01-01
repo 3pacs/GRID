@@ -1,0 +1,8 @@
+- 2026-12-30 claude, branch `claude/net-call-anchor-copy`, base origin/main d93318d9 (nothing installed, opened or run on any server):
+  - What: the weekly copy of the net-call record's anchor file to the owner's vault, which the rules page asks for and the owner chose on 2026-12-30. `scripts/net_call_record_anchor_copy.sh` with `grid-net-call-record-anchor-copy.{service,timer}` templates: Friday 22:15 New York, repeated Saturday and Sunday in case it failed.
+  - Reuses `scripts/e2_witness_sync.sh` for the append-only checks, commit and push. That script takes three new optional variables (folder, name, tag); without them it behaves as before.
+  - After the first review (head 2d389f46): before writing anything it refuses a clone whose fetch or push address is not `3pacs/obsidian-vault`, a symlink, or any other file or change; and it runs `status` on the record before the copy, so a broken record never becomes the reference.
+  - After the push it runs `status` again, against the copy on GitHub. A record that left out a session is still copied, and the job then fails. `status` prints the newest call, so its output is dropped.
+  - No code pinned by the record is touched.
+  - Verified: the new tests and the E2 witness tests, against a throwaway origin.
+  - Left: review, the owner's yes to merge, then install and open the record between 2026-12-31 15:30 and 2027-01-04 15:30 New York.

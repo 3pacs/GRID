@@ -281,20 +281,24 @@ def _build_sector_summary(engine) -> str:
 
 
 def _build_thesis_summary(engine) -> str:
-    """Build thesis state summary for image prompt."""
-    from analysis.flow_thesis import update_current_states, FLOW_KNOWLEDGE
+    """Build thesis state summary for image prompt.
 
-    update_current_states(engine)
+    ``update_current_states`` returns the states; ``FLOW_KNOWLEDGE`` itself is
+    read-only and never holds one. A thesis without a reading is left out.
+    """
+    from analysis.flow_thesis import update_current_states
 
     lines = ["Market Thesis States:"]
-    for name, thesis in FLOW_KNOWLEDGE.items():
-        state = thesis.get("current_state")
-        if state and isinstance(state, dict):
-            direction = state.get("direction", "neutral")
-            detail = state.get("detail", "")
-            conf = thesis.get("confidence", "low")
-            lines.append(f"- {name}: {direction} ({conf}) — {detail[:60]}")
+    for name, thesis in update_current_states(engine).items():
+        state = thesis.get("current_state") or {}
+        if state.get("value") is None:
+            continue
+        direction = state.get("direction", "neutral")
+        conf = thesis.get("confidence", "low")
+        lines.append(f"- {name}: {direction} ({conf}) — {(state.get('detail') or '')[:60]}")
 
+    if len(lines) == 1:
+        lines.append("- No thesis has a current reading.")
     return "\n".join(lines[:15])  # cap at 15 for prompt length
 
 

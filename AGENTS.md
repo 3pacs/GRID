@@ -120,6 +120,17 @@ details.
   proof-only: it reports and restarts nothing until a reviewed change supplies
   an idle proof and sets its mode to restart. Until then every activation still
   needs the manual dispatch with the acknowledgement.
+- One queue merges GRID (Anik, 2026-12-29): the GRID project on claude.ai runs
+  it, and no other session merges a pull request here. It merges one at a time,
+  each after the previous deploy is healthy, because `deploy.yml` keeps only one
+  run waiting and cancels an older one. Right before each merge it checks that no
+  `deploy.yml` run, from a push or a manual dispatch, is queued, pending or in
+  progress. After a merge from outside the queue it first waits until every such
+  run has finished healthy. To ask for a slot, comment on your pull request with
+  "Merge queue: ready", the exact accepted head, a link to the accept, and
+  anything the merge does beyond a normal deploy (a migration, a restart, an
+  activation, a data change). Then leave the merge to the queue. Being in the
+  queue replaces none of the approvals above.
 - Verify the running service's actual checkout, revision and working directory.
   Use `docs/SERVER-SERVICES.md` and the current deployment workflow. Historical
   `grid_repo`, `astrogrid_dedup` or other tree names are not proof of live source.

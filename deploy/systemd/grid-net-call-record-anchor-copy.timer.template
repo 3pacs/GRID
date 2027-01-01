@@ -1,0 +1,13 @@
+# TEMPLATE — NOT INSTALLED, DISABLED BY DEFAULT. See grid-net-call-record-anchor-copy.service.template.
+# Friday 22:15 New York, after the week's last run at 21:30. Saturday and Sunday repeat it in case Friday's push failed; with nothing
+# new they commit nothing.
+[Unit]
+Description=Copy the GRID net-call record's anchor file to the vault every week
+
+[Timer]
+OnCalendar=Fri,Sat,Sun *-*-* 22:15:00 America/New_York
+Persistent=true
+Unit=grid-net-call-record-anchor-copy.service
+
+[Install]
+WantedBy=timers.target
