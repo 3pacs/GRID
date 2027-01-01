@@ -514,11 +514,12 @@ class _Reads:
             panel = TB.compute_true_breadth_panel(frame, members_on=members_on, as_of=self.as_of, sessions=sessions)
             known = panel.index[panel["pct_above_50ma"].notna()]
             reported = known[-1] if len(known) else None
-            jump_estimate = None
+            jump_estimate = jump_window = None
             if jumps and reported is not None:
                 alt = TB.compute_true_breadth_panel(pd.DataFrame(without_jumps, index=sessions, dtype=float),
                                                     members_on=members_on, as_of=reported, sessions=sessions)
                 jump_estimate = _breadth_row(alt, reported)
+                jump_window = _estimate_difference(panel, alt, reported)
             # A session after the member file's last known day has no members and no value. The receipt, never
             # the variable, also says what breadth would be there had the index not changed since that day.
             carried = None
@@ -555,11 +556,14 @@ class _Reads:
                     "jump_bounds": list(BASIS_JUMP), "price_jump": len(jumps),
                     "unverified_jumps": jumps,
                     "reported_session_with_jumps_also_removed": jump_estimate,
+                    "window_with_jumps_also_removed": jump_window,
                     "limitation": "only recorded splits are removed. A jump with no recorded split is kept: if it "
                                   "is an unrecorded split, that ticker is misread for up to 49 sessions; "
                                   "reported_session_with_jumps_also_removed shows breadth with those tickers left "
-                                  "unobserved instead. A recorded split inside rows that already share one basis "
-                                  "is removed all the same. Dividends are not re-based.",
+                                  "unobserved instead, and window_with_jumps_also_removed says how far the two "
+                                  "differ on the earlier sessions the baseline is drawn from. A recorded split "
+                                  "inside rows that already share one basis is removed all the same. Dividends "
+                                  "are not re-based.",
                 },
                 "latest_session": _breadth_row(panel),
                 "reported_session": _breadth_row(panel, reported) if reported is not None else None,
@@ -771,6 +775,29 @@ def _breadth_row(panel: pd.DataFrame, at: date | None = None) -> dict[str, Any] 
             "observed_50ma": None if pd.isna(row["observed_50ma"]) else int(row["observed_50ma"]),
             "coverage_50ma": num("coverage_50ma"), "pct_above_50ma": num("pct_above_50ma"),
             "status": row["status"], "reason": row["reason"] if isinstance(row["reason"], str) else None}
+
+
+def _estimate_difference(panel: pd.DataFrame, other: pd.DataFrame, through: date) -> dict[str, Any]:
+    """How far breadth with the unverified jumps also removed (``other``) is from the recorded series (``panel``),
+    over every session up to ``through`` where the recorded series has a value.
+
+    The recorded value is standardized against its own earlier sessions, so a jump that is an unrecorded split
+    moves the baseline as well as the reported session. ``sessions_without_other_value``: the other estimate has
+    no value there (too few members left observed), so nothing is compared. Differences are in share of members
+    (0.01 is one point)."""
+    mine = panel["pct_above_50ma"].astype(float).dropna()
+    mine = mine[[d <= through for d in mine.index]]
+    theirs = other["pct_above_50ma"].astype(float).reindex(mine.index)
+    both = theirs.notna()
+    diff = (theirs[both] - mine[both]).abs()
+    moved = diff[diff > 1e-12]
+    largest = moved.idxmax() if len(moved) else None
+    return {"sessions_with_value": len(mine), "sessions_compared": int(both.sum()),
+            "sessions_without_other_value": int((~both).sum()), "sessions_differing": len(moved),
+            "first_differing_session": moved.index[0].isoformat() if len(moved) else None,
+            "last_differing_session": moved.index[-1].isoformat() if len(moved) else None,
+            "largest_abs_difference": round(float(moved.max()), 6) if len(moved) else 0.0,
+            "largest_difference_session": largest.isoformat() if largest is not None else None}
 
 
 def _breadth(r: "_Reads") -> pd.Series:

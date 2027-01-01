@@ -295,7 +295,7 @@ def test_a_recorded_split_inside_the_window_leaves_that_member_unobserved_not_be
     assert b["rule"] == "basis-break/1"
     assert b["sessions_removed"] == [["M07", SESSIONS[split_at].isoformat(), "recorded_split"]]
     assert b["recorded_split"] == 1 and b["price_jump"] == 0 and b["unverified_jumps"] == []
-    assert b["reported_session_with_jumps_also_removed"] is None
+    assert b["reported_session_with_jumps_also_removed"] is None and b["window_with_jumps_also_removed"] is None
     assert b["jump_bounds"] == [0.7, 1.4] and "Dividends are not re-based" in b["limitation"]
     assert reads.member_lineage["rows"] == 20 * 199                   # the removed close was read, and is in the hash
     assert reads.member_lineage["reported_session"]["session"] == newest.isoformat()
@@ -356,6 +356,36 @@ def test_a_jump_with_no_recorded_split_is_kept_and_reported_with_the_other_estim
     other = b["reported_session_with_jumps_also_removed"]
     assert other["session"] == newest.isoformat() and other["observed_50ma"] == 19 and other["pct_above_50ma"] == 1.0
     assert reads.member_lineage["reported_session"]["pct_above_50ma"] == 0.95
+    # The jump is ten sessions back, so the two estimates differ on those ten sessions and on none before them.
+    window = b["window_with_jumps_also_removed"]
+    with_value = int(panel["pct_above_50ma"].notna().sum())
+    assert window == {"sessions_with_value": with_value, "sessions_compared": with_value,
+                      "sessions_without_other_value": 0, "sessions_differing": 10,
+                      "first_differing_session": SESSIONS[split_at].isoformat(),
+                      "last_differing_session": newest.isoformat(), "largest_abs_difference": 0.05,
+                      "largest_difference_session": SESSIONS[split_at].isoformat()}
+
+
+def test_an_older_jump_moves_the_baseline_and_the_receipt_says_by_how_much(engine, tmp_path):  # noqa: F811
+    """A jump 70 sessions back no longer touches the reported session (50 sessions on one basis have followed), but
+    48 sessions of the series the value is standardized against were read with it: the halved close sits below its
+    average until only one close on the old basis is left in the 50."""
+    split_at = len(SESSIONS) - 70
+    _seed_rising(engine, "M07", split_at=split_at)
+    reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=_rising_file(tmp_path))
+    panel = reads.breadth_panel()
+    newest = SESSIONS[-2]
+    assert panel.loc[newest, "pct_above_50ma"] == 1.0 and panel.loc[SESSIONS[split_at], "pct_above_50ma"] == 0.95
+    b = reads.member_lineage["basis_breaks"]
+    assert b["reported_session_with_jumps_also_removed"]["pct_above_50ma"] == 1.0      # the same as the record
+    window = b["window_with_jumps_also_removed"]
+    assert panel.loc[SESSIONS[split_at + 47], "pct_above_50ma"] == 0.95
+    assert panel.loc[SESSIONS[split_at + 48], "pct_above_50ma"] == 1.0
+    assert window["sessions_differing"] == 48 and window["largest_abs_difference"] == 0.05
+    assert window["first_differing_session"] == SESSIONS[split_at].isoformat()
+    assert window["last_differing_session"] == SESSIONS[split_at + 47].isoformat()
+    assert window["sessions_without_other_value"] == 0
+    assert window["sessions_compared"] == window["sessions_with_value"] == int(panel["pct_above_50ma"].notna().sum())
 
 
 def test_two_real_crashes_do_not_erase_a_twenty_name_panel(engine, tmp_path):  # noqa: F811
@@ -374,6 +404,12 @@ def test_two_real_crashes_do_not_erase_a_twenty_name_panel(engine, tmp_path):  #
     assert [j[0] for j in b["unverified_jumps"]] == ["M03", "M07"] and b["sessions_removed"] == []
     other = b["reported_session_with_jumps_also_removed"]                 # 18 of 20 is below the floor: no value
     assert other["observed_50ma"] == 18 and other["pct_above_50ma"] is None
+    # The other estimate has no value on the ten sessions since the falls, so they are counted, not compared.
+    window = b["window_with_jumps_also_removed"]
+    assert window["sessions_without_other_value"] == 10 and window["sessions_differing"] == 0
+    assert window["sessions_compared"] == window["sessions_with_value"] - 10
+    assert window["largest_abs_difference"] == 0.0 and window["largest_difference_session"] is None
+    assert window["first_differing_session"] is None and window["last_differing_session"] is None
 
 
 def test_the_member_is_observed_again_after_fifty_sessions_on_one_basis(engine, tmp_path) -> None:  # noqa: F811
