@@ -13,8 +13,8 @@ Nothing is written.
 --apply: insert one row per superseded legacy row into ``earnings_event_supersessions``
 (created if absent), append-only, ``ON CONFLICT DO NOTHING``. It never updates or
 deletes an earnings_events row and never updates or deletes a supersession record.
-Readers do not depend on this table; they drop superseded rows by the same rule
-(AV_TRANSCRIPT_NOT_SUPERSEDED_SQL). The table is the audit record of the reconciliation.
+Readers do not depend on this table; those that place a call in time drop every
+pre-#1051 row (AV_TRANSCRIPT_DATED_SQL). The table is the audit record of the reconciliation.
 
 Usage:
     python scripts/reconcile_av_transcripts.py [--ticker AAPL] [--apply --run-tag TAG]

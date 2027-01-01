@@ -36,7 +36,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
-from ingestion.av_transcript_plan import AV_TRANSCRIPT_NOT_SUPERSEDED_SQL
+from ingestion.av_transcript_plan import AV_TRANSCRIPT_DATED_SQL
 
 # ---------------------------------------------------------------------------
 # Ticker extraction
@@ -198,9 +198,11 @@ def _as_window(asof_ts, window_days: int) -> tuple[datetime, datetime]:
         except Exception:
             asof = datetime.now(timezone.utc)
     elif isinstance(asof_ts, datetime):
-        asof = asof_ts if asof_ts.tzinfo else asof_ts.replace(tzinfo=timezone.utc)
+        asof = asof_ts
     else:
         asof = datetime.now(timezone.utc)
+    if asof.tzinfo is None:
+        asof = asof.replace(tzinfo=timezone.utc)
     start = asof - timedelta(days=window_days)
     return start, asof
 
@@ -378,7 +380,22 @@ def _score_technical(cur, ticker: str, start, end) -> tuple[float, dict]:
                    "leg_a": leg_a, "leg_b": leg_b}
 
 
-def _score_filings(cur, ticker: str, start, end) -> tuple[float, dict]:
+def _received_at(created_at: Any, raw: Any) -> datetime:
+    """When GRID held this version of the row: a corrected answer replaces the row's content and
+    ``observed_at`` but keeps the first ``created_at``, so the later of the two counts. A time
+    that cannot be read counts as not received yet."""
+    times = [created_at]
+    if isinstance(raw, dict) and raw.get("observed_at"):
+        times.append(raw["observed_at"])
+    try:
+        parsed = [t if isinstance(t, datetime) else datetime.fromisoformat(t.replace("Z", "+00:00"))
+                  for t in times]
+    except (AttributeError, ValueError):
+        return datetime.max.replace(tzinfo=timezone.utc)
+    return max(t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in parsed)
+
+
+def _score_filings(cur, ticker: str, start, end, known_at: datetime) -> tuple[float, dict]:
     """Task #167: SEC filings + transcript activity in window from earnings_events.
 
     Score formula (per task spec):
@@ -388,20 +405,31 @@ def _score_filings(cur, ticker: str, start, end) -> tuple[float, dict]:
               2.02, 4.01, 5.02, 8.01 — acquisition/results/auditor/exec/other)
       * +0.2 if EARNINGS_CALL with sentiment magnitude > 0.5
       * cap at 1.0
+
+    Only rows received by ``known_at`` count; ``n_received_later`` says how many were left out.
     """
-    # A superseded pre-#1051 AV transcript row is the same call as its
-    # verified twin: counting both doubles n_call (ingestion/av_transcript_plan.py).
+    # The date of a pre-#1051 AV transcript row is a guess, so no window can hold it
+    # (ingestion/av_transcript_plan.py).
     cur.execute(
-        """SELECT e.event_type, e.raw_payload, e.sentiment, e.confidence
+        """SELECT e.event_type, e.raw_payload, e.sentiment, e.confidence, e.created_at
              FROM earnings_events e
             WHERE upper(e.ticker) = upper(%s)
               AND e.filing_date >= %s
-              AND e.filing_date <= %s""" + AV_TRANSCRIPT_NOT_SUPERSEDED_SQL,
+              AND e.filing_date <= %s""" + AV_TRANSCRIPT_DATED_SQL,
         (ticker, start.date(), end.date()),
     )
-    rows = cur.fetchall() or []
+    found = []
+    for etype, raw, sentiment, conf, created_at in cur.fetchall() or []:
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                raw = None
+        found.append((etype, raw, sentiment, conf, _received_at(created_at, raw)))
+    rows = [r[:4] for r in found if r[4] <= known_at]
+    n_later = len(found) - len(rows)
     if not rows:
-        return 0.0, {"n": 0}
+        return 0.0, {"n": 0, "n_received_later": n_later}
 
     n_10kq = 0
     n_8k = 0
@@ -422,15 +450,7 @@ def _score_filings(cur, ticker: str, start, end) -> tuple[float, dict]:
         elif et == "8-K":
             n_8k += 1
             # raw_payload.items is a comma-separated string like "2.02,9.01"
-            items_field = ""
-            try:
-                if isinstance(raw, dict):
-                    items_field = str(raw.get("items") or "")
-                elif isinstance(raw, str):
-                    rj = json.loads(raw)
-                    items_field = str(rj.get("items") or "")
-            except Exception:
-                items_field = ""
+            items_field = str(raw.get("items") or "") if isinstance(raw, dict) else ""
             items = {i.strip() for i in items_field.split(",") if i.strip()}
             if items & MATERIAL_ITEMS:
                 n_8k_material += 1
@@ -466,7 +486,7 @@ def _score_filings(cur, ticker: str, start, end) -> tuple[float, dict]:
     components: dict[str, Any] = {
         "n_10kq": n_10kq, "n_8k": n_8k, "n_8k_material": n_8k_material,
         "n_call": n_call, "n_call_sentiment_gt_0_5": n_call_loaded,
-        "n_other": n_other, "max_sent_mag": max_sent_mag,
+        "n_other": n_other, "max_sent_mag": max_sent_mag, "n_received_later": n_later,
     }
     if n_10kq > 0:
         score += 0.4
@@ -500,8 +520,13 @@ CONFIRMING_THRESHOLD = 0.4
 
 
 def cross_class_score(cur, ticker: str, asof_ts=None, window_days: int = 14,
-                      window_days_per_class: Optional[dict] = None) -> dict:
+                      window_days_per_class: Optional[dict] = None,
+                      known_at: Optional[datetime] = None) -> dict:
     """Compute per-class scores for a ticker.
+
+    ``known_at`` is the receipt cutoff of the filings class: by default ``asof_ts``, so a score
+    for a past date uses only filings GRID held then. A live decision passes the current time.
+    The other four classes read by event date only; their receipt is not checked.
 
     Task #130: `window_days_per_class` lets callers override the lookback
     window for a specific class (e.g. {"insider": 30}). Useful when an
@@ -549,7 +574,7 @@ def cross_class_score(cur, ticker: str, asof_ts=None, window_days: int = 14,
     congress_s, congress_d = _score_congress(cur, ticker, c_start, c_end)
     news_s, news_d = _score_news(cur, ticker, n_start, n_end)
     tech_s, tech_d = _score_technical(cur, ticker, t_start, t_end)
-    filings_s, filings_d = _score_filings(cur, ticker, f_start, f_end)
+    filings_s, filings_d = _score_filings(cur, ticker, f_start, f_end, known_at or end)
     classes = [insider_s, congress_s, news_s, tech_s, filings_s]
     confirming = sum(1 for s in classes if s >= CONFIRMING_THRESHOLD)
     composite = sum(classes)
@@ -631,7 +656,8 @@ def validate_cross_class(cur, g: dict, *, window_days: int = 14,
     best_score = None
     for t in tickers[:10]:  # cap to avoid running 50 lookups
         s = cross_class_score(cur, t, asof_ts=asof, window_days=window_days,
-                              window_days_per_class=wpc or None)
+                              window_days_per_class=wpc or None,
+                              known_at=datetime.now(timezone.utc))
         per_ticker.append(s)
         if s["classes_confirming"] >= min_classes and s["composite"] >= min_composite:
             best_pass = True
