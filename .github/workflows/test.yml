@@ -734,6 +734,7 @@ jobs:
           set -o pipefail
           python -m pytest -q -rA \
             tests/test_forecaster_identity_pg.py \
+            tests/test_oracle_breadth_pg.py \
             tests/test_oracle_registry_ticker_scope.py \
             tests/test_oracle_count_signals_once.py \
             tests/test_hermes_timeout_budgets.py::test_forward_pass_captures_before_inputs_and_durable_hourly_gate_survives_restart \

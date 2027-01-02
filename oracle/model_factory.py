@@ -283,8 +283,13 @@ class ModelFactory:
 
     def get_signals_for_model(
         self, model_name: str, as_of: datetime, ticker: str | None = None,
+        *, own_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Active registry signals for a model's subscribed sources.
+
+        ``own_only`` (needs ``ticker``) leaves the market-wide rows out: only
+        rows published about that ticker. The breadth cohort uses it, because
+        a market-wide row votes the same way on every stock.
 
         ``ticker`` scopes the rows to that ticker plus market-wide rows (no
         ticker). The oracle passes it for every per-ticker prediction: without
@@ -299,6 +304,8 @@ class ModelFactory:
         evidence, and the aggregator weighted each signal by how often it
         was re-published.
         """
+        if own_only and not ticker:
+            raise ValueError("own_only needs a ticker")
         if not _signal_registry_enabled():
             return []
         spec = self.get_model_spec(model_name)
@@ -316,7 +323,8 @@ class ModelFactory:
         ]
         if ticker:
             params["ticker"] = ticker
-            clauses.append("(ticker = :ticker OR ticker IS NULL OR ticker = '')")
+            clauses.append("ticker = :ticker" if own_only
+                           else "(ticker = :ticker OR ticker IS NULL OR ticker = '')")
 
         filters = spec.signal_filters or {}
         if filters.get("min_confidence"):

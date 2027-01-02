@@ -449,6 +449,7 @@ class TraceAnalyzer:
                       AND verdict IN ('hit', 'miss', 'partial')
                       AND dedup_keep = TRUE
                       AND id NOT LIKE 'astrogrid:%'
+                      AND COALESCE(recording_policy, 'legacy') <> 'oracle_breadth_v1'
                     GROUP BY model_name
                 """), {"cutoff": cutoff}).fetchall()
             return {
@@ -511,6 +512,7 @@ class TraceAnalyzer:
                       AND verdict IN ('hit', 'miss', 'partial')
                       AND dedup_keep = TRUE
                       AND id NOT LIKE 'astrogrid:%'
+                      AND COALESCE(recording_policy, 'legacy') <> 'oracle_breadth_v1'
                 """), {"cutoff": cutoff}).fetchall()
         except Exception as e:
             log.warning("TraceAnalyzer: eligible scored predictions query failed: {e}", e=str(e))
@@ -919,6 +921,7 @@ class TargetedMutator:
                     WHERE verdict IN ('hit', 'miss', 'partial')
                       AND dedup_keep = TRUE
                       AND id NOT LIKE 'astrogrid:%'
+                      AND COALESCE(recording_policy, 'legacy') <> 'oracle_breadth_v1'
                     GROUP BY model_name
                     HAVING COUNT(*) >= :min_preds
                     ORDER BY hr DESC LIMIT 1

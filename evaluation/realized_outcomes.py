@@ -49,6 +49,7 @@ from sqlalchemy import bindparam, inspect, text
 from sqlalchemy.engine import Engine
 
 from ingestion.market_calendar import is_market_open, market_close_time
+from oracle.dedup_index import MEASUREMENT_ONLY_POLICIES
 from oracle.entry_price_policy import NULL_WRITE_POLICY, entry_price_score_note
 from store.observations import SplitEvent, cannot_split, price_in_basis
 
@@ -363,6 +364,7 @@ class Prediction:
     null_write_policy: str | None = None
     model_name: str | None = None
     confidence: float | None = None
+    recording_policy: str | None = None
 
 
 @dataclass(frozen=True)
@@ -953,7 +955,7 @@ def expiry_close(
 
 _PENDING_DUE_SQL = """
     SELECT id, ticker, direction, entry_price, expiry, created_at,
-           expected_move_pct, null_write_policy, model_name, confidence
+           expected_move_pct, null_write_policy, model_name, confidence, recording_policy
     FROM oracle_predictions
     WHERE verdict = 'pending'
       AND expiry <= :today
@@ -1046,11 +1048,12 @@ class GradingRun:
 
 def _prediction(row: Any) -> Prediction:
     (pid, ticker, direction, entry, expiry, created_at, expected,
-     policy, model, confidence) = row
+     policy, model, confidence, *cohort) = row
     return Prediction(
         id=pid, ticker=ticker, direction=direction, entry_price=entry, expiry=expiry,
         created_at=created_at, expected_move_pct=expected, null_write_policy=policy,
         model_name=model, confidence=confidence,
+        recording_policy=cohort[0] if cohort else None,
     )
 
 
@@ -1199,8 +1202,9 @@ def _apply(
     run.counts[_VERDICT_COUNTER[result.verdict]] += 1
     if result.split_factor is not None and abs(result.split_factor - 1.0) > 1e-9:
         run.counts["split_adjusted"] += 1
-    conn.execute(text(_MODEL_COUNTER_SQL[result.verdict]),
-                 {"pnl": result.pnl_pct, "model": p.model_name})
+    if p.recording_policy not in MEASUREMENT_ONLY_POLICIES:
+        conn.execute(text(_MODEL_COUNTER_SQL[result.verdict]),
+                     {"pnl": result.pnl_pct, "model": p.model_name})
     won.append(GradedPrediction(p, result))
 
 

@@ -443,7 +443,7 @@ def _fetch_recording_cohorts(engine: Engine) -> dict[str, dict[str, Any]]:
         """)).fetchall()
     cohorts = {key: {"total": 0, "pending": 0, "unscorable": 0, "scored": 0,
                      "other": 0, "mean_signed_return_pct": None, "rescored": 0}
-               for key in ("oracle_forward_v2", "oracle_external_v2", "legacy")}
+               for key in ("oracle_forward_v2", "oracle_breadth_v1", "oracle_external_v2", "legacy")}
     for row in rows:
         total, pending, unavailable, scored = (_coerce_int(row[i]) for i in range(1, 5))
         cohorts[row[0] if row[0] is not None else "legacy"] = {

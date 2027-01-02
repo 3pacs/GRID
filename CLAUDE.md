@@ -228,6 +228,7 @@ Read the matching file only when the task calls for it — keep this core file l
 | Orienting in the tree / checking if something already exists | `docs/reference/CODEBASE_MAP.md` (+ `docs/MODULE_INVENTORY.md`) |
 | Touching conviction multipliers, `signal_provenance`, or calibration | `docs/reference/CONVICTION_STACK.md` |
 | Generating predictions or signal/thesis logic | `docs/reference/PREDICTION_SOP.md` |
+| Changing or judging the Oracle's daily forecasts on 38 single companies (`oracle_breadth_v1`; own-company evidence, graded but feeding no learning) | the docstring of `oracle/breadth.py` |
 | Working on options, the oracle engine, or trial-gem-hunter | `docs/reference/SUBSYSTEMS.md` |
 | Measuring SPY implied against realized volatility (the D2 panel, its definitions and gaps) | `docs/reference/SPY_VOL_PANEL.md` (+ `analysis/spy_vol_panel.py`, `scripts/spy_vol_panel.py`) |
 | Rebuilding SEC ingestion (edgartools) | `docs/planning/SEC_TOOLS_REBUILD.md` |

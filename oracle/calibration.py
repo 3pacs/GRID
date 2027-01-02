@@ -100,6 +100,9 @@ def compute_calibration(
         WHERE verdict IN ('hit', 'miss', 'partial')
           AND dedup_keep = TRUE
           AND id NOT LIKE 'astrogrid:%'
+          -- Measurement only: its outcomes calibrate no other cohort
+          -- (oracle.dedup_index.MEASUREMENT_ONLY_POLICIES).
+          AND COALESCE(recording_policy, 'legacy') <> 'oracle_breadth_v1'
           -- A prediction published without a stated confidence has no
           -- probability to score for reliability. It is excluded, not
           -- counted at a default (D-H11): `total_predictions` therefore
@@ -1192,6 +1195,7 @@ _OFFICIAL_OUTCOMES_SQL = """
     WHERE p.verdict IN ('hit', 'miss', 'partial')
       AND p.dedup_keep = TRUE
       AND p.id NOT LIKE 'astrogrid:%'
+      AND COALESCE(p.recording_policy, 'legacy') <> 'oracle_breadth_v1'
       AND p.confidence IS NOT NULL
       AND p.direction IN """ + GRADEABLE_DIRECTION_SQL + """
       AND p.expiry <= :as_of_date
@@ -1209,6 +1213,7 @@ _RESCORE_OUTCOMES_SQL = """
       AND r.verdict IN ('hit', 'miss', 'partial')
       AND p.dedup_keep = TRUE
       AND p.id NOT LIKE 'astrogrid:%'
+      AND COALESCE(p.recording_policy, 'legacy') <> 'oracle_breadth_v1'
       AND p.confidence IS NOT NULL
       AND p.direction IN """ + GRADEABLE_DIRECTION_SQL + """
       AND p.expiry <= :as_of_date

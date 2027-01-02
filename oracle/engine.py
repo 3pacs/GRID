@@ -154,6 +154,7 @@ class OptionsSignalRead:
     written_at: datetime | None = None
     read_at: datetime | None = None
 
+from oracle.dedup_index import FORWARD_RECORDING_POLICY, MEASUREMENT_ONLY_POLICIES
 from oracle.entry_price_policy import (
     ABSTENTION_KIND_KEY, ABSTENTION_NO_QUALIFIED_QUOTE, NULL_WRITE_POLICY,
 )
@@ -162,6 +163,10 @@ from store.journal_qualification import DECISION_JOURNAL, non_provisional_journa
 from oracle.model_factory import signal_registry_enabled as _signal_registry_enabled
 
 _USE_SIGNAL_REGISTRY = _signal_registry_enabled()
+
+#: What a model may read about a ticker (``_oracle_one_ticker``).
+EVIDENCE_TICKER_AND_MARKET = "ticker_and_market"
+EVIDENCE_OWN_TICKER = "own_ticker"
 
 
 # ── Prediction Types ────────────────────────────────────────────────────────
@@ -1394,8 +1399,12 @@ class OracleEngine:
 
         return signals
 
-    def _gather_signals_from_registry(self, ticker: str, model: Any) -> list[Signal]:
+    def _gather_signals_from_registry(
+        self, ticker: str, model: Any, *, own_only: bool = False,
+    ) -> list[Signal]:
         """Gather signals from the signal_registry for a model's subscriptions.
+
+        ``own_only`` reads only rows published about ``ticker`` itself.
 
         Returns signals in the same Signal format as _gather_signals() so
         downstream code (direction scoring, anti-signal, etc.) works unchanged.
@@ -1407,6 +1416,7 @@ class OracleEngine:
             factory = ModelFactory(self.engine)
             raw = factory.get_signals_for_model(
                 model.name, datetime.now(timezone.utc), ticker=ticker,
+                **({"own_only": True} if own_only else {}),
             )
             if not raw:
                 return []
@@ -1940,8 +1950,14 @@ class OracleEngine:
         *,
         decision_mode: str = DECISION_MODE_REPLAY,
         exit_counts: dict[str, int] | None = None,
+        evidence_scope: str = EVIDENCE_TICKER_AND_MARKET,
     ) -> list["OraclePrediction"]:
         """Run the per-ticker prediction pipeline once.
+
+        ``evidence_scope`` is ``EVIDENCE_TICKER_AND_MARKET`` (registry rows
+        about the ticker plus market-wide rows, with the family fallback) or
+        ``EVIDENCE_OWN_TICKER``: registry rows about this ticker only and no
+        family fallback, whose features are the same for every ticker.
 
         ``exit_counts`` (optional, one dict per ticker) receives how each model
         left this ticker: ``NO_VOTE_*`` reasons for the exits that produce no
@@ -1974,6 +1990,9 @@ class OracleEngine:
         reference = self._get_entry_price_reference(ticker)
         spot = reference.get("price") if reference.get("status") == "measured" else None
         flow_ctx = {**(flow_ctx or {}), "entry_price_basis": reference}
+        own_only = evidence_scope == EVIDENCE_OWN_TICKER
+        if own_only:
+            flow_ctx["evidence_scope"] = evidence_scope
         # The options-signal row is read once here; the tag below and every
         # model's signal gathering use this same read.
         options_read: OptionsSignalRead | None
@@ -2137,12 +2156,14 @@ class OracleEngine:
                     continue  # Skip standard signal gathering for this model
 
                 # Try signal registry first (when enabled), fall back to legacy
-                signals = self._gather_signals_from_registry(ticker, model) if _USE_SIGNAL_REGISTRY else []
+                signals = (self._gather_signals_from_registry(
+                    ticker, model, **({"own_only": True} if own_only else {}),
+                ) if _USE_SIGNAL_REGISTRY else [])
                 # Where this model's signals came from, for the exit reasons below.
-                origin = (SIGNAL_ORIGIN_REGISTRY if signals
+                origin = (SIGNAL_ORIGIN_REGISTRY if signals or own_only
                           else SIGNAL_ORIGIN_FAMILIES if model.signal_families
                           else SIGNAL_ORIGIN_NO_FAMILIES)
-                if not signals:
+                if not signals and not own_only:
                     family_key = tuple(sorted(str(f) for f in model.signal_families))
                     cache_key = (ticker, family_key)
                     if cache_key not in signal_cache:
@@ -2408,8 +2429,13 @@ class OracleEngine:
     def generate_predictions(
         self, tickers: list[str] | None = None, horizon_days: int | None = None,
         *, should_continue: Any = None,
+        recording_policy: str = FORWARD_RECORDING_POLICY,
+        evidence_scope: str = EVIDENCE_TICKER_AND_MARKET,
     ) -> list[OraclePrediction]:
         """Generate and freeze at most two tickers per committed decision batch.
+
+        ``recording_policy`` names the cohort the rows are stored under and
+        ``evidence_scope`` what the models may read (``_oracle_one_ticker``).
 
         Every batch finishes its inputs and guard before its UTC decision
         timestamp. Earlier quotes never wait for an entire universe to finish.
@@ -2419,6 +2445,10 @@ class OracleEngine:
         import concurrent.futures
         import os as _os
 
+        if evidence_scope not in (EVIDENCE_TICKER_AND_MARKET, EVIDENCE_OWN_TICKER):
+            raise ValueError(f"unknown evidence scope {evidence_scope!r}")
+        scope_kw = {} if evidence_scope == EVIDENCE_TICKER_AND_MARKET else {"evidence_scope": evidence_scope}
+        store_kw = {} if recording_policy == FORWARD_RECORDING_POLICY else {"recording_policy": recording_policy}
         totals = {key: 0 for key in (
             "upsert_statements", "inserted", "updated", "predictions", "duplicates",
             "rejected", "abstentions", "qualified", "failed_tickers", "completed_batches",
@@ -2430,6 +2460,10 @@ class OracleEngine:
         # per ticker, how each model left it (NO_VOTE_* counts), reporting only.
         forward_detail: dict[str, Any] = {"abstention_reasons": {}, "tickers": {}, "no_vote_reasons": {}}
         self._last_forward_detail = forward_detail
+        # Tickers whose batch was committed without an error: a ticker missing
+        # here was never reached or failed, whatever else the detail says.
+        self._last_processed_tickers: list[str] = []
+        self._last_failed_tickers: list[str] = []
 
         def check_budget():
             if should_continue is not None and not should_continue():
@@ -2475,7 +2509,7 @@ class OracleEngine:
                     return self._oracle_one_ticker(
                         idx, ticker, total_tickers, batch_started, signal_cache,
                         horizon_days=horizon_days, decision_mode=DECISION_MODE_ACTING,
-                        exit_counts=batch_exits[ticker],
+                        exit_counts=batch_exits[ticker], **scope_kw,
                     ), False
                 except Exception as exc:
                     log.warning("Oracle ticker {t} failed: {e}", t=ticker, e=str(exc))
@@ -2490,6 +2524,7 @@ class OracleEngine:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(items))) as ex:
                     results = list(ex.map(run_one, items))
             candidates = []
+            failed_now = [name for name, (_, failed) in zip(batch, results) if failed]
             for predictions, failed in results:
                 candidates.extend(predictions)
                 totals["failed_tickers"] += int(failed)
@@ -2517,9 +2552,10 @@ class OracleEngine:
             self._last_store_not_admitted = None
             try:
                 if should_continue is None:
-                    committed = self._store_predictions(candidates)
+                    committed = self._store_predictions(candidates, **store_kw)
                 else:
-                    committed = self._store_predictions(candidates, should_continue=should_continue)
+                    committed = self._store_predictions(
+                        candidates, should_continue=should_continue, **store_kw)
             except Exception:
                 self._last_store_counts = dict(totals)
                 raise
@@ -2533,6 +2569,8 @@ class OracleEngine:
                     merged[key] = merged.get(key, 0) + int(count)
             for name, count in (getattr(self, "_last_store_not_admitted", None) or {}).items():
                 batch_exits.setdefault(name, {})[NO_VOTE_NOT_ADMITTED] = int(count)
+            self._last_processed_tickers.extend(name for name in batch if name not in failed_now)
+            self._last_failed_tickers.extend(failed_now)
             for name, exits in batch_exits.items():
                 if not exits:
                     continue
@@ -2579,6 +2617,7 @@ class OracleEngine:
                 "pnl": g.outcome.pnl_pct,
             }
             for g in graded
+            if g.prediction.recording_policy not in MEASUREMENT_ONLY_POLICIES
         ])
 
     def _write_verdict_lessons(self, verdicts: list[dict[str, Any]]) -> int:
@@ -2961,6 +3000,7 @@ class OracleEngine:
 
     def _store_predictions(
         self, predictions: list[OraclePrediction], *, should_continue: Any = None,
+        recording_policy: str = FORWARD_RECORDING_POLICY,
     ) -> list[OraclePrediction]:
         """Commit only admitted models' first daily forecast; return new rows.
 
@@ -2974,7 +3014,7 @@ class OracleEngine:
         limits bound individual statements. This cooperative guard cannot
         cancel an already-issued COMMIT/WAL wait.
         """
-        from oracle.dedup_index import FORWARD_RECORDING_POLICY, forecast_identity
+        from oracle.dedup_index import forecast_identity
         from oracle.entry_price_policy import validate_quote_reference
         from oracle.prediction_context import (
             SIGNAL_CONTRIBUTIONS_BASIS, aggregate_signal_weights,
@@ -3059,7 +3099,7 @@ class OracleEngine:
                 if "actor_evidence" in p.flow_context:
                     context["actor_evidence"] = p.flow_context["actor_evidence"]
                 context["forecast_contract"] = {
-                    "recording_policy": FORWARD_RECORDING_POLICY,
+                    "recording_policy": recording_policy,
                     "confidence_event": "strict_hit",
                     "strict_hit": "correct direction and move >= 0.5 * abs(stated_expected_move_pct)",
                     "partial": "correct direction below strict_hit threshold",
@@ -3077,6 +3117,7 @@ class OracleEngine:
                     ticker=p.ticker, direction=p.direction, expiry=p.expiry,
                     prediction_type=p.prediction_type.value, model_name=p.model_name,
                     model_version=p.model_version, timestamp=p.timestamp,
+                    recording_policy=recording_policy,
                 )
                 check_publication_budget()
                 row = conn.execute(text("""
@@ -3109,13 +3150,13 @@ class OracleEngine:
                     "fc": json.dumps({k: v for k, v in p.flow_context.items() if k != "actor_evidence"}, default=str),
                     "mw": json.dumps(p.model_weights, default=str),
                     "hd": int(p.horizon_days) if p.horizon_days is not None else None,
-                    "nwp": NULL_WRITE_POLICY, "rp": FORWARD_RECORDING_POLICY,
+                    "nwp": NULL_WRITE_POLICY, "rp": recording_policy,
                     "verdict": p.verdict.value, "score_notes": p.score_notes,
                 }).fetchone()
                 if row is None:
                     duplicates += 1
                 else:
-                    accepted.append(replace(p, id=row[0], recording_policy=FORWARD_RECORDING_POLICY))
+                    accepted.append(replace(p, id=row[0], recording_policy=recording_policy))
                     abstentions += int(p.verdict == Verdict.NO_DATA)
                 abstained = p.verdict == Verdict.NO_DATA
                 outcome = detail["tickers"].setdefault(p.ticker, {

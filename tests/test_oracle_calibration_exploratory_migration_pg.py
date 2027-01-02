@@ -39,7 +39,7 @@ _ORACLE_DDL = """
 CREATE TABLE oracle_predictions (
     id TEXT PRIMARY KEY, created_at TIMESTAMPTZ, ticker TEXT, direction TEXT,
     expiry DATE, confidence DOUBLE PRECISION, model_name TEXT, verdict TEXT,
-    scored_at TIMESTAMPTZ, dedup_keep BOOLEAN, horizon_days INTEGER, flow_context JSONB
+    scored_at TIMESTAMPTZ, dedup_keep BOOLEAN, horizon_days INTEGER, flow_context JSONB, recording_policy TEXT
 )
 """
 

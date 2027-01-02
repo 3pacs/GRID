@@ -65,17 +65,17 @@ _SEQ = iter(range(1, 10**9))
 
 def _pred(eng, *, made: datetime, ticker="SPY", direction="CALL", expiry: date = TODAY, conf=0.62, target=745.0,
           entry=739.05, horizon=1, private=False, reason=None, verdict="pending", scored: datetime | None = None,
-          actual=None, move=None, pnl=None, model="momentum", expected=None):
+          actual=None, move=None, pnl=None, model="momentum", expected=None, policy="oracle_forward_v2"):
     with eng.begin() as c:
         c.execute(text(
             "INSERT INTO oracle_predictions (id, created_at, ticker, direction, target_price, entry_price, expiry,"
             " horizon_days, confidence, model_name, recording_policy, verdict, score_notes, flow_context, scored_at,"
             " actual_price, actual_move_pct, pnl_pct, expected_move_pct) VALUES (:id, :at, :t, :d, :tp, :ep, :ex, :h, :c, :m,"
-            " 'oracle_forward_v2', :v, :n, :fc, :sc, :ap, :am, :pn, :em)"),
+            " :rp, :v, :n, :fc, :sc, :ap, :am, :pn, :em)"),
             {"id": f"p{next(_SEQ):08d}", "at": _ts(made), "t": ticker, "d": direction,
              "tp": None if direction == "NONE" else target, "ep": None if direction == "NONE" else entry,
              "ex": expiry.isoformat(), "h": horizon, "c": None if direction == "NONE" else conf, "m": model,
-             "v": "no_data" if direction == "NONE" else verdict, "n": reason,
+             "v": "no_data" if direction == "NONE" else verdict, "n": reason, "rp": policy,
              "fc": json.dumps({"private_use": "schwab"} if private else {}),
              "sc": _ts(scored) if scored else None, "ap": actual, "am": move, "pn": pnl, "em": expected})
 
@@ -92,6 +92,19 @@ def _forecasts(eng, **kw):
 
 
 # ── Oracle forecasts: listed, labelled, loud ─────────────────────────────────
+
+def test_single_company_calls_get_one_line_and_stand_in_for_nothing(engine):
+    breadth = {"policy": "oracle_breadth_v1", "private": True}
+    _pred(engine, made=AS_OF - timedelta(hours=3), ticker="AAPL", **breadth)
+    _pred(engine, made=AS_OF - timedelta(hours=3), ticker="KO", direction="PUT", target=60, entry=61, **breadth)
+    _pred(engine, made=AS_OF - timedelta(hours=3), ticker="PG", direction="NONE", reason="none", **breadth)
+    sec = _forecasts(engine)
+    line = next(x for x in sec.lines if x.startswith("Single companies"))
+    assert "net up AAPL; net down KO; no net call on 0; only abstentions on 1" in line and "schwab-private" in line
+    # No SPY or QQQ forecast is still a missing forecast.
+    assert sec.status == "empty" and sec.facts["forecasts"] == 0 and sec.facts["newest_forecast_at"] is None
+    assert not any("ABSTAIN" in x for x in sec.lines)
+
 
 def test_forecasts_listed_with_source_age_and_schwab_label(engine):
     _pred(engine, made=AS_OF - timedelta(hours=3), ticker="SPY", conf=0.7, private=True)

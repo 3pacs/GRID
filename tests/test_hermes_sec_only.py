@@ -939,7 +939,13 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # every FAILED or TIMEOUT keeps the full backoff. No SEC, FINRA,
         # options-adapter, tick, registry or dispatch change. Needs reviewer
         # acceptance like the prior pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','aefa8b073c083f02ff52b1a284d3d47d5389132dfa677c8e7e2ff95d4d79bc4c'),(SCHED,'\nimport calendar\n','3bbce5a46a218baa62cf1e5cd3b01f8255721c92e83bc09bf297fa90a99957b2')]:
+        # OPER re-pinned aefa8b07 -> bfc3691a (2027-01-02,
+        # claude/oracle-breadth-20270102): ORACLE_BREADTH_TIMEOUT_SECONDS, the
+        # new _run_oracle_breadth_step() and its one call (7d-i) after the
+        # SPY/QQQ step. No other step's schedule, order, timeout or gate
+        # changes, and no SEC, FINRA or dispatch-prefix change. Needs reviewer
+        # acceptance like the prior pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','bfc3691a085d803a06954286d464e584df7a5803f79427ea21304491c7a76c09'),(SCHED,'\nimport calendar\n','3bbce5a46a218baa62cf1e5cd3b01f8255721c92e83bc09bf297fa90a99957b2')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)

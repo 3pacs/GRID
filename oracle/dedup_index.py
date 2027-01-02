@@ -15,6 +15,12 @@ from sqlalchemy.engine import Engine
 
 FORWARD_RECORDING_POLICY = "oracle_forward_v2"
 EXTERNAL_RECORDING_POLICY = "oracle_external_v2"
+#: One forecast per company and day from that company's own evidence (``oracle.breadth``).
+BREADTH_RECORDING_POLICY = "oracle_breadth_v1"
+#: Cohorts that are recorded and graded but teach the models nothing: their
+#: outcomes move no model counter, lesson, calibration curve or evolution, so
+#: they cannot change what another cohort's forecasts say.
+MEASUREMENT_ONLY_POLICIES = frozenset({BREADTH_RECORDING_POLICY})
 
 _DEDUP_INDEX_DDL = """
     CREATE UNIQUE INDEX IF NOT EXISTS oracle_predictions_dedup_unique

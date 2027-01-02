@@ -224,7 +224,8 @@ _DDL = [
     """CREATE TABLE oracle_predictions (
         id TEXT PRIMARY KEY, created_at TIMESTAMP, ticker TEXT, direction TEXT,
         expiry DATE, confidence REAL, model_name TEXT, verdict TEXT,
-        scored_at TIMESTAMP, dedup_keep BOOLEAN, horizon_days INTEGER, flow_context TEXT)""",
+        scored_at TIMESTAMP, dedup_keep BOOLEAN, horizon_days INTEGER, flow_context TEXT,
+        recording_policy TEXT)""",
     """CREATE TABLE oracle_prediction_rescores (
         prediction_id TEXT, scoring_version TEXT, score_class TEXT,
         official BOOLEAN, verdict TEXT, rescored_at TIMESTAMP,
