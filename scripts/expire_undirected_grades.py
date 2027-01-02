@@ -36,10 +36,11 @@ if __name__ == "__main__" and importlib.util.find_spec("config") is None:
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from intelligence.trust_scorer import EVALUATION_WINDOWS, _expires_after, _infer_signal_direction
+from ingestion.altdata.quiverquant_identity import is_calendar_dated_leftover
+from intelligence.trust_scorer import QQ_GOV_CONTRACTS, EVALUATION_WINDOWS, _expires_after, _infer_signal_direction
 from scripts.regrade_stale_price_signals import _SIGNAL_HASH, _database, _day, _digest, _instant, run, undo
 
-METHOD = "expire-undirected/1"    # change it with any change to judge()
+METHOD = "expire-undirected/2"    # change it with any change to judge()
 _ROWS_SQL = "SELECT " + _SIGNAL_HASH + """ AS signal_hash,
            id, source_type, ticker, signal_type, signal_date, signal_value, outcome, outcome_return, scored_at
     FROM signal_sources
@@ -49,11 +50,13 @@ _ROWS_SQL = "SELECT " + _SIGNAL_HASH + """ AS signal_hash,
 
 def judge(row: dict[str, Any], as_of: datetime) -> tuple[str, dict[str, Any] | None]:
     """``(reason, change)``; ``change`` only for reason ``"expire"``."""
+    signal_day = _day(row["signal_date"])
+    if row["source_type"] == QQ_GOV_CONTRACTS and is_calendar_dated_leftover(signal_day, row["signal_value"]):
+        return "not_trust_evidence", None    # the scorer never expires these, and trust leaves them out
     if _infer_signal_direction(row["signal_type"], row["signal_value"]) != "unknown":
         return "has_direction", None
     if row["scored_at"] is None:
         return "no_scoring_time", None
-    signal_day = _day(row["signal_date"])
     limit = _expires_after(EVALUATION_WINDOWS.get(row["source_type"], 7))
     if (as_of.astimezone(timezone.utc).date() - signal_day).days <= limit:
         return "not_past_the_age_limit", None

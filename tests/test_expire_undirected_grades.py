@@ -88,13 +88,16 @@ def test_a_row_changed_after_the_plan_rolls_all_back(graded, tmp_path, monkeypat
     assert _rows(graded) == before
 
 
-def test_the_age_limit_is_the_scorers(graded, monkeypatch) -> None:  # noqa: F811
+def test_what_expires_is_what_the_scorer_expires(graded, monkeypatch) -> None:  # noqa: F811
     """The scorer, given the same signals as PENDING, expires exactly the ones the plan does."""
     days = {1: 90, 2: 91}
     for i, back in days.items():
         _add(graded, i, day=AS_OF.date() - timedelta(days=back), at=SCORED, value=NONE)
     _add(graded, 3, day=AS_OF.date() - timedelta(days=97), at=SCORED, value=NONE, source="sec_filing")
-    assert _run(graded)[0]["reasons"] == {"expire": 1, "not_past_the_age_limit": 2}
+    # A government-contract row still dated by calendar quarter, then the same quarter at its fiscal end.
+    _add(graded, 4, day=date(2026, 3, 31), at=SCORED, value='{"Year": 2026, "Qtr": 1}', source="quiverquant:gov_contracts")
+    _add(graded, 5, day=date(2025, 12, 31), at=SCORED, value='{"Year": 2026, "Qtr": 1}', source="quiverquant:gov_contracts")
+    assert _run(graded)[0]["reasons"] == {"expire": 2, "not_past_the_age_limit": 2, "not_trust_evidence": 1}
     _sql(graded, "UPDATE signal_sources SET outcome = 'PENDING'")
 
     class Clock(datetime):
@@ -105,7 +108,8 @@ def test_the_age_limit_is_the_scorers(graded, monkeypatch) -> None:  # noqa: F81
     monkeypatch.setattr(trust_scorer, "datetime", Clock)
     monkeypatch.setattr(trust_scorer, "_ensure_tables", lambda _: None)
     trust_scorer.score_pending_signals(graded)
-    assert {i: r[0] for i, r in _rows(graded).items()} == {1: "PENDING", 2: "EXPIRED", 3: "PENDING"}
+    assert {i: r[0] for i, r in _rows(graded).items()} == {
+        1: "PENDING", 2: "EXPIRED", 3: "PENDING", 4: "PENDING", 5: "EXPIRED"}
 
 
 def test_a_grade_newer_than_the_rule_refuses_the_run(graded) -> None:  # noqa: F811
