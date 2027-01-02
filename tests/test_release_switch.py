@@ -514,3 +514,16 @@ def test_the_smoke_job_installs_no_packages_after_going_back() -> None:
         assert flag["type"] == "boolean" and flag["default"] is True, trigger
     installs = [s for s in smoke["jobs"]["smoke"]["steps"] if re.search(r"\bpip3?\b|\buv\b", s.get("run", ""))]
     assert [s["if"] for s in installs] == ["${{ inputs.install_dependencies }}"]
+
+
+def test_the_smoke_result_belongs_to_its_own_run() -> None:
+    """A shared file would let a run that fails early upload an earlier run's result as its own."""
+    text = (REPO / ".github" / "workflows" / "dad-smoke.yml").read_text(encoding="utf-8")
+    steps = yaml.safe_load(text)["jobs"]["smoke"]["steps"]
+    written = re.search(r'--json "([^"]+)"', next(s["run"] for s in steps if s.get("id") == "smoke")).group(1)
+    uploaded = next(s["with"]["path"] for s in steps if "upload-artifact" in s.get("uses", ""))
+    for shell, expression in (("$RUNNER_TEMP", "${{ runner.temp }}"), ("${GITHUB_RUN_ID}", "${{ github.run_id }}"),
+                              ("${GITHUB_RUN_ATTEMPT}", "${{ github.run_attempt }}")):
+        assert shell in written
+        written = written.replace(shell, expression)
+    assert written == uploaded
