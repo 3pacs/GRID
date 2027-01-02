@@ -1,4 +1,5 @@
 - 2027-01-02 claude, branch `claude/setup-night-research-20270102`, base origin/main af0f48954.
   - Change: `intelligence/setup_agents/night.py` and `night_sources.py`, a paper-only night run. It reads 8-Ks, headlines and crypto funding GRID already holds; Gemini extracts trades somebody has to make, Haiku looks up what was tested, Opus judges, and code checks each step. Docs in `docs/reference/SETUP_AGENTS.md`.
+  - Verified: 185 tests in `tests/test_setup_agents_night.py`; 43 deliberate breaks of the code, all caught; two outside reviews and two security reviews, findings fixed; a trial on twelve days of stored filings (43 sources, 24 backed events, 24 rejected with reasons, none kept).
   - Nothing schedules it. No migration, service, order or text.
-  - Left: review, CI, merge; then the owner's word to put it on a schedule.
+  - Left: review of the exact head, CI, merge; then the owner's word to put it on a schedule. Next step for the lane: tell Opus how much an instrument normally trades, since most rejections are for want of a size.
