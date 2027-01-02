@@ -7,8 +7,15 @@ little per session. This cohort adds the companies of
 
 What keeps it from being 38 copies of one market call: each model reads only
 registry rows published about that company (``EVIDENCE_OWN_TICKER``). A replay
-of 2026-12-30 and 12-31 with the normal evidence gave the same vote on all 41
-core names, because most of what the models read there carries no ticker.
+of 2026-12-30 and 12-31 with the normal evidence gave the same market-wide vote
+on all 41 core names: a model without registry rows falls back to every
+eligible feature of its families (``OracleEngine._gather_signals``), whichever
+company the feature is about. The same replay on own evidence gave 16 and 18
+directional calls on the 38 companies, on both sides.
+
+How little each call rests on: in that replay about 21 models gave one identical
+answer per company, built from at most three ``alpha_research`` equity factors
+(one company's came from ``lever_pullers``). Count it as one opinion, not 21.
 
 What keeps it apart from the SPY/QQQ record:
 
