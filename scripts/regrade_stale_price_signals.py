@@ -108,7 +108,8 @@ _SPOTS_SQL = (
 )
 _UPDATE_SQL = """
     UPDATE signal_sources SET outcome = :outcome, outcome_return = :ret, scored_at = :at
-    WHERE id = :id AND outcome = :was_outcome AND outcome_return = :was_ret AND scored_at = :was_at
+    WHERE id = :id AND outcome = :was_outcome AND outcome_return IS NOT DISTINCT FROM CAST(:was_ret AS NUMERIC)
+      AND scored_at = :was_at
       AND :signal_hash = """ + _SIGNAL_HASH
 _DATABASE_SQL = """
     SELECT current_database() AS name, 'signal_sources'::regclass::oid::bigint AS table_oid,
@@ -430,9 +431,10 @@ def undo(engine: Engine, evidence: str) -> tuple[dict[str, Any], int]:
     if "refused" in summary:
         return summary, 7
     return summary, _apply(engine, [{
-        "id": int(c["id"]), "signal_hash": c["signal_hash"], "outcome": c["old_outcome"], "ret": c["old_return"],
+        "id": int(c["id"]), "signal_hash": c["signal_hash"], "outcome": c["old_outcome"],
+        "ret": c["old_return"] or None,    # a missing return is saved as an empty cell
         "at": datetime.fromisoformat(c["old_scored_at"]), "was_outcome": c["new_outcome"],
-        "was_ret": c["new_return"], "was_at": datetime.fromisoformat(receipt["regraded_at"]),
+        "was_ret": c["new_return"] or None, "was_at": datetime.fromisoformat(receipt["regraded_at"]),
     } for c in saved], summary, evidence, receipt, "undone", receipt["state"])
 
 
