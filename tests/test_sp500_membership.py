@@ -288,6 +288,19 @@ def _refresh(files, text=None, now=NOW, fetch=None, rows=ROWS, current=None, fet
                              runtime_path=runtime, committed_path=committed, now=now)
 
 
+def test_the_shipped_committed_file_lists_capri_under_one_ticker():
+    """Michael Kors Holdings took the ticker CPRI on 2019-01-02 and left the index on 2020-05-12. The source listed
+    the company under both tickers to 2018-09-18, so breadth counted it twice. It is one member, spelled ``CPRI``
+    (the spelling its stored closes use for the whole span)."""
+    doc = json.loads(MF.COMMITTED_PATH.read_text())
+    named = set(doc["base_members"]) | {t for ch in doc["changes"] for t in (*ch["add"], *ch["remove"])}
+    assert "KORS" not in named and "CPRI" in doc["base_members"]
+    members = finra_dix.Membership(doc)
+    assert "CPRI" in members.on(date(2016, 12, 30)) and "CPRI" in members.on(date(2020, 5, 11))
+    assert "CPRI" not in members.on(date(2020, 5, 12))
+    assert len(members.on(date(2018, 9, 18))) == len(members.on(date(2018, 9, 19))) == 505
+
+
 def test_the_first_run_makes_the_runtime_file_from_the_committed_one(files):
     committed, runtime = files
     before = committed.read_bytes()

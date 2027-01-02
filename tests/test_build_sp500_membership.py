@@ -195,9 +195,12 @@ def test_the_shipped_check_day_is_not_before_the_last_change():
 
 
 def test_the_shipped_history_up_to_2026_08_18_is_the_one_first_stored():
+    """The history first stored, with one reviewed correction (2027-01-02): ``KORS`` left the start set and its
+    2018-09-19 removal went with it, because the company was also listed as ``CPRI`` (first stored:
+    ``edb03242…``). A change to this hash is a change to history and needs its own review."""
     doc = json.loads(CONFIG.read_text())
     past = [doc["base_date"], doc["base_members"], [c for c in doc["changes"] if c["date"] <= "2026-08-18"]]
-    assert hashlib.sha256(json.dumps(past).encode()).hexdigest() == "edb03242f254b7af0a220b80727dbe06fdd00b18cbea098fb32560760f664c6f"
+    assert hashlib.sha256(json.dumps(past).encode()).hexdigest() == "0e4dff4fb18ebbde76c4f5adfe0cb1413e7a0d8318d9ebe77d4225009ed16458"
 
 
 def test_the_shipped_file_is_consistent():
