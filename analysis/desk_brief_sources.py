@@ -852,14 +852,34 @@ def _pct(v: Any) -> str:
     return f"{v:+.1f} %" if isinstance(v, (int, float)) else "n/a"
 
 
-def _pick_sector_row(rows, as_of: datetime, problems: list[str]):
-    """The first (newest) row computed at or before ``as_of`` that is usable; each unusable one adds a problem."""
+def _closed_day_check(calendar) -> Callable[[str], bool]:
+    """Whether a row's ``data_through`` is a day the pinned XNYS calendar covers and has no session on.
+
+    The desk writer takes its last session from the newest line of its price files, not from an exchange calendar,
+    so a bar a provider serves for a holiday becomes a row (seen once: a row dated 2026-12-25). A day the calendar
+    does not cover, or a value that is not a date, is not judged here: the other checks see it."""
+    def closed(day: str) -> bool:
+        if _calendar_date(day) is None:
+            return False
+        try:
+            return calendar.for_day(day) is None
+        except ValueError:                     # outside the pinned parts
+            return False
+    return closed
+
+
+def _pick_sector_row(rows, as_of: datetime, problems: list[str], closed: Callable[[str], bool] | None = None):
+    """The first (newest) row computed at or before ``as_of`` that is usable; each unusable one adds a problem.
+    ``closed``: says a ``data_through`` is a closed day; such a row is not a session's row and is not used."""
     for day, row_kind, schema, body, sha, computed_raw in rows:
         computed = parse_clock(computed_raw)
         if computed is None:
             problems.append(f"row for {day}: computed_at {computed_raw!r} has no offset; not used")
             continue
         if computed > as_of:
+            continue
+        if closed is not None and closed(str(day)):
+            problems.append(f"row for {day}: the exchange was closed that day (pinned XNYS calendar); not used")
             continue
         if schema != SECTOR_SCHEMA:
             problems.append(f"row for {day}: schema {schema!r}, not {SECTOR_SCHEMA}; not used")
@@ -974,7 +994,7 @@ def _sector_body_problem(rec: Any, day: str, row_kind: str) -> str | None:
 
 
 def desk_sector_state(db: str | None, kind: str, session: SessionTimes, prev_day: date, as_of: datetime,
-                      expected: date | None = None) -> Section:
+                      expected: date | None = None, *, calendar=None) -> Section:
     """The sector layer of the desk's state record (desk-sector-state/1, written by 3pacs/gex desk-state).
 
     The newest row for a session up to the previous one (pre-open) or the session itself (post-close) whose
@@ -983,18 +1003,31 @@ def desk_sector_state(db: str | None, kind: str, session: SessionTimes, prev_day
     ``expected``: the newest session the writer normally has by the brief's clock; an older row is a data problem.
 
     ``computed_at`` is the writer's own clock at insert. It is not inside the hashed body, so it is the writer's word,
-    not proof of when the row became visible; the table's insert-only triggers stop a later rewrite, nothing more."""
+    not proof of when the row became visible; the table's insert-only triggers stop a later rewrite, nothing more.
+
+    A row dated on a day the pinned XNYS calendar has no session for is not used and is a data problem: the reader
+    goes on to the next row. ``calendar``: the pinned calendar (default: the checked-in parts). If it cannot be
+    read, rows are not checked against it and the section says so."""
     title, key = "Sectors (desk-sector-state/1)", "desk_sector_state"
     src = f"{db} desk_state" if db else "desk-state state.db"
     if not db:
         return Section(key, title, "not_supplied", src, problems=("no desk_state_db configured",))
     last = prev_day if kind == "pre_open" else session.day
     problems: list[str] = []
+    closed = None
+    try:
+        if calendar is None:
+            from analysis.factory_session_calendar import PINS, FactoryCalendar
+
+            calendar = FactoryCalendar(pins=PINS)
+        closed = _closed_day_check(calendar)
+    except Exception as exc:  # noqa: BLE001 - the section is still shown, with the missing check named
+        problems.append(f"pinned calendar could not be read ({type(exc).__name__}); rows are not checked for closed days")
     chosen = None
     try:
         con = ro_sqlite(db)
         try:
-            chosen = _pick_sector_row(con.execute(_SECTOR_SQL, (last.isoformat(),)), as_of, problems)
+            chosen = _pick_sector_row(con.execute(_SECTOR_SQL, (last.isoformat(),)), as_of, problems, closed)
         finally:
             con.close()
     except Exception as exc:  # noqa: BLE001

@@ -1041,6 +1041,58 @@ def test_sector_state_missing_empty_unread_and_not_configured(tmp_path):
     assert S.desk_sector_state(late, "pre_open", SESSION, PREV, PRE, PREV).status == "empty"
 
 
+def test_sector_state_row_for_a_closed_day_is_not_used(tmp_path):
+    """The desk writer once wrote a row dated 2026-12-25 (seen on the server, read-only). The post-close brief of
+    the next session, 12-28, showed it as a session's row. It is refused now and the row before it is shown."""
+    session = S.session_times(date(2026, 12, 28))
+    prev = S.previous_session(date(2026, 12, 28))
+    assert prev == date(2026, 12, 24)
+    db = _sector_db(tmp_path, [("2026-12-23", "2026-12-24T06:45:15Z"), ("2026-12-24", "2026-12-25T06:45:13Z"),
+                               ("2026-12-25", "2026-12-26T06:45:14Z")])
+    post = B.default_as_of("post_close", session)
+    sec = S.desk_sector_state(db, "post_close", session, prev, post, prev)
+    assert sec.status == "ok" and sec.facts["record_date"] == "2026-12-24"
+    assert sec.lines[0] == "row for session 2026-12-24 (live), computed 2026-12-25T06:45:13Z"
+    assert sec.problems == ("row for 2026-12-25: the exchange was closed that day (pinned XNYS calendar); not used",)
+    # the pre-open brief never reads past the previous session, so it neither uses nor reports the row
+    pre = S.desk_sector_state(db, "pre_open", session, prev, B.default_as_of("pre_open", session), prev)
+    assert pre.facts["record_date"] == "2026-12-24" and not pre.problems
+
+
+def test_sector_state_only_a_closed_day_row_is_empty_with_the_reason(tmp_path):
+    session = S.session_times(date(2026, 12, 28))
+    prev = S.previous_session(date(2026, 12, 28))
+    db = _sector_db(tmp_path, [("2026-12-25", "2026-12-26T06:45:14Z")])
+    sec = S.desk_sector_state(db, "post_close", session, prev, B.default_as_of("post_close", session), prev)
+    assert sec.status == "empty"
+    assert sec.problems == ("no row computed before the brief's clock",
+                            "row for 2026-12-25: the exchange was closed that day (pinned XNYS calendar); not used")
+
+
+def test_sector_state_closed_day_check_judges_only_days_the_calendar_covers():
+    from analysis.factory_session_calendar import PINS, FactoryCalendar
+
+    closed = S._closed_day_check(FactoryCalendar(pins=PINS))
+    assert closed("2026-12-25") and closed("2026-12-26") and closed("2027-01-01")     # holiday, Saturday, holiday
+    assert not closed("2026-12-24") and not closed("2026-12-28")                      # half-day session, session
+    assert not closed("2015-06-13")       # a Saturday before the pinned parts begin: not judged
+    assert not closed("2031-01-01")       # after they end: not judged
+    assert not closed("12/25/2026") and not closed("")
+
+
+def test_sector_state_says_so_when_the_calendar_cannot_be_read(tmp_path, monkeypatch):
+    import analysis.factory_session_calendar as FSC
+
+    def boom(*a, **k):
+        raise OSError("no manifest")
+
+    monkeypatch.setattr(FSC, "FactoryCalendar", boom)
+    db = _sector_db(tmp_path, [("2026-11-19", "2026-11-20T06:45:08Z")])
+    sec = S.desk_sector_state(db, "pre_open", SESSION, PREV, PRE, PREV)
+    assert sec.status == "ok" and sec.facts["record_date"] == "2026-11-19"
+    assert sec.problems == ("pinned calendar could not be read (OSError); rows are not checked for closed days",)
+
+
 def test_sector_state_opens_read_only(tmp_path):
     db = _sector_db(tmp_path, [("2026-11-19", "2026-11-20T06:45:08Z")])
     con = S.ro_sqlite(db)
