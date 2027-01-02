@@ -75,20 +75,22 @@ PENDING_DAYS = 7
 #: The furthest back a run looks after nights that were missed.
 MAX_LOOKBACK_DAYS = 60
 #: Tickers that are also words, which a filing may print in capitals in a heading.
-TICKER_WORDS = frozenset("""a all an and any are be by can co for go has he it its key new no now of on one or our out so the to
-up we well you""".split())
+TICKER_WORDS = frozenset("""a all an and any are be bond by can co for fund go has he it its key new no note now of on one or our
+out so the to unit up usa we well you""".split())
 MAX_EVENTS = 3
+#: Older pages sent again in one run, so that a long outage does not end in a flood of copies.
+MAX_RESENT = 5
 #: Calls without an answer after which a run stops asking that model.
 MAX_BROKEN = 2
 MAX_ANSWER = 400_000
 #: Words that name no instrument on their own.
-GENERIC = frozenset("""a adrs ads adss all american an and any b beneficial c certain class common company convertible corporation debentures
-depositary due each etf exchange fund interest interests issuer its new no notes of offering offerings ordinary our
+GENERIC = frozenset("""a adrs ads adss all american an and any b beneficial bond bonds c certain class common company convertible corporation debentures
+depositary due each etf exchange fund interest interests issuer its new no note notes of offering offerings ordinary our
 outstanding par parent per preferred receipts registrant s secured security securities senior series share shares stock
-subordinated such the trust underlying units unsecured value voting warrants""".split())
+subordinated such the trust underlying unit units unsecured us usa value voting warrants""".split())
 #: Capitals that look like a ticker in a filing and are not one.
-NOT_TICKERS = frozenset("""adr adrs ads adss asr atm bond bonds ceo cfo class corp etf etfs fda fund funds gaap inc ipo llc
-lp ltd note notes nyse plc sec share spac stock trust unit units us usa usd""".split())
+NOT_TICKERS = frozenset("""adr adrs ads adss asr atm bonds ceo cfo class corp etf etfs fda funds gaap inc ipo llc lp ltd
+notes nyse plc sec share spac stock trust units us usd""".split())
 #: A finding that closes its trade: it was tested and did not hold.
 CLOSED_VERDICTS = frozenset({"NOT_CONFIRMED", "FAILED_BAR"})
 #: UTC weekday hours in which Opus is left to the trader and the afternoon pick, which share its call limit. No call
@@ -273,9 +275,10 @@ def _find(value: str, text_: str) -> re.Match[str] | None:
 
 #: Where a sentence may end; the tick boxes of the cover end one too.
 _STOP = re.compile(r"""[.!?]["')]*\s+(?=["'(]*[A-Z]|\d{1,3} Item \d)|\s*\[\.\.\.\]\s*|[\u2610-\u2612]\s*""")
-#: What stands before a full stop that does end one. "Bros.", "Sec." and "1." do not: too long a quote is harmless, and too
+#: What stands before a full stop that does end one. "Bros.", "Sec.", "seq.", "(a)." and "1." do not: too long a quote is harmless, and too
 #: short a one can lose a "not".
-_ENDS = re.compile(r"""(?:(?<![A-Za-z.])[a-z]{3,}|\d{3,}|[)%"'])$""")
+_ENDS = re.compile(r"""(?:(?<![A-Za-z.])(?!(?:approx|arts?|etc|paras?|pts?|regs?|secs?|seq|vols?)$)[a-z]{3,}|\d{4,}|
+    (?<!\(\w)(?<!\(\w\w)(?<!\(\w\w\w)[)%"'])$""", re.X)
 
 
 def passage(quote: str, source: src.Source, most: int = 500) -> str:
@@ -983,11 +986,12 @@ def _since(ledger: Ledger, cutoff: datetime, days: float) -> tuple[datetime, lis
     """How far back to look: ``days``, or further to the last look that read every feed and to the oldest source that
     nobody has read yet, so that missed nights, and a long list after them, lose nothing."""
     last = next((datetime.fromisoformat(r["cutoff"]) for r in reversed(ledger.of("gathered")) if r.get("whole")), cutoff)
-    last = min([last, *(datetime.fromisoformat(at) - timedelta(seconds=1) for at in _unread(ledger).values())])
-    since, floor = min(last, cutoff - timedelta(days=days)), cutoff - timedelta(days=max(days, MAX_LOOKBACK_DAYS))
-    if since >= floor:
+    unread = [datetime.fromisoformat(at) - timedelta(seconds=1) for at in _unread(ledger).values()]
+    floor = cutoff - timedelta(days=max(days, MAX_LOOKBACK_DAYS))
+    since = max(floor, min([last, cutoff - timedelta(days=days), *unread]))
+    if last >= floor:
         return since, []
-    return floor, [f"Nothing that reached GRID from {last:%Y-%m-%d} to {floor:%Y-%m-%d} was looked at: too long ago"]
+    return since, [f"Nothing that reached GRID from {last:%Y-%m-%d} to {floor:%Y-%m-%d} was looked at: too long ago"]
 
 
 def _unread(ledger: Ledger) -> dict[str, str]:
@@ -1048,13 +1052,14 @@ def main(argv: list[str] | None = None) -> int:
         ledger, run_id = run_night(get_engine(), home, a.raw_dir, ask=ask, days=a.days, max_sources=a.max_sources)
         print(_page(ledger, home, run_id))
         failed = []
-        for run in ledger.unreported(run_id) if a.post else [run_id]:  # a page on disk is not a page that arrived
+        late = [r for r in ledger.unreported(run_id) if r != run_id] if a.post else []  # written, but never arrived
+        for run in [run_id, *late[:MAX_RESENT]]:
             if a.post and not post(_page(ledger, home, run), f"night-{run.lower()}"):
                 failed.append(run)
             else:
                 ledger.add("reported", datetime.now(UTC), run=run)
         if failed:
-            print(f"written but not delivered, and sent again by the next run: {', '.join(failed)}", file=sys.stderr)
+            print(f"written but not delivered, and sent again by a later run: {', '.join(failed)}", file=sys.stderr)
             return 3
         return 4 if ledger.of("end")[-1].get("broke") else 0
 

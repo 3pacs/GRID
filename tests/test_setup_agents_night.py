@@ -506,6 +506,23 @@ def test_a_quoted_sentence_leaves_out_the_form_around_it() -> None:
     assert N.passage("ACME will redeem all of its notes", src) == "Item 7.01 ACME will redeem all of its notes on January 5."
 
 
+@pytest.mark.parametrize("text", [
+    "The bank is under no duty pursuant to para. A to buy shares in the market.",
+    "The bank may not, pursuant to 15 U.S.C. 78a et seq. Exchange Act, buy shares in the market.",
+    "The bank is not required under 17 U.S.C. Sec. 203. B to buy shares in the market.",
+    "None of the following will occur: (a). Bank will buy shares in the market.",
+    "None of the following will occur: (iii). Bank will buy shares in the market."])
+def test_a_reference_to_the_law_does_not_cut_off_the_not(text: str) -> None:
+    assert N.passage("buy shares in the market", _source(text=f"It was so agreed. {text} Nothing else was agreed.")) == text
+
+
+@pytest.mark.parametrize("word", ["UNIT", "BOND", "NOTE", "FUND", "USA"])
+def test_a_ticker_that_is_also_a_word_counts_where_tickers_stand(word: str) -> None:
+    assert N._names_it(word) is False and N._is_ticker(word)
+    assert N._in_text(word, f"Uniti Group (Nasdaq: {word}) will join the index")
+    assert not N._in_text(word, f"Each {word} will be redeemed")
+
+
 def test_a_few_words_between_two_cuts_are_no_quote() -> None:
     assert N.passage("Big Bank will buy it all", _source(text="x [...] Big Bank will buy it all [...] y")) == ""
 
@@ -1218,6 +1235,24 @@ def test_a_long_list_after_missed_nights_is_read_to_its_end(command, trouble: st
     assert len(command.ledger().done_refs()) == 10 and not any("too old" in x for r in command.ledger().of("end") for x in r["notes"])
 
 
+def test_a_source_nobody_could_read_does_not_make_the_days_unlooked_at(tmp_path: Path) -> None:
+    led = N.Ledger.open(tmp_path / "ledger.jsonl")
+    led.add("gathered", NOW, run="r", counts={}, whole=True, cutoff=(NOW - timedelta(days=1)).isoformat(),
+            unread={"bad": (NOW - timedelta(days=61)).isoformat()})
+    assert N._since(led, NOW, 7) == (NOW - timedelta(days=N.MAX_LOOKBACK_DAYS), [])
+
+
+def test_a_long_outage_does_not_end_in_a_flood(command) -> None:
+    command.up = False
+    for _ in range(N.MAX_RESENT + 2):
+        command.run("--post")
+    tries = len(command.on_disk)
+    assert command.run("--post") == 3 and len(command.on_disk) == tries + 1 + N.MAX_RESENT
+    command.up = True
+    assert command.run("--post") == 0 and len(command.posted) == 1 + N.MAX_RESENT
+    assert command.run("--post") == 0 and len(command.posted) == N.MAX_RESENT + 5  # one a night, and every one arrived
+
+
 def test_a_page_the_hub_refuses_does_not_hold_up_the_others(command) -> None:
     command.up = False
     assert command.run("--post") == 3
@@ -1260,7 +1295,7 @@ def test_a_page_that_did_not_arrive_is_sent_again_as_it_was(command) -> None:
     command.up = True
     assert command.run("--post") == 0
     pages = [p for _, p in command.posted]
-    assert len(pages) == 3 and "This run did not finish." in pages[0] and pages[1] == first and "1 idea kept" in first
+    assert len(pages) == 3 and "This run did not finish." in pages[1] and pages[2] == first and "1 idea kept" in first
     assert command.run("--post") == 0 and len(command.posted) == 4 and list(command.home.glob("*.part")) == []
     with N._locked(command.home / ".lock") as held:
         assert held and command.run("--post") == 5
