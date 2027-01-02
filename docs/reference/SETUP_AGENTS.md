@@ -78,7 +78,9 @@ and pacing allow it.
   holds hashes and lengths, never prompt, answer or stderr text. Consecutive `limited` or
   `timeout` outcomes back off.
 - **Background calls:** `run(..., background=True)` is for a caller that must not get in anyone's way. Its calls count
-  toward the interval and the window, but a failed one never makes a later caller wait longer.
+  toward the interval and the window, but a failed one never makes a later caller wait longer. A process that still
+  runs an older `runner.py` does not know the mark, so every caller of a shared data directory must be on this version
+  before anything makes background calls.
 - **Safety:**
   - list argv, no shell, prompt on stdin, a throwaway working directory;
   - Haiku and Opus run with `--safe-mode --tools ""`, so no user hooks, CLAUDE.md, plugins or MCP load;
@@ -181,10 +183,10 @@ python -m intelligence.setup_agents.night resume --data-dir <dir>     # after a 
   the next one.
 - **Nothing is lost quietly.** What was in a call without an answer is sent again on a later night, after the others
   and in ever smaller groups, so a bad item soon stands alone. An idea waits up to 7 days and is then closed on the
-  page as never judged. A source is looked for until it is older than `--days`, and then named as never read. A run
-  looks back at least `--days`, and after missed or paused nights to the last look that read every feed, at most 60
-  days. Each run has its own page; one that did not arrive is sent again by the next run with `--post`. A dead feed, a
-  skipped agent, unread filings and anything left over are named.
+  page as never judged. A run looks back at least `--days`, and further to the last look that read every feed and to
+  the oldest source nobody has read yet, at most 60 days. What falls out of that unread is named. Each run has its own
+  page; one that did not arrive is sent again by the next run with `--post`, and does not hold up the others. A dead
+  feed, a skipped agent, unread filings and anything left over are named.
 - **The same trade** is the same ticker, side and kind within 30 days; for a name that is not a ticker, also the same
   filer. After a rejection a new 8-K is judged again, because a plan may be signed now, and so is a headline that
   brings a new size or date.

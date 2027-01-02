@@ -87,8 +87,8 @@ depositary due each etf exchange fund interest interests issuer its new no notes
 outstanding par parent per preferred receipts registrant s secured security securities senior series share shares stock
 subordinated such the trust underlying units unsecured value voting warrants""".split())
 #: Capitals that look like a ticker in a filing and are not one.
-NOT_TICKERS = frozenset("""adr adrs ads adss asr atm ceo cfo corp etf etfs gaap inc ipo llc lp ltd nyse plc sec spac us
-usd""".split())
+NOT_TICKERS = frozenset("""adr adrs ads adss asr atm bond bonds ceo cfo class corp etf etfs fda fund funds gaap inc ipo llc
+lp ltd note notes nyse plc sec share spac stock trust unit units us usa usd""".split())
 #: A finding that closes its trade: it was tested and did not hold.
 CLOSED_VERDICTS = frozenset({"NOT_CONFIRMED", "FAILED_BAR"})
 #: UTC weekday hours in which Opus is left to the trader and the afternoon pick, which share its call limit. No call
@@ -271,9 +271,11 @@ def _find(value: str, text_: str) -> re.Match[str] | None:
     return re.search(rf"(?<![\w.,]){re.escape(v)}(?!\w|[.,]\d{after})", text_, re.I) if v else None
 
 
-#: Where a sentence ends: also at a page number before the next item, and at the tick boxes of the cover.
+#: Where a sentence may end; the tick boxes of the cover end one too.
 _STOP = re.compile(r"""[.!?]["')]*\s+(?=["'(]*[A-Z]|\d{1,3} Item \d)|\s*\[\.\.\.\]\s*|[\u2610-\u2612]\s*""")
-_SHORT = re.compile(r"(?:\b(?:Inc|Corp|Ltd|Co|No|Mr|Ms|Dr|St)|\b[A-Z](?:\.[A-Z])*)$")
+#: What stands before a full stop that does end one. "Bros.", "Sec." and "1." do not: too long a quote is harmless, and too
+#: short a one can lose a "not".
+_ENDS = re.compile(r"""(?:(?<![A-Za-z.])[a-z]{3,}|\d{3,}|[)%"'])$""")
 
 
 def passage(quote: str, source: src.Source, most: int = 500) -> str:
@@ -288,7 +290,8 @@ def passage(quote: str, source: src.Source, most: int = 500) -> str:
     a, b, before, after = 0, len(body), False, False
     for m in _STOP.finditer(body):
         cut_ = "[" in m.group()
-        if not cut_ and _SHORT.search(body[max(0, m.start() - 12):m.start()]):
+        if m.group()[0] in ".!?" and not _ENDS.search(body[max(0, m.start() - 40):m.start()]) and not re.match(
+                r"\d{1,3} Item \d", body[m.end():m.end() + 12]):  # a page number, and the next item of the form
             continue
         if m.end() <= found.start():
             a, before = m.end(), cut_
@@ -885,11 +888,12 @@ def _locked(path: Path) -> Iterator[bool]:
 
 
 def gather(engine: Any, raw_dir: Path, *, since: datetime, cutoff: datetime, seen: set[str], limit: int,
-           waiting: list[str] = ()) -> tuple[list[src.Source], dict[str, int], list[str], list[str]]:
-    """Unread sources, the strongest kind first and then the newest, at most ``limit``; counts, notes and what is left.
+           waiting: dict[str, str]) -> tuple[list[src.Source], dict[str, int], list[str], dict[str, str]]:
+    """Unread sources, the strongest kind first and then the newest, at most ``limit``; counts, notes, and everything
+    that is unread with the time GRID had it.
 
-    A feed that fails is named and does not stop the others. ``waiting`` is what the last run left: a source that has
-    since grown too old to be looked at is named too.
+    A feed that fails is named and does not stop the others. ``waiting`` is what earlier runs did not read: a source that
+    has since grown too old to be looked at is named too.
     """
     from ingestion.altdata.hyperliquid_puller import HL_COINS
 
@@ -917,14 +921,14 @@ def gather(engine: Any, raw_dir: Path, *, since: datetime, cutoff: datetime, see
     fresh = [s for s in found if s.ref not in seen]
     fresh.sort(key=lambda s: (src.rank(s), -s.known_at.timestamp()))
     gone = set(waiting) - seen - {s.ref for s in fresh}
-    left = [s.ref for s in fresh[limit:]]
-    if left:
-        notes.append(f"{len(left)} sources were left for the next run")
+    unread = {s.ref: s.known_at.astimezone(UTC).isoformat() for s in fresh}
+    if len(fresh) > limit:
+        notes.append(f"{len(fresh) - limit} sources were left for the next run")
     if any("could not be read" in n for n in notes):
-        left += sorted(gone)  # a dead feed, not old age
+        unread |= {ref: waiting[ref] for ref in gone}  # a dead feed, not old age
     elif gone:
         notes.append(f"{len(gone)} sources were never read and are now too old")
-    return fresh[:limit], counts, notes, left
+    return fresh[:limit], counts, notes, unread
 
 
 def _findings(engine: Any) -> list[dict[str, Any]]:
@@ -949,18 +953,17 @@ def run_night(engine: Any, home: Path, raw_dir: Path, *, ask: Ask, days: float, 
         why = f"{ledger.dry_streak()} ideas in a row were rejected or already tested. Restart it with the resume command."
         ledger.add("start", cutoff, run=run_id, cutoff=cutoff.isoformat(), paused=why)
         Night(ledger, ask, run_id, clock).settle()
-        ledger.add("end", clock(), run=run_id, notes=[], left=_left(ledger))
+        ledger.add("end", clock(), run=run_id, notes=[])
         return ledger, run_id
     ledger.add("start", cutoff, run=run_id, cutoff=cutoff.isoformat())
     night = Night(ledger, ask, run_id, clock)
-    sources: list[src.Source] = []
-    left, broke = _left(ledger), None
-    since, gap = _since(ledger, cutoff, days)
+    broke = None
     try:
-        sources, counts, night.notes, left = gather(
+        since, gap = _since(ledger, cutoff, days)
+        sources, counts, night.notes, unread = gather(
             engine, raw_dir, since=since, cutoff=cutoff, seen=ledger.done_refs(),
-            limit=max_sources, waiting=left)
-        ledger.add("gathered", clock(), run=run_id, counts=counts, cutoff=cutoff.isoformat(),
+            limit=max_sources, waiting=_unread(ledger))
+        ledger.add("gathered", clock(), run=run_id, counts=counts, cutoff=cutoff.isoformat(), unread=unread,
                    whole=not any("could not be read" in n for n in night.notes))
         night.notes += gap
         night.read(sources)
@@ -972,23 +975,26 @@ def run_night(engine: Any, home: Path, raw_dir: Path, *, ask: Ask, days: float, 
     except Exception as exc:  # noqa: BLE001 - what was kept before this must still be reported
         log.exception("night run broke off")
         broke = type(exc).__name__
-    done = ledger.done_refs()
-    left += [s.ref for s in sources if s.ref not in done]
-    ledger.add("end", clock(), run=run_id, notes=night.notes, left=left, broke=broke)
+    ledger.add("end", clock(), run=run_id, notes=night.notes, broke=broke)
     return ledger, run_id
 
 
 def _since(ledger: Ledger, cutoff: datetime, days: float) -> tuple[datetime, list[str]]:
-    """How far back to look: ``days``, or to the last look that read every feed, so that missed nights lose nothing."""
-    last = next((datetime.fromisoformat(r["cutoff"]) for r in reversed(ledger.of("gathered")) if r["whole"]), cutoff)
+    """How far back to look: ``days``, or further to the last look that read every feed and to the oldest source that
+    nobody has read yet, so that missed nights, and a long list after them, lose nothing."""
+    last = next((datetime.fromisoformat(r["cutoff"]) for r in reversed(ledger.of("gathered")) if r.get("whole")), cutoff)
+    last = min([last, *(datetime.fromisoformat(at) - timedelta(seconds=1) for at in _unread(ledger).values())])
     since, floor = min(last, cutoff - timedelta(days=days)), cutoff - timedelta(days=max(days, MAX_LOOKBACK_DAYS))
     if since >= floor:
         return since, []
     return floor, [f"Nothing that reached GRID from {last:%Y-%m-%d} to {floor:%Y-%m-%d} was looked at: too long ago"]
 
 
-def _left(ledger: Ledger) -> list[str]:
-    return next((r.get("left") or [] for r in reversed(ledger.of("end"))), [])
+def _unread(ledger: Ledger) -> dict[str, str]:
+    """What the last look found and no run has read, with the time GRID had it."""
+    done = ledger.done_refs()
+    found = next((r.get("unread") or {} for r in reversed(ledger.of("gathered"))), {})
+    return {ref: at for ref, at in found.items() if ref not in done}
 
 
 def post(path: Path, slug: str, reporter: str = "agent-report") -> bool:
@@ -999,6 +1005,16 @@ def post(path: Path, slug: str, reporter: str = "agent-report") -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return f"agent-report sent: setup-night/{slug} " in done.stdout + done.stderr
+
+
+def _page(ledger: Ledger, home: Path, run: str) -> Path:
+    """The run's page on disk, written once."""
+    path = home / f"{run}.md"
+    if not path.exists():
+        part = path.with_suffix(".part")
+        part.write_text(report(ledger, run), encoding="utf-8")
+        part.replace(path)
+    return path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1030,17 +1046,16 @@ def main(argv: list[str] | None = None) -> int:
         runner.install_stop_handlers()
         ask = asker(a.data_dir, stop_at=time.time() + a.max_minutes * 60, any_hour=a.any_hour)
         ledger, run_id = run_night(get_engine(), home, a.raw_dir, ask=ask, days=a.days, max_sources=a.max_sources)
+        print(_page(ledger, home, run_id))
+        failed = []
         for run in ledger.unreported(run_id) if a.post else [run_id]:  # a page on disk is not a page that arrived
-            path = home / f"{run}.md"
-            if run == run_id or not path.exists():
-                part = path.with_suffix(".part")
-                part.write_text(report(ledger, run), encoding="utf-8")
-                part.replace(path)
-            print(path)
-            if a.post and not post(path, f"night-{run.lower()}"):
-                print("the page is written but was not delivered; the next run sends it again", file=sys.stderr)
-                return 3
-            ledger.add("reported", datetime.now(UTC), run=run)
+            if a.post and not post(_page(ledger, home, run), f"night-{run.lower()}"):
+                failed.append(run)
+            else:
+                ledger.add("reported", datetime.now(UTC), run=run)
+        if failed:
+            print(f"written but not delivered, and sent again by the next run: {', '.join(failed)}", file=sys.stderr)
+            return 3
         return 4 if ledger.of("end")[-1].get("broke") else 0
 
 

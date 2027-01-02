@@ -184,7 +184,7 @@ def test_a_ticker_must_stand_in_the_text_as_a_ticker(text: str, said: str, ok: b
 def test_words_that_every_filing_uses_name_no_security() -> None:
     for said in ("the Company\u2019s common stock", "common stock, par value $0.01 per share", "Class A Ordinary Shares",
                  "Convertible Senior Notes due 2029", "American Depositary Shares", "Shares of Beneficial Interest", "the Offering",
-                 "underlying shares", "ETF", "ASR", "NYSE"):
+                 "underlying shares", "ETF", "ASR", "NYSE", "NOTES", "STOCK", "TRUST", "USA"):
         assert "instrument" in N.event_problem(_event(instrument=said), _source(text=BODY + " " + said)), said
     assert N._names_it("Acme common stock") and N._names_it("3M")
 
@@ -480,14 +480,21 @@ def test_a_quote_that_runs_over_a_cut_is_not_a_quote() -> None:
     ("repurchase agreement with Big Bank to repurchase $25", ""),
     ("Big Bank will buy shares in the open market until March 3", ""),
     ("\u200b" * 25, ""),
-    ("obligated to buy shares from", "Big Bank is not obligated to buy shares from Acme Corp. Holdings before May."),
+    ("obligated to buy shares from", "Big Bank is not obligated to buy shares from Acme Corp. Holdings before noon."),
     ("big bank will buy shares in the open market until", QUOTE),
-    ("accelerated share repurchase agreement", "On December 30, 2026 the Company entered into an accelerated share repurchase agreement "
+    ("accelerated share repurchase agreement", "Acme Corp. Common Stock ACME Nasdaq. On December 30, 2026 the Company entered into an accelerated share repurchase agreement "
      "with Big Bank to repurchase $250 million of its common stock."),
+    ("Discovery to sell shares", "Nothing in this agreement obligates Warner Bros. Discovery to sell shares."),
+    ("Buy shares in the street", "Big Bank shall not: 1. Buy shares in the street; 2. Sell them."),
+    ("Jones to sell any of them", "The board did not authorize Messrs. Smith and Jones to sell any of them."),
+    ("obligated to buy in the lane", "It is not, under Sec. B of the Agreement, obligated to buy in the lane."),
     ("bank pays ACME a fee every", "... word the bank pays ACME a fee every single month of ..."),
 ])
 def test_the_page_quotes_the_whole_sentence(quote: str, shown: str) -> None:
-    src = _source(text=BODY + " Big Bank is not obligated to buy shares from Acme Corp. Holdings before May. Half [...] alf a word the "
+    src = _source(text=BODY + " Big Bank is not obligated to buy shares from Acme Corp. Holdings before noon. Half of it ends here. "
+                  "Nothing in this agreement obligates Warner Bros. Discovery to sell shares. Big Bank shall not: 1. Buy shares in the "
+                  "street; 2. Sell them. The board did not authorize Messrs. Smith and Jones to sell any of them. It is not, under "
+                  "Sec. B of the Agreement, obligated to buy in the lane. Half [...] alf a word the "
                   "bank pays ACME a fee every single month of the yea [...] end")
     assert N.passage(quote, src) == shown
     assert ("quote" in N.event_problem(_event(quote=quote), src)) is (not shown)
@@ -497,6 +504,10 @@ def test_a_quoted_sentence_leaves_out_the_form_around_it() -> None:
     src = _source(text="Check the box if it is an emerging growth company \u2610 Item 7.01 ACME will redeem all of its notes on "
                   "January 5. 3 Item 2.01. Other")
     assert N.passage("ACME will redeem all of its notes", src) == "Item 7.01 ACME will redeem all of its notes on January 5."
+
+
+def test_a_few_words_between_two_cuts_are_no_quote() -> None:
+    assert N.passage("Big Bank will buy it all", _source(text="x [...] Big Bank will buy it all [...] y")) == ""
 
 
 def test_a_very_long_sentence_is_cut_with_a_mark() -> None:
@@ -548,6 +559,12 @@ def test_what_could_change_a_rejection_is_judged_again(tmp_path: Path, first: st
     night.look_up(FINDINGS)
     night.judge()
     assert _results(night) == [first, first if again else "duplicate"]
+
+
+def test_the_same_trade_twice_in_one_filing_is_judged_once(tmp_path: Path) -> None:
+    night = _full(tmp_path, gemini=[{"events": [_event(), _event(what="Big Bank must return shares")]}],
+                  opus=[{"verdicts": [_keep(keep=False)]}])
+    assert _results(night) == ["rejected", "duplicate"]
 
 
 def test_a_repeat_waits_for_the_first_and_takes_its_place_if_nobody_judges_it(tmp_path: Path) -> None:
@@ -664,7 +681,7 @@ def _dry(ledger: N.Ledger, n: int, result: str = "rejected") -> None:
 
 def _run(tmp_path: Path, monkeypatch, models: Models, sources=(), now: datetime = NOW) -> tuple[N.Ledger, str]:
     monkeypatch.setattr(N, "_findings", lambda e: FINDINGS)
-    monkeypatch.setattr(N, "gather", lambda *a, seen, **k: ([s for s in sources if s.ref not in seen], {}, [], []))
+    monkeypatch.setattr(N, "gather", lambda *a, seen, **k: ([s for s in sources if s.ref not in seen], {}, [], {s.ref: NOW.isoformat() for s in sources}))
     return N.run_night(None, tmp_path, tmp_path, ask=models, days=7, max_sources=9, clock=lambda: now)
 
 
@@ -725,7 +742,7 @@ def test_a_run_that_breaks_off_still_reports_what_it_kept(tmp_path: Path, monkey
     led, run = _run(tmp_path, monkeypatch, Models(gemini=["{}"]), [_source(ref="z")], now=NOW + timedelta(days=1))
     page = N.report(led, run)
     assert "This run did not finish: ZeroDivisionError" in page and "1 idea kept" not in page
-    assert led.of("end")[-1]["left"] == ["z"] or "z" in led.done_refs()
+    assert "z" in N._unread(led)
     import db
     monkeypatch.setattr(db, "get_engine", lambda: None)
     monkeypatch.setattr(N.runner, "install_stop_handlers", lambda: None)
@@ -754,25 +771,28 @@ def test_no_trade_is_a_rejection(tmp_path: Path) -> None:
     assert _results(_full(tmp_path, opus=[{"verdicts": [_keep(direction="no_trade")]}])) == ["rejected"]
 
 
-def test_the_run_gives_gather_what_was_read_and_what_was_left(tmp_path: Path, monkeypatch) -> None:
+def test_the_run_gives_gather_what_was_read_and_what_was_not(tmp_path: Path, monkeypatch) -> None:
     led = N.Ledger.open(tmp_path / "ledger.jsonl")
-    led.add("source", NOW, run="r0", ref="done", result="read")
-    led.add("end", NOW, run="r0", notes=[], left=["old"])
+    led.add("gathered", NOW, run="older", counts={})
+    assert N._since(led, NOW, 7) == (NOW - timedelta(days=7), [])  # a row of an earlier version does not stop a run
+    led.add("source", NOW, run="r0", ref="done")
+    led.add("gathered", NOW, run="r0", counts={}, whole=True, cutoff=NOW.isoformat(),
+            unread={"done": NOW.isoformat(), "old": (NOW - timedelta(days=9)).isoformat()})
     got: dict = {}
     monkeypatch.setattr(N, "_findings", lambda e: FINDINGS)
-    monkeypatch.setattr(N, "gather", lambda *a, **k: got.update(k) or ([], {}, [], ["old"]))
+    monkeypatch.setattr(N, "gather", lambda *a, **k: got.update(k) or ([], {}, [], k["waiting"]))
     led, _ = N.run_night(None, tmp_path, tmp_path, ask=Models(), days=7, max_sources=9, clock=lambda: NOW)
-    assert got["seen"] == {"done"} and got["waiting"] == ["old"] and got["since"] == NOW - timedelta(days=7)
+    assert got["seen"] == {"done"} and list(got["waiting"]) == ["old"] and got["since"] == NOW - timedelta(days=9, seconds=1)
     _dry(led, N.PAUSE_AFTER)  # and a stop before the pause was written
     led, run = N.run_night(None, tmp_path, tmp_path, ask=Models(), days=7, max_sources=9, clock=lambda: NOW + timedelta(days=1))
-    assert led.paused() and led.of("start")[-1]["paused"] and led.of("end")[-1]["left"] == ["old"]
+    assert led.paused() and led.of("start")[-1]["paused"] and list(N._unread(led)) == ["old"]
 
 
 def test_missed_nights_are_looked_at_later(tmp_path: Path, monkeypatch) -> None:
     got: list[datetime] = []
     dead: list[str] = []
     monkeypatch.setattr(N, "_findings", lambda e: FINDINGS)
-    monkeypatch.setattr(N, "gather", lambda *a, since, **k: got.append(since) or ([], {}, list(dead), []))
+    monkeypatch.setattr(N, "gather", lambda *a, since, **k: got.append(since) or ([], {}, list(dead), {}))
 
     def night(day: int) -> str:
         led, run = N.run_night(None, tmp_path, tmp_path, ask=Models(), days=7, max_sources=9, clock=lambda: NOW + timedelta(days=day))
@@ -1062,17 +1082,18 @@ def test_a_dead_feed_is_named_and_the_others_are_read(monkeypatch) -> None:
     monkeypatch.setattr(S, "news", lambda *a: ([_source(ref="n1"), _source(ref="n2")], {"headlines": 2}))
     monkeypatch.setattr(S, "filing_rows", lambda *a: ["row"])
     monkeypatch.setattr(S, "filings", lambda rows, d, seen: ([_source(ref="f1")], {"filings": len(rows)}))
-    got, counts, notes, left = N.gather(Engine(), Path("."), since=NOW, cutoff=NOW, seen={"n1"}, limit=1, waiting=["old"])
+    got, counts, notes, left = N.gather(Engine(), Path("."), since=NOW, cutoff=NOW, seen={"n1"}, limit=1, waiting={"old": "2026-12-01T00:00:00+00:00"})
     assert len(got) == 1 and counts == {"headlines": 2, "filings": 1} and ran.count("SET TRANSACTION READ ONLY") == 3
     assert notes == ["crypto funding could not be read (RuntimeError)", "1 sources were left for the next run"]
-    assert sorted(left) == ["f1", "old"]
+    at = (NOW - timedelta(hours=5)).isoformat()
+    assert left == {"n2": at, "f1": at, "old": "2026-12-01T00:00:00+00:00"}
     monkeypatch.setattr(S, "news", lambda *a: ([_source(ref="a", ), S.Source("b", "news", NOW, "", "t", ("index_change",)),
                                                 S.Source("c", "news", NOW, "", "t", ("buyback",))], {}))
-    assert [s.ref for s in N.gather(Engine(), Path("."), since=NOW, cutoff=NOW, seen=set(), limit=9)[0]] == ["b", "c", "a", "f1"]
+    assert [s.ref for s in N.gather(Engine(), Path("."), since=NOW, cutoff=NOW, seen=set(), limit=9, waiting={})[0]] == ["b", "c", "a", "f1"]
     monkeypatch.setattr(S, "news", lambda *a: ([_source(ref="n2")], {}))
     monkeypatch.setattr(S, "crypto", lambda *a: ([], {}))
-    *_, notes, left = N.gather(Engine(), Path("."), since=NOW, cutoff=NOW, seen={"n1"}, limit=5, waiting=["old", "n1", "n2"])
-    assert notes == ["1 sources were never read and are now too old"] and left == []
+    *_, notes, left = N.gather(Engine(), Path("."), since=NOW, cutoff=NOW, seen={"n1"}, limit=5, waiting={"old": at, "n1": at, "n2": at})
+    assert notes == ["1 sources were never read and are now too old"] and sorted(left) == ["f1", "n2"]
 
 
 def test_a_spooled_report_is_not_called_delivered(tmp_path: Path) -> None:
@@ -1122,17 +1143,23 @@ def command(tmp_path: Path, monkeypatch):
     (tmp_path / "2026-12-30").rename(folder)
     late = SimpleNamespace(**{**vars(ok), "accession": "late", "stored_at": now + timedelta(days=2)})
     c = SimpleNamespace(
-        engine=FakeEngine([ok, late]), sent=[], posted=[], up=True, findings=FINDINGS, stops=[], home=tmp_path / "data" / "night",
+        engine=FakeEngine([ok, late]), sent=[], posted=[], up=True, findings=FINDINGS, trouble=[], refused=None, on_disk=[], stops=[], home=tmp_path / "data" / "night",
         answers={"gemini": {"events": [_event()]}, "haiku": {"ideas": [{"idea": 1, "same": ["f-live"]}]}, "opus": {"verdicts": [_keep()]}})
 
     def call(agent, prompt, **kw):
         c.sent.append((agent, prompt, kw))
+        trouble = c.trouble.pop(0) if c.trouble else None
+        if isinstance(trouble, BaseException):
+            raise trouble
+        if trouble:
+            return trouble
         return R.RunResult(agent, "ok", "", json.dumps(c.answers[agent]))
 
     def post(path, slug):
-        if c.up:
+        c.on_disk.append(len(list(c.home.glob("*.md"))))
+        if c.up and path != c.refused:
             c.posted.append((slug, path.read_text()))
-        return c.up
+        return c.up and path != c.refused
 
     def run(*more: str) -> int:
         return N.main(["run", "--data-dir", str(tmp_path / "data"), "--raw-dir", str(tmp_path), *more])
@@ -1166,6 +1193,41 @@ def test_the_command_from_files_to_page(command) -> None:
         assert t0 <= p["cutoff"] <= datetime.now(UTC) and p["cutoff"] - p["since"] == timedelta(days=N.PENDING_DAYS)
     assert command.run("--post") == 0 and len(command.sent) == 3  # nothing is read, looked up or judged twice
     assert "Nothing was read." in command.posted[1][1]
+
+
+@pytest.mark.parametrize("trouble", ["limit", "timeout", "killed"])
+def test_a_long_list_after_missed_nights_is_read_to_its_end(command, trouble: str) -> None:
+    def news(n: int) -> SimpleNamespace:
+        return SimpleNamespace(id=n, title=f"Name{n} to join the S&P 500 soon", summary="", url="", source="x",
+                               created_at=datetime.now(UTC) - timedelta(days=20, minutes=n))
+
+    class Dated(FakeEngine):
+        def execute(self, sql, params):
+            return [r for r in super().execute(sql, params) if getattr(r, "created_at", params["cutoff"]) > params["since"]]
+    command.engine = Dated([], [news(n) for n in range(10)])
+    command.answers["gemini"] = {"events": []}
+    command.home.mkdir(parents=True)
+    command.ledger().add("gathered", NOW, run="r0", counts={}, whole=True, cutoff=(datetime.now(UTC) - timedelta(days=21)).isoformat())
+    if trouble != "limit":
+        command.trouble = [None, R.RunResult("gemini", "timeout", "timeout") if trouble == "timeout" else KeyboardInterrupt()]
+    with pytest.raises(KeyboardInterrupt) if trouble == "killed" else contextlib.nullcontext():
+        command.run("--max-sources", "6" if trouble == "limit" else "60")
+    assert 0 < len(command.ledger().done_refs()) < 10
+    for _ in range(3):
+        assert command.run() == 0
+    assert len(command.ledger().done_refs()) == 10 and not any("too old" in x for r in command.ledger().of("end") for x in r["notes"])
+
+
+def test_a_page_the_hub_refuses_does_not_hold_up_the_others(command) -> None:
+    command.up = False
+    assert command.run("--post") == 3
+    first, = command.home.glob("*.md")
+    command.up, command.refused = True, first
+    for n in (1, 2):
+        assert command.run("--post") == 3 and len(command.posted) == n
+    assert command.on_disk == [1, 2, 2, 3, 3]  # tonight's page is there before any is sent
+    command.refused = None
+    assert command.run("--post") == 0 and len(command.posted) == 4 and len(list(command.home.glob("*.md"))) == 4
 
 
 def test_the_command_judges_nothing_without_the_findings(command) -> None:
