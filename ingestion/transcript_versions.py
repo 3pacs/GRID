@@ -59,8 +59,9 @@ def names_another_quarter(quarter: str, full_text: str) -> bool:
     it is asked for, so only a plain title counts: the first "welcome to ... call" sentence that names
     a quarter, in the first 1,500 characters. It must name one quarter and one fiscal year, without a
     comparison or an outlook, and the opening must not name ``quarter`` as well. The same quarter one
-    year later is an outlook ("fourth quarter and full year 2026 strategy"), because that call is still
-    to come while ``quarter`` is asked for. Anything less than a plain title proves nothing: False.
+    year later proves nothing: it is usually an outlook ("fourth quarter and full year 2026 strategy"),
+    though with very old SEC facts it can be a real later call. Anything less than a plain title proves
+    nothing either: False.
     """
     opening = " ".join(full_text[:1500].split()).replace("\u2019", "'").replace("\u2013", "-")
     for title in _TITLE.finditer(opening):

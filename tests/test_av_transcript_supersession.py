@@ -98,7 +98,8 @@ def _snapshot(eng):
 
 def test_fragments_are_fixed_sql_text():
     for frag in (plan.AV_VERIFIED_PROVENANCE_SQL, plan.AV_LEGACY_ROW_SQL, plan.AV_TWIN_JOIN_SQL, plan.AV_KNOWN_WRONG_CALL_SQL,
-                 plan.AV_TRANSCRIPT_DATED_SQL, plan.EARNINGS_CALENDAR_REAL_ROW_SQL):
+                 plan.AV_TRANSCRIPT_DATED_SQL, plan.AV_TRANSCRIPT_DATED_BEFORE_SQL,
+                 plan.EARNINGS_CALENDAR_REAL_ROW_SQL):
         assert "%" not in frag and "{" not in frag and ":" not in frag   # safe in psycopg %s and text() queries
 
 

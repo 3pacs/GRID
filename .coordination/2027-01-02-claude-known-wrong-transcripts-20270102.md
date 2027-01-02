@@ -1,6 +1,7 @@
 - 2027-01-02 claude, branch `claude/known-wrong-transcripts-20270102`, base origin/main 88899f8f1. GRID #1960, the follow-up promised on #2028. No migration.
   - Production, read-only: HD 2026Q3 and AMSC 2026Q2 still hold the wrong text, with the same hashes as on 2026-12-30.
-  - `ingestion/av_transcript_plan.py`: `AV_TRANSCRIPT_DATED_SQL` (read by `cross_class` and `gem_rules`) also drops those two, by ticker, quarter and exact text. The right call counts as soon as it replaces the wrong one.
-  - `ingestion/transcript_versions.py`: a title for the same quarter one year later proves nothing, because that call is still to come (the outlook wording found in the #2028 review). Odd spaces in the opening are read as plain ones.
+  - `ingestion/av_transcript_plan.py`: `AV_TRANSCRIPT_DATED_SQL` (read by `cross_class` and `gem_rules`) also drops those two, by ticker, quarter and exact text. The right call counts once it is stored.
+  - `cross_class` applies it by `known_at`: a score as of an instant before 2026-12-30 08:57:40 UTC, when #1960 first recorded both, keeps the HD call (Codex review 8302668919).
+  - `ingestion/transcript_versions.py`: a title for the same quarter one year later proves nothing, because it is usually an outlook (the wording found in the #2028 review). Odd spaces in the opening are read as plain ones.
   - Left: a wrong call without a clear dated title still can't be recognised.
   - Verified: see the pull request.
