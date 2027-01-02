@@ -493,3 +493,37 @@ def test_workflow_builds_nothing_when_going_back() -> None:
         name = step.get("name", "")
         if name.startswith("Verify") and "activate_" not in step.get("if", ""):
             assert '"$RELEASE_SHA"' in step["run"], name
+
+
+def test_the_smoke_job_runs_although_going_back_skips_verify() -> None:
+    """GitHub adds success() to an ``if`` without a status function, and success() is false once any
+    earlier job was skipped. Going back skips verify, so the smoke job was skipped in the live test."""
+    condition = WORKFLOW["jobs"]["dad-smoke"]["if"]
+    assert "!cancelled()" in condition
+    assert "needs.deploy.result == 'success'" in condition
+    assert "inputs.do_restart == true" in condition
+
+
+def test_the_smoke_job_installs_no_packages_after_going_back() -> None:
+    """Every release shares the server's packages, and the smoke job checks out the newest commit."""
+    assert WORKFLOW["jobs"]["dad-smoke"]["with"]["install_dependencies"] == "${{ !inputs.rollback_to }}"
+    smoke = yaml.safe_load((REPO / ".github" / "workflows" / "dad-smoke.yml").read_text(encoding="utf-8"))
+    triggers = smoke[True]  # YAML 1.1 reads the key ``on`` as true
+    for trigger in ("workflow_dispatch", "workflow_call"):
+        flag = triggers[trigger]["inputs"]["install_dependencies"]
+        assert flag["type"] == "boolean" and flag["default"] is True, trigger
+    installs = [s for s in smoke["jobs"]["smoke"]["steps"] if re.search(r"\bpip3?\b|\buv\b", s.get("run", ""))]
+    assert [s["if"] for s in installs] == ["${{ inputs.install_dependencies }}"]
+
+
+def test_the_smoke_result_belongs_to_its_own_run() -> None:
+    """A shared file would let a run that fails early upload an earlier run's result as its own."""
+    text = (REPO / ".github" / "workflows" / "dad-smoke.yml").read_text(encoding="utf-8")
+    steps = yaml.safe_load(text)["jobs"]["smoke"]["steps"]
+    written = re.search(r'--json "([^"]+)"', next(s["run"] for s in steps if s.get("id") == "smoke")).group(1)
+    uploaded = next(s["with"]["path"] for s in steps if "upload-artifact" in s.get("uses", ""))
+    for shell, expression in (("$RUNNER_TEMP", "${{ runner.temp }}"), ("${GITHUB_RUN_ID}", "${{ github.run_id }}"),
+                              ("${GITHUB_RUN_ATTEMPT}", "${{ github.run_attempt }}")):
+        assert shell in written
+        written = written.replace(shell, expression)
+    assert written == uploaded
