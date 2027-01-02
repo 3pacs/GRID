@@ -169,11 +169,12 @@ def test_a_count_that_collapses_is_not_a_lower_limit(monkeypatch, totals: list, 
         "Shares of the Trust will cease trading on NYSE Arca and the Sponsor will sell all of the LTC held by the Trust",
         "its shares leave Cboe BZX and it will sell all LTC tokens", "the Nasdaq-listed trust will liquidate its LTC",
         "the trust, listed on NYSE Arca under the symbol GLTC, will sell its LTC", "Trust (NYSE Arca: GLTC) sells LTC",
-        "Trust (NYSE Arca: GLTC, LTC)", "Trust (NYSE Arca: LTCN) sells LTC", "after the Nasdaq-100 fell, LTC", "the Nasdaq-listed trust sells: LTC")],
+        "Trust (NYSE Arca: GLTC, LTC)", "Trust (NYSE Arca: LTCN) sells LTC", "after the Nasdaq-100 fell, LTC", "the Nasdaq-listed trust sells: LTC",
+        "the Trust pays all of us: LTC and cash")],
     *[("CCO", w, "exchange abroad") for w in (
         "Cameco (TSX: CCO) joins", "Cameco (TSX: CCO) (NYSE: CCJ)", "(NYSE: CCJ, TSX: CCO)", "(TSX: CCO) removed from the Nasdaq-100",
         "(Toronto Stock Exchange: CCO)", "(TSX Venture Exchange: CCO)", "(London Stock Exchange: CCO)", "(Nasdaq Stockholm: CCO)",
-        "(Nasdaq First North: CCO)", "(TSX-V: CCO)", "(Cboe Canada: CCO)", "(SIX: CCO)", "(EPA:CCO)", "S&P/TSX Composite additions: CCO",
+        "(Nasdaq First North: CCO)", "(TSX-V: CCO)", "(Cboe Canada: CCO)", "(SIX: CCO)", "(tsx: CCO)", "(EPA:CCO)", "S&P/TSX Composite additions: CCO",
         "on the NYSE under the symbol CCJ and on the TSX under the symbol CCO")],
     *[("SHOP", w, "about $50 million") for w in (
         "(TSX: SHOP, NASDAQ: SHOP)", "(TSX and NYSE: SHOP)", "(NYSE and TSX: SHOP)", "(NYSE/TSX: SHOP)", "(New York Stock Exchange: SHOP)",
@@ -185,12 +186,17 @@ def test_letters_that_may_mean_something_else_are_not_known(monkeypatch, instrum
     assert said in V.look(store, instrument, ticker=True, coin=False, cutoff=NOW, words=words).said
 
 
-@pytest.mark.parametrize(("kind", "known"), [("buyback", True), ("index_change", True), ("liquidation", False), ("margin", False)])
-def test_a_share_that_joins_an_index_is_not_taken_for_a_coin(monkeypatch, kind: str, known: bool) -> None:
+@pytest.mark.parametrize(("instrument", "kind", "words", "known"), [
+    ("STX", "buyback", "Seagate buys back STX", True), ("DASH", "index_change", "DoorDash (DASH) joins the S&P 500", True),
+    ("COIN", "index_change", "Coinbase, a cryptocurrency exchange, joins", True), ("STX", "liquidation", "Seagate", False),
+    ("COIN", "margin", "a cryptocurrency exchange", False),
+    ("LTC", "index_change", "the Crypto Index Fund will liquidate its LTC after the index removed it", False),
+    ("LTC", "buyback", "the Foundation will buy back LTC tokens", False)])
+def test_a_share_that_joins_an_index_is_not_taken_for_a_coin(monkeypatch, instrument: str, kind: str, words: str, known: bool) -> None:
     store = Store(monkeypatch)
-    _stock(store, [50.0] * 30, [1e6] * 30, ticker="STX")
-    got = V.look(store, "STX", ticker=True, coin=False, cutoff=NOW, kind=kind, words="STX, a blockchain company")
-    assert (got.dollars == 5e7) == known == ("coin" not in got.said)
+    _stock(store, [50.0] * 30, [1e6] * 30, ticker=instrument)
+    got = V.look(store, instrument, ticker=True, coin=False, cutoff=NOW, kind=kind, words=words)
+    assert (got.dollars == 5e7) == known == ("a coin or a share" not in got.said)
 
 
 def test_a_company_is_not_taken_for_its_coin(monkeypatch) -> None:

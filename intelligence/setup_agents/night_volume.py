@@ -44,10 +44,10 @@ MANA MATIC NEAR PEPE POL SHIB STX TAO TON TRX UNI USDC USDT WLD XLM XMR XTZ ZEC"
 _COIN_WORDS = re.compile(r"(?i)\b(?:coins?|tokens?|crypto\w*|blockchain|digital assets?)\b")
 #: Markets abroad by name. A name that is not here is still seen when it stands right before the ticker: "(SIX: ROG)".
 _ABROAD = re.compile(
-    r"\b(?:(?i:Nasdaq) (?:Stockholm|Helsinki|Copenhagen|Iceland|Nordic|Baltic|Dubai|First North)|(?i:Cboe) (?:Canada|Europe|Australia)|TSX|TSXV|"
+    r"\b(?:(?i:Nasdaq) (?:Stockholm|Helsinki|Copenhagen|Iceland|Nordic|Baltic|Dubai|First North)|(?i:Cboe) (?:Canada|Europe|Australia)|(?i:TSXV?)|"
     r"CSE|LSE|AIM|ASX|HKEX|SEHK|NSE|BSE|SGX|JSE|KRX|TSE|Euronext|Xetra|(?:Toronto|London|Canadian|Australian|Tokyo|Korea|Hong Kong|"
     r"Singapore|Johannesburg|Frankfurt|Swiss|Bombay|TSX Venture)(?: Stock| Securities)? Exchange)\b")
-_US = r"(?i:\b(?:NYSE|New York Stock Exchange|Nasdaq|Cboe|AMEX|BATS|OTC|US)(?:[ -]?(?:American|Arca|MKT|BZX|GS|GM|CM|QB|QX|Pink|Global|Select|Capital|Stock|Markets?|Exchange))*)"
+_US = r"(?i:\b(?:NYSE|New York Stock Exchange|Nasdaq|Cboe|AMEX|BATS|OTC|(?-i:US))(?:[ -]?(?:American|Arca|MKT|BZX|GS|GM|CM|QB|QX|Pink|Global|Select|Capital|Stock|Markets?|Exchange))*)"
 _QUOTE = r"\s?[\"'\u201c\u2018]?$"
 #: A US exchange that is attached to the ticker after it: "NYSE: ", "NYSE and TSX: ", "on the NYSE under the symbol ".
 _US_BEFORE = re.compile(rf"{_US}(?:\s?(?:,|/|&|and)\s?(?:the )?[A-Z]{{2,5}})*\s?:{_QUOTE}|{_US},? (?:under|with) the (?:ticker )?(?:symbol|ticker):?{_QUOTE}")
@@ -80,8 +80,9 @@ def look(conn: Any, instrument: str, *, ticker: bool, coin: bool, cutoff: dateti
     listed = _listed(instrument, words)
     if listed == "abroad":
         return Normal("not known (the source gives the ticker on an exchange abroad)")
-    # Shares are bought back and join an index; the run's sources for those two hold no coins.
-    if listed != "us" and kind not in ("buyback", "index_change") and (instrument in COIN_SYMBOLS or _COIN_WORDS.search(words)):
+    signs = (instrument in COIN_SYMBOLS) + bool(_COIN_WORDS.search(words))
+    # What is bought back or joins an index is nearly always a share (DoorDash is DASH), so there it takes both signs.
+    if listed != "us" and signs > (kind in ("buyback", "index_change")):
         return Normal("not known (this could be a coin or a share with the same letters)")
     got = _stock(conn, instrument.replace(".", "-"), cutoff)
     if kind == "liquidation" and not got.said.startswith("not known"):
