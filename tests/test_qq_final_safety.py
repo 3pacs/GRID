@@ -65,6 +65,8 @@ def test_trust_mock_pages_all_rows_without_changing_feed_statistics(monkeypatch,
         def commit(self): counts.append(self.changed)
         def execute(self, statement, params=None):
             sql = str(statement)
+            if "WHERE hit_count > 0 OR miss_count > 0" in sql:
+                return Result()
             if "SELECT source_type" in sql:
                 return Result(rows)
             if "SELECT id FROM" in sql:

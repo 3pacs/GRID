@@ -943,6 +943,19 @@ _LEGACY_SCORED_ROWS_SQL = f"""
             ORDER BY source_type, source_id, signal_date DESC
         """
 
+# Feeds whose rows carry hits or misses from an earlier pass. One that has no
+# scored row left gets its prior back; skipped, it would keep the old trust.
+# The CASE is ``feed_source_id_sql()`` written out (a test compares them).
+_STORED_COUNTS_SQL = """
+            SELECT source_type,
+                   CASE WHEN substr(source_id, 1, 3) = 'qq_' AND position(':' in source_id) > 0
+                        THEN split_part(source_id, ':', 1) ELSE source_id END AS feed_id,
+                   MAX(signal_date)
+            FROM signal_sources
+            WHERE hit_count > 0 OR miss_count > 0
+            GROUP BY 1, 2
+        """
+
 _CORRECTED_SCORED_ROWS_SQL = f"""
             SELECT s.source_type, s.source_id, o.outcome, o.raw_return, o.signal_date, s.ticker
             FROM signal_source_outcomes o
@@ -993,9 +1006,19 @@ def _source_prior(src_type: str) -> float:
 def _load_trust_inputs(
     conn: Any, use_corrected: bool,
 ) -> tuple[list[Any], dict[tuple[str, str], dict[str, Any]]]:
-    """Scored rows plus (corrected mode only) per-feed NO_MOVE/INELIGIBLE counts."""
+    """Scored rows, plus the feeds to give their prior because no hit or miss is left.
+
+    Corrected mode: every feed with NO_MOVE/INELIGIBLE rows, with their counts.
+    Legacy mode: feeds that still store hits or misses but have no scored row.
+    """
     if not use_corrected:
-        return conn.execute(text(_LEGACY_SCORED_ROWS_SQL)).fetchall(), {}
+        scored = conn.execute(text(_LEGACY_SCORED_ROWS_SQL)).fetchall()
+        have = {(r[0], feed_source_id(r[1])) for r in scored}
+        return scored, {
+            (src_type, feed_id): {"last_signal_date": last.date() if isinstance(last, datetime) else last}
+            for src_type, feed_id, last in conn.execute(text(_STORED_COUNTS_SQL)).fetchall()
+            if (src_type, feed_id) not in have
+        }
     params = {"version": corrected_outcome_version()}
     rows = conn.execute(text(_CORRECTED_SCORED_ROWS_SQL), params).fetchall()
     neutral: dict[tuple[str, str], dict[str, Any]] = {}

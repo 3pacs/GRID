@@ -201,6 +201,21 @@ def test_a_paused_pass_moves_its_cursor_over_skipped_sources(engine, monkeypatch
     assert done["complete"] is True and [s["source_id"] for s in done["sources"]] == ["qq_house_trading"]
 
 
+def test_a_source_that_lost_its_last_grade_gets_its_prior_back_once(engine, monkeypatch):
+    """Skipped, its rows would keep the trust and the misses of grades that are gone."""
+    _run(monkeypatch, engine)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE signal_sources SET outcome = 'EXPIRED' WHERE source_type = 'quiverquant:house'"))
+    result, updates = _run(monkeypatch, engine)
+    source = next(s for s in result["sources"] if s["source_type"] == "quiverquant:house")
+    assert source["source_id"] == "qq_house_trading" and sum(updates) == 3
+    assert (source["trust_score"], source["hit_count"], source["miss_count"]) == (0.5, 0, 0)
+    assert source["last_signal_date"] == DAY.isoformat()
+    _assert_stored_equals_computed(engine, result)
+    result, updates = _run(monkeypatch, engine)
+    assert updates == [] and {s["source_type"] for s in result["sources"]} == {"news"}
+
+
 def test_a_cancelled_read_skips_nothing(engine, monkeypatch):
     """The read is only a saving. Without it every source is walked, as before."""
     _run(monkeypatch, engine)

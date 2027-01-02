@@ -72,8 +72,9 @@ def test_update_trust_scores_batches_scored_signal_rows(monkeypatch):
 
 
 def test_stored_trust_sql_groups_by_the_shared_feed_id_rule():
-    """The statement is static, so its CASE is a copy; it must not drift from the shared helper."""
+    """The statements are static, so their CASE is a copy; it must not drift from the shared helper."""
     from ingestion.altdata.quiverquant_identity import feed_source_id_sql
     from intelligence import trust_scorer
 
-    assert feed_source_id_sql() + " AS feed_id" in " ".join(trust_scorer._STORED_TRUST_SQL.split())
+    for sql in (trust_scorer._STORED_TRUST_SQL, trust_scorer._STORED_COUNTS_SQL):
+        assert feed_source_id_sql() + " AS feed_id" in " ".join(sql.split())
