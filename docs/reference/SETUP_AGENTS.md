@@ -1,6 +1,7 @@
 # Setup-hunting agents — candidate format and paced runner (phase 0)
 
-Code: `intelligence/setup_agents/`. Tests: `tests/test_setup_agents_candidate.py`, `tests/test_setup_agents_runner.py`.
+Code: `intelligence/setup_agents/`. Tests: `tests/test_setup_agents_candidate.py`, `tests/test_setup_agents_runner.py`,
+`tests/test_setup_agents_night.py`.
 Nothing here schedules itself, places an order, or touches a service.
 
 ## The plan in one paragraph
@@ -76,6 +77,10 @@ and pacing allow it.
   Reasons are classified, for example `exit 2`, `limit:usage limit` or `timeout`. The ledger
   holds hashes and lengths, never prompt, answer or stderr text. Consecutive `limited` or
   `timeout` outcomes back off.
+- **Background calls:** `run(..., background=True)` is for a caller that must not get in anyone's way. Its calls count
+  toward the interval and the window, but a failed one never makes a later caller wait longer. A process that still
+  runs an older `runner.py` does not know the mark, so every caller of a shared data directory must be on this version
+  before anything makes background calls.
 - **Safety:**
   - list argv, no shell, prompt on stdin, a throwaway working directory;
   - Haiku and Opus run with `--safe-mode --tools ""`, so no user hooks, CLAUDE.md, plugins or MCP load;
@@ -153,3 +158,79 @@ python -m intelligence.setup_agents usage --data-dir <dir> --hours 24
 The live scanner over the playbook cards, the Gemini lever reader's prompts and parsing, the
 routing to `paper_engine` / texts / digest, and the scheduler units. Installing the units is the
 owner's step.
+
+## Night research run (`night.py`, `night_sources.py`)
+
+One run reads public sources GRID already holds and leaves a short list of forced trades. Paper only: it reads no
+price and no outcome, trades nothing and sends no text. Nothing here schedules it.
+
+```bash
+python -m intelligence.setup_agents.night run --data-dir <dir> --raw-dir <8-K collector>/raw [--post]
+python -m intelligence.setup_agents.night resume --data-dir <dir>     # after a pause
+```
+
+| step | who | what it may do | what code checks |
+|---|---|---|---|
+| sources | code | picks 8-Ks by keyword, index and buyback headlines, and coins whose funding is extreme against their own 90 days | GRID had the version by the cutoff; a filing's text hashes to its `body_sha256` |
+| read | Gemini | who trades, which side, what, how much, when, with a quote | the quote and the instrument are in the text, whole words only; the page shows the source's whole sentence, so a missing "not" comes back; a name that any company could use ("Senior Notes due 2029") is refused; every figure and day of a month in Gemini's sentence is in the text, by value ("$1 billion" is "$1.0 billion", not "$1 million"), and half a figure at a cut does not count; a party, size or date that is not there word for word counts as not stated |
+| look up | Haiku | names recorded findings that tested the same trade | a closed `NOT_CONFIRMED` or `FAILED_BAR` stops the idea; an id that is not on the list is shown as such, never as "nothing recorded" |
+| judge | Opus | is somebody forced, and is the trade still ahead | a kept idea must be a valid `setup-candidate/1` with all five lever fields; a ticker or a figure that is not the source's is pointed out; the rest of its reasoning is printed under the words "which no code has checked" |
+| report | code | short list, what was not kept and why, what was not read | |
+
+- **Ledger:** `<dir>/night/ledger.jsonl`, schema `setup-night/1`, append-only. Every source, event, lookup and verdict
+  is written as it happens, and the rows of one answer go to disk together or not at all. What code can decide
+  (repeats, tested before, too old) it decides from the ledger alone, so a run that stopped anywhere is put right by
+  the next one.
+- **Nothing is lost quietly.** What was in a call without an answer is sent again on a later night, after the others
+  and in ever smaller groups, so a bad item soon stands alone. An idea waits up to 7 days and is then closed on the
+  page as never judged. A run looks back at least `--days`, and further to the last look that read every feed and to
+  the oldest source nobody has read yet, at most 60 days. What falls out of that unread is named. Each run has its own
+  page; one that did not arrive is sent again by a later run with `--post`, after that night's own page and at most
+  five a night. A dead feed, a skipped agent, unread filings and anything left over are named.
+- **Normal trading:** before Opus judges, code looks up how much the instrument trades on a normal day
+  (`night_volume.py`). Stocks: close times volume, the middle of the last 20 sessions, from Tiingo or else Yahoo, never
+  mixed; an estimate, not the money that changed hands. Stocks that neither carries: FINRA's count of trades made off
+  the exchanges, named as only a part of the market, and not given when the count has just collapsed, as after a
+  reverse split. Coins: dollars on Binance alone where stored, and the positions open on Hyperliquid. Data older than 6
+  days, fewer than 10 days, a name without a ticker, a source that names a market abroad (by exchange, city or an
+  ending such as `.TO`) or an unknown one before the ticker, or letters that could be a coin or a share are "not known"
+  with the reason. For a buyback, an index change or a margin call whose whole size reads as one plain amount ("$250M",
+  "5 million shares"), code adds how many normal days that is; "up to", yearly amounts, debts, the dollars of a margin
+  call and a closing fund's assets get no such number. Opus, the page and the verdict row (`normal`) get the same line.
+  Only what GRID had at the start of the run counts. Known limit: rarer ways to write a listing abroad, such as "(CCO
+  CN)" or "(NYSE, TSX: CCO)", can still read as the US ticker.
+- **Size on record:** a filing that says a fund will close does not say what it holds. For these, code looks up the
+  filer's net assets in the SEC's free company figures (`night_size.py`, through the reader in
+  `ingestion/altdata/sec_xbrl_financials.py`), and for a coin sets them against normal trading. The line names the day
+  the number was true and the report it is from. It is "not known" when it is older than 200 days or under $1 million
+  (a fund that has only just started), when a newer report gives no newer figure, and for more than one filer. It is
+  the filer's figure, after debts and for all its funds together, so the line names the filer: it is the size of the
+  sale only when the filer is the fund that closes. Opus, the page and the verdict row (`size_on_record`) get the same
+  line. Index changes, spin-offs and note redemptions have no such lookup yet. The excerpt that Gemini reads also takes
+  in up to six passages with large dollar or share amounts, the nearest to the announcement first.
+- **The same trade** is the same ticker, side and kind within 30 days; for a name that is not a ticker, also the same
+  filer. Evidence that any earlier idea for that trade already had is closed as a repeat. New evidence is judged on its
+  own, with the earlier verdict shown to Opus and on the page: another size or date, also when one of them is not
+  stated; another day of funding; or, after a rejection, a new 8-K in other words, because a plan may be signed now. A
+  headline in other words with the same size and date stays a repeat. The first idea for each trade is judged before
+  second looks, and of a coin's funding only the newest waiting day is judged.
+- **Pause:** after 20 trades rejected or already tested since the last night that kept one, no model is called until
+  `resume`. A trade counts once, however often it comes back. Repeats and crowded coins do not count. 20 is a starting
+  number, and a quiet month will reach it: in two trials on the same twelve days, 24 and 12 ideas were rejected and
+  none was kept.
+- **Opus's limit is shared** with the live trader and the afternoon pick, so no Opus call starts on weekdays from 13:00
+  to 21:45 UTC, or so close before that it could still be going then (`--any-hour` lifts this). Every call of the night
+  is a background call, so its failures never lengthen the trader's wait. A run makes at most two Opus calls.
+- **Outside text is data.** It goes to a model between random markers, no model has tools, and the report strips links
+  and markup from everything a model or a source wrote. A source's own link is shown only if it is a plain web address.
+- **Exit codes:** 0 done, 1 a crash or a full disk, 3 a page was not delivered (`--post` files it through
+  `agent-report`), 4 the run broke off and its page says so, 5 another run is going. A scheduler must give it a `PATH`
+  that holds the model CLIs and `agent-report`.
+- **Settled reasoning is in the filter.** Share sales a company chooses, normal buyback programs, fixed-price offers
+  and delistings are not read: Opus turned each of them down for the same reason every time. Add a kind there when its
+  rejections repeat.
+- **Limits:** the filter reads an 8-K's main document, not its exhibits, so a trade that only a press release mentions
+  is missed. Gemini's one-sentence summary is checked for its figures only; the quote beside it is the source's own
+  words. The findings catalogue is as new as its last load. `--max-minutes` covers the model calls, not the reading of
+  the files before them. Few filings state a size, and no step yet tells Opus how much the instrument normally trades,
+  so many ideas fail on size. A kept idea is a question to measure, not evidence.

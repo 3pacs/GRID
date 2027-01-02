@@ -1,0 +1,7 @@
+- 2027-01-02 claude, branch `claude/setup-night-volume-20270102`, base `claude/setup-night-research-20270102` at 27c9a3d7 (GRID#2051).
+  - The night research run tells Opus how much an instrument normally trades, from prices GRID already stores. New `intelligence/setup_agents/night_volume.py`, wired in `night.py` (prompt, page, `normal` on the verdict row). Docs in `docs/reference/SETUP_AGENTS.md`.
+  - Reads `raw_series` through `store/observations.py`, as of the run's cutoff; FINRA's total comes from the payload of the same rows. No new source, no write, no migration.
+  - Verified: `tests/test_setup_agents_night_volume.py` and `tests/test_setup_agents_night.py`; 60 deliberate breaks of the code, all caught; four rounds of an outside review, findings fixed; read-only lookups on live data checked against a separate calculation; one trial run on real filings.
+  - Found in the trial: none of the 12 ideas that were judged came with a size, so the size of the trade is now the main thing missing.
+  - Codex's review of 6cdb5512 asked for three corrections, all made: a ticker given with a city, exchange or price-feed ending abroad is "not known"; FINRA's last day is the last day that has a usable total; a number from part of the market is called that instead of "at least" or "at most", and every number names its source and is called an estimate.
+  - Left: merge after GRID#2051. Nothing schedules the run.
