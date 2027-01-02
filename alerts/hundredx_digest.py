@@ -728,7 +728,7 @@ def _catalyst_before_expiry(engine: Engine, ticker: str, today: date, expiry: da
     events = [e for e in events if e.ticker]
     if not events:
         return {"status": "none_on_file",
-                "detail": "earnings_calendar, earnings_events, catalyst_calendar checked"}
+                "detail": "earnings_calendar, catalyst_calendar checked"}
     e = events[0]
     return {"status": "found", "type": e.event_type, "date": e.event_date.isoformat(),
             "source": e.source, "notes": e.notes}
@@ -995,8 +995,8 @@ def _format_track_record(record: dict | None, error: str | None = None) -> dict:
                if hit is not None else "")
             + f"; {record['open']} open (median mark {_fmt(record.get('open_median_return'), '+.0%')})"
             + (f"; {record['unpriced']} unpriced" if record.get("unpriced") else "")
-            + ". Settled = intrinsic at the options_daily_signals spot on or just before expiry "
-              "(intraday capture); open = latest snapshot mid vs entry ask.")
+            + ". Settled = intrinsic at the expiry session's close; a contract with no undisputed "
+              "close on record is unpriced. Open = latest snapshot mid vs entry ask.")
     trs = ""
     # The loader bounds this sample to 50 contracts; keep every supplied detail row.
     for c in calls:

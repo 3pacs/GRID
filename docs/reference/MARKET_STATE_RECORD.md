@@ -424,6 +424,17 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
     seen at all; a recorded split inside rows that already share one basis (one backfill pull) is removed all the
     same, because the rule cannot tell the two cases apart; dividends are not re-based, so the closes behave as
     unadjusted closes around an ex-dividend date.
+  - **One more limit, not in the receipt:** if the stored closes change basis one session *before* the recorded
+    split's date, that earlier session is kept, and the ticker is compared with an average on the old basis for
+    that one session (about 0.2 points of breadth). It is not listed as a jump either, because a jump beside a
+    recorded split is taken to be that split. A change on the split's date or one session after it is not
+    misread. A forward split stored early reads low; a reverse split would read high. Measured read-only on
+    production rows on 2026-12-30: 14 recorded splits among the members in the 480 days to 2026-12-29, each
+    checked for a close more than 10 % away from the previous stored close within 8 calendar days either side
+    of the recorded date. In 4 the stored closes change by the split's ratio, on the split's own date. In 7
+    more, with ratios from 1-for-5 to 25-for-1, no close in that window moves by anything near the ratio. The
+    last 3 have ratios within 7 % of 1, too small for that check to see either way. None of the 11 it can see
+    was a session early.
 - **Sessions.** The closes are put on the pinned XNYS sessions before anything rolls. A stored row dated a closed
   day is dropped and counted (`off_session_rows_dropped`, which keeps the count and the newest five dates): a vendor can serve a carried bar on a holiday, and one
   extra row would shift every later 50-row window by a day. A session a ticker has no close for stays empty, so
@@ -448,7 +459,8 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
   `committed`, or `explicit` for a path a caller passed), `membership.file` names it, `membership.runtime` gives
   the setting, what became of the runtime file (`used`, `not_configured`, `absent`, `unreadable`, `refused`,
   `not_an_extension`, `older`), the reason and its sha256 when it was read, and `membership.committed_sha256`
-  is the committed file of the release that ran. `membership.checked` is the file's own note of how
+  is the committed file of the release that ran. With origin `explicit` neither `membership.runtime` nor
+  `membership.committed_sha256` is there: no choice was made. `membership.checked` is the file's own note of how
   `checked_through` was confirmed: a hand run names the change history only; the daily refresh also carries
   `current_list` (page, revision, revision time, sha256, member count) and the history's sha256 and last row.
   It is a fingerprint of what was selected, not custody.
@@ -649,6 +661,22 @@ It also retains the source filter, declared publication policy, counts and lates
 The hash uses UTF-8 canonical JSON (sorted keys, compact separators, strict finite numbers), in observation-date
 order. It fingerprints selection, not immutable custody: underlying source rows still need retained storage.
 No raw payload, URL, credential or extra provider request is included. Values/selection/scoring are unchanged.
+
+The three stored inputs outside `_Reads.series` have receipts too (#1191), each a fingerprint of the
+rows read and the clock their table keeps:
+
+| Key in `source_lineage` | Rows | Clock |
+|---|---|---|
+| `fred_vintages.<series>` | every news-index version loaded | `fetched_at`. `selected_rows_sha256` covers `realtime_end`, which decides the version read on a day; `stable_rows_sha256` leaves it out, because a refresh extends it in place |
+| `dealer_gex_daily` | every SPY row loaded | `created_at`, the row's write clock, not the option capture's own |
+| `spy_closes` | the closes of the chosen `basis`; `candidates` gives each one's status and count. `spy_full` reads `unreadable_or_empty` when its reader returns nothing, because that reader does not say which | `YF:SPY:close`: the raw receipt above. `spy_full`: none is stored, so every clock counts as unknown |
+
+`latest_row` gives the newest row in full and `newest_clock` the latest clock. `written_after_as_of` counts rows
+stored after the end of the record's UTC day: the decision record runs the next evening, so its reads can include
+them, and they are not evidence of what GRID held that day. Under a cutoff no such row is read. A table that could
+not be read says `unreadable`, never zero rows. A clock that is absent or
+malformed counts in `unknown_clocks`: the row keeps its value, and a cutoff read leaves it out. A receipt that fails to build says `receipt_failed` and changes no
+value. Records written before this have none of the three keys, and none is rewritten to add them.
 
 `modeled_lag` remains distinct from `pulled`, missing clocks remain missing, and a mixed-source refusal is
 distinct from an empty successful read. Nothing is promoted to PIT-qualified. ALFRED selection/capture,

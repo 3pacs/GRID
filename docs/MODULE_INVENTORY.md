@@ -273,6 +273,13 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `collections`, `datetime`, `ingestion`, `intelligence`, `loguru`, `sqlalchemy`, `typing`
 **Imported by:** `intelligence/adapters/__init__.py`
 
+#### `intelligence/admin_confidence.py` — 232 LOC
+**Docstring:** Admin-only confidence cells: what the raw confidence has earned over every forecast.
+**Functions:** `build_admin_cells`, `read_admin_cells`
+**Reads:** `confidence_admin_cells`, `confidence_admin_builds`, `oracle_predictions` (private-use forecasts included, through `raw_confidence.fairly_graded_calls`)
+**Writes:** `confidence_admin_cells`, `confidence_admin_builds` (nothing a forecast reads)
+**Imported by:** `api/routers/oracle.py` (the admin-only route), `intelligence/confidence_calibration.py` (the nightly build)
+
 #### `intelligence/api_precompute.py` — 877 LOC
 **Docstring:** Background precompute for GRID's slowest read endpoints (W3-2).
 **Functions:** `Output`, `BuildContext`, `Job`, `build_regime_analogs`, `build_globe`, `build_influence`, `build_signals_snapshot`, `build_smart_heatmap`, `build_associations`, `build_cross_reference_narrative`, `build_architecture`, `build_patterns`, `build_money_map`, `build_levers`, `build_oracle_evidence`, `build_options_100x`, `job_for_key`, `due_reason`, `run_job`, `run_due`, `enabled`, `start_background_tick`, `describe`
@@ -382,7 +389,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `dataclasses`, `datetime`, `features`, `loguru`, `scripts`, `sqlalchemy`, `typing`
 **Imported by:** `intelligence/signal_provenance.py`
 
-#### `intelligence/confidence_calibration.py` — 392 LOC
+#### `intelligence/confidence_calibration.py` — 405 LOC
 **Docstring:** Per-model confidence reliability curves.
 **Functions:** `ensure_tables`, `CalibrationCurve`, `invalidate_cache`, `calibrate_confidence`, `calibrate_confidence_default`, `build_reliability_curves`, `main`
 **Reads:** `__future__`, `argparse`, `dataclasses`, `db`, `loguru`, `sqlalchemy`, `sys`, `typing`
@@ -819,7 +826,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 
 #### `intelligence/pattern_library.py` — 848 LOC
 **Docstring:** GRID Pattern Library — Independent Conviction Layer via Historical Analog Matching.
-**Functions:** `MarketStateVector`, `HistoricalAnalog`, `BaseRateDistribution`, `PatternMatchReport`, `cosine_similarity`, `normalize_zscore`, `normalize_minmax`, `normalize_clamp_div`, `normalize_ordinal`, `compute_base_rate`, `find_nearest_analogs`, `confidence_signal_from_base_rates`, `build_state_vector`, `query_historical_states`, `read_forward_returns`, `build_pattern_match_report`
+**Functions:** `MarketStateVector`, `HistoricalAnalog`, `BaseRateDistribution`, `PatternMatchReport`, `cosine_similarity`, `normalize_zscore`, `normalize_clamp_div`, `compute_base_rate`, `find_nearest_analogs`, `confidence_signal_from_base_rates`, `build_state_vector`, `query_historical_states`, `read_forward_returns`, `build_pattern_match_report`
 **Reads:** `__future__`, `dataclasses`, `datetime`, `loguru`, `math`, `pandas`, `sqlalchemy`, `typing`
 **Imported by:** `intelligence/decision_gateway.py`
 
@@ -926,10 +933,10 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `argparse`, `collections`, `config`, `db`, `json`, `loguru`, `numpy`, `os`, `requests`, `sentence_transformers`, `sklearn`, `sqlalchemy`, `sys`, `time`, `typing`
 **Imported by:** `intelligence/causation_graph.py`, `intelligence/causation_scoring.py`, `intelligence/forensics.py`, `intelligence/postmortem.py`, `intelligence/sleuth.py`, `intelligence/thesis_tracker.py`
 
-#### `intelligence/raw_confidence.py` — 256 LOC
+#### `intelligence/raw_confidence.py` — 284 LOC
 **Docstring:** What the Oracle's raw confidence has earned: a diagnostic that changes no call.
-**Functions:** `invalidate_cache`, `measured_rate`, `confidence_context`, `GradedCall`, `Cell`, `judge_cells`, `build_raw_cells`
-**Imported by:** `intelligence/confidence_calibration.py`, `oracle/engine.py`, `oracle/forecaster_adapter.py`
+**Functions:** `invalidate_cache`, `measured_rate`, `confidence_context`, `GradedCall`, `Cell`, `judge_cells`, `fairly_graded_calls`, `build_raw_cells`
+**Imported by:** `intelligence/admin_confidence.py`, `intelligence/confidence_calibration.py`, `oracle/engine.py`, `oracle/forecaster_adapter.py`
 
 #### `intelligence/reasoning_bank.py` — 623 LOC
 **Docstring:** GRID Intelligence — ReasoningBank-style memory layer.
@@ -3580,7 +3587,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `contracts`, `dataclasses`, `datetime`, `decimal`, `journal`, `json`, `loguru`, `physics`, `sqlalchemy`, `trading`, `typing`
 **Imported by:** `api/routers/trade_tickets.py`
 
-#### `trading/hyperliquid.py` — 413 LOC
+#### `trading/hyperliquid.py` — 497 LOC
 **Docstring:** Hyperliquid perp trading integration.
 **Functions:** `HyperliquidTrader`, `get_hyperliquid_trader`
 **Reads:** `__future__`, `config`, `datetime`, `eth_account`, `hyperliquid`, `loguru`, `typing`
@@ -3598,6 +3605,12 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `datetime`, `json`, `llm`, `loguru`, `sqlalchemy`, `typing`, `yfinance`
 **Imported by:** `alerts/hundredx_digest.py`, `api/routers/trading.py`, `intelligence/scheduler.py`
 
+#### `trading/order_gate.py` — 185 LOC
+**Docstring:** The one stop between GRID and a venue: the overall kill switch, asked right before every order.
+**Functions:** `OrderBlocked`, `OrderTicket`, `begin_order`, `order_block_reason`, `unfinished_orders`
+**Reads:** `oracle.breaker_store`, `oracle.order_book`, `oracle.risk`
+**Imported by:** `trading/hyperliquid.py`, `trading/paper_engine.py`, `trading/prediction_markets.py`, `trading/prediction_pmxt.py`, `trading/robinhood.py`, `trading/signal_executor.py`, `trading/solana/executor.py`, `trading/solana/jupiter_client.py`
+
 #### `trading/paper_engine.py` — 375 LOC
 **Docstring:** GRID Paper Trading Engine.
 **Functions:** `PaperTradingEngine`
@@ -3610,7 +3623,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `dataclasses`, `loguru`, `os`, `pandas`, `pathlib`, `sqlalchemy`, `statistics`, `typing`
 **Imported by:** `api/routers/prediction_backtest.py`
 
-#### `trading/prediction_markets.py` — 619 LOC
+#### `trading/prediction_markets.py` — 785 LOC
 **Docstring:** GRID Prediction Market Integration — Polymarket + Kalshi.
 **Functions:** `PolymarketTrader`, `KalshiTrader`
 **Reads:** `__future__`, `config`, `httpx`, `loguru`, `py_clob_client`, `time`, `typing`
@@ -3621,7 +3634,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Functions:** `PmxtTrader`
 **Reads:** `__future__`, `config`, `loguru`, `pmxt`, `typing`
 
-#### `trading/robinhood.py` — 1385 LOC
+#### `trading/robinhood.py` — 1448 LOC
 **Docstring:** Robinhood Crypto trading integration (official key-signed API).
 **Functions:** `normalize_symbol`, `crypto_asset_code`, `cursor_from_next`, `load_signing_key`, `generate_keypair`, `sign_request`, `round_down_to_increment`, `format_quantity`, `format_price`, `deterministic_client_order_id`, `RobinhoodCryptoTrader`, `get_robinhood_trader`
 **Reads:** `__future__`, `alerts`, `base64`, `config`, `contextlib`, `cryptography`, `datetime`, `db`, `decimal`, `json`, `loguru`, `re`, `requests`, `sys`, `threading`, `time`, `trading`, `typing`, `urllib`, `uuid`
@@ -3703,7 +3716,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `dataclasses`, `datetime`, `httpx`, `loguru`, `typing`
 **Imported by:** `ingestion/solana/top_volume.py`, `trading/solana/__init__.py`, `trading/solana/deployer_registry.py`, `trading/solana/launch_monitor.py`
 
-#### `trading/solana/jupiter_client.py` — 278 LOC
+#### `trading/solana/jupiter_client.py` — 335 LOC
 **Docstring:** Jupiter API client for Solana token pricing and Ultra swaps.
 **Functions:** `JupiterError`, `SwapOrder`, `JupiterClient`
 **Reads:** `__future__`, `dataclasses`, `httpx`, `json`, `loguru`, `trading`, `typing`
@@ -3938,11 +3951,29 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `alerts`, `asyncio`, `config`, `datetime`, `html`, `loguru`, `math`, `re`, `typing`, `verification`
 **Imported by:** `oracle/run_cycle.py`
 
-#### `oracle/risk.py` — 446 LOC
+#### `oracle/breaker_pending.py` — 172 LOC
+**Docstring:** Stops and losses the database did not take, kept on disk until it does.
+**Functions:** `BreakerEvent`, `PendingEvents`
+**Reads:** `settings.GRID_KILL_SWITCH_DIR`
+**Imported by:** `oracle/breaker_store.py`, `oracle/risk.py`
+
+#### `oracle/breaker_store.py` — 194 LOC
+**Docstring:** Where the overall kill switch keeps its state, so a restart or a deploy cannot clear it.
+**Functions:** `BreakerState`, `BreakerStateUnavailable`, `BreakerStore`, `safe_error`
+**Reads:** `risk_breaker_state`
+**Writes:** `risk_breaker_state`, `risk_breaker_events`
+**Imported by:** `oracle/risk.py`, `scripts/kill_switch.py`
+
+#### `oracle/order_book.py` — 274 LOC
+**Docstring:** What GRID has at risk at each venue: orders whose outcome is open, and holdings at cost.
+**Functions:** `OrderBook`, `OrderRefused`, `check_book`, `check_holdings`, `new_book`
+**Imported by:** `oracle/breaker_store.py`, `oracle/risk.py`, `scripts/kill_switch.py`, `trading/order_gate.py`
+
+#### `oracle/risk.py` — 942 LOC
 **Docstring:** GRID pre-trade risk gate (circuit breaker / kill switch).
-**Functions:** `RiskCheckResult`, `CircuitBreakerConfig`, `RiskEvent`, `CircuitBreaker`, `get_global_circuit_breaker`, `reset_global_circuit_breaker`
+**Functions:** `RiskCheckResult`, `CircuitBreakerConfig`, `RiskEvent`, `StopNotConfirmed`, `CircuitBreaker`, `get_global_circuit_breaker`, `reset_global_circuit_breaker`
 **Reads:** `__future__`, `dataclasses`, `datetime`, `loguru`, `typing`
-**Imported by:** `trading/trade_ticket_generator.py`
+**Imported by:** `scripts/kill_switch.py`, `trading/trade_ticket_generator.py`
 
 #### `oracle/run_cycle.py` — 62 LOC
 **Docstring:** Run one Oracle cycle: score → evolve → predict → report.

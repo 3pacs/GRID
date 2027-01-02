@@ -147,13 +147,13 @@ class TranscriptState:
 # different (ticker, event_type, filing_date, fiscal_quarter) upsert key, so both rows
 # persist and a reader that counts EARNINGS_CALL rows counts that call twice.
 #
-# A legacy row is superseded when a verified row of the same ticker and fiscal_quarter
-# exists. Readers drop superseded legacy rows (AV_TRANSCRIPT_NOT_SUPERSEDED_SQL); legacy
-# rows with no verified twin stay, as they are still the only copy. Nothing is deleted
-# or rewritten here: scripts/reconcile_av_transcripts.py records supersessions in a
-# separate append-only table, and readers do not depend on that table.
+# A legacy row's filing_date and period_end are a guess (a calendar quarter end, sometimes in
+# the future), so a reader that places a call in time drops every legacy row
+# (AV_TRANSCRIPT_DATED_SQL), with or without a verified twin. Nothing is deleted or rewritten
+# here: scripts/reconcile_av_transcripts.py records supersessions (a verified row of the same
+# ticker and fiscal_quarter) in a separate append-only table, and readers do not depend on it.
 #
-# Both fragments are fixed SQL text (no values interpolated). The reader must alias
+# The fragments are fixed SQL text (no values interpolated). The reader must alias
 # earnings_events as ``e``; the twin is ``v``.
 
 AV_VERIFIED_PROVENANCE_SQL = (
@@ -175,10 +175,22 @@ AV_TWIN_JOIN_SQL = (
     + AV_VERIFIED_PROVENANCE_SQL
 )
 
-AV_TRANSCRIPT_SUPERSEDED_SQL = (
-    "(" + AV_LEGACY_ROW_SQL
-    + " AND EXISTS (SELECT 1 FROM earnings_events v WHERE " + AV_TWIN_JOIN_SQL + "))"
+#: Append to a reader's WHERE clause (it already has one): drops calls whose date is a guess.
+AV_TRANSCRIPT_DATED_SQL = " AND NOT (" + AV_LEGACY_ROW_SQL + ") "
+
+# ── placeholder rows in earnings_calendar ────────────────────────────────────────────────
+#
+# Until migration av_event_dates_20261108, sync_earnings_events_to_calendar() copied each 10-K,
+# 10-Q and transcript into earnings_calendar with the fiscal period end as earnings_date and
+# reported = TRUE. No earnings came out that day. The copies have no figure and no provider
+# answer, and the earnings puller sets ``reported`` only together with an actual EPS, so the
+# shape is theirs alone (2026-12-30: 1,912 rows, each equal to a stored period_end).
+
+#: Whether a row (earnings_calendar aliased ``ec``) is such a copy.
+EARNINGS_CALENDAR_COPY_SQL = (
+    "(ec.reported IS TRUE AND ec.eps_estimate IS NULL AND ec.eps_actual IS NULL "
+    "AND ec.revenue_estimate IS NULL AND ec.revenue_actual IS NULL AND ec.raw_payload IS NULL)"
 )
 
-#: Append to a reader's WHERE clause (it already has one): drops superseded legacy rows only.
-AV_TRANSCRIPT_NOT_SUPERSEDED_SQL = " AND NOT " + AV_TRANSCRIPT_SUPERSEDED_SQL + " "
+#: Append to a reader's WHERE clause: drops those copies.
+EARNINGS_CALENDAR_REAL_ROW_SQL = " AND NOT " + EARNINGS_CALENDAR_COPY_SQL + " "

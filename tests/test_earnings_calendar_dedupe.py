@@ -381,3 +381,72 @@ def test_scheduler_wires_should_continue_into_pull_all():
 @pytest.mark.parametrize("a,b,same", [(0.92, 0.92, True), (0.92, 0.9200000000001, True), (0.92, 0.95, False)])
 def test_same_value_tolerance(a, b, same):
     assert ec._same_value(a, b) is same
+
+
+# ── A provider date that lands on a copy of a fiscal period end ──────────
+#
+# Until 2026-11 a mirror wrote filings' period ends here as reported dates, with no figure and
+# no payload (ingestion/av_transcript_plan.py). The real upserts run on SQLite.
+
+DAY = date(2026, 12, 31)
+
+
+def _stored_calendar(row):
+    import sqlite3
+
+    from sqlalchemy import create_engine, event, text
+    from sqlalchemy.pool import StaticPool
+
+    sqlite3.register_adapter(date, lambda d: d.isoformat())
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    event.listen(engine, "connect", lambda raw, _: raw.create_function("NOW", 0, lambda: "2026-12-30"))
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE earnings_calendar (ticker TEXT, earnings_date DATE, fiscal_quarter TEXT, "
+            "eps_estimate REAL, eps_actual REAL, eps_surprise_pct REAL, revenue_estimate REAL, revenue_actual REAL, "
+            "revenue_surprise_pct REAL, classification TEXT DEFAULT 'pending', reported BOOLEAN DEFAULT FALSE, "
+            "pull_timestamp TEXT, raw_payload TEXT, UNIQUE (ticker, earnings_date))"))
+        conn.execute(text(row))
+    return engine
+
+
+COPY = ("INSERT INTO earnings_calendar (ticker, earnings_date, fiscal_quarter, classification, reported) "
+        "VALUES ('NVDA', '2026-12-31', '2026Q4', 'pending', TRUE)")
+SEEN = ("INSERT INTO earnings_calendar (ticker, earnings_date, fiscal_quarter, eps_estimate, eps_actual, "
+        "classification, reported, raw_payload) "
+        "VALUES ('NVDA', '2026-12-31', '2026Q4', 1.0, 1.2, 'beat', TRUE, '{\"first\": 1}')")
+
+
+@pytest.mark.parametrize("stored, answer, revenue, expected", [
+    # stored row, provider (estimate, actual), revenue estimate -> quarter, estimate, actual, class, reported, a reader sees it
+    (COPY, (NAN, NAN), None, (None, None, None, "pending", 0, 1)),            # date only
+    (COPY, (1.5, NAN), None, (None, 1.5, None, "pending", 0, 1)),             # estimate only
+    (COPY, (1.0, 1.2), None, (None, 1.0, 1.2, "beat", 1, 1)),                 # reported that day
+    (COPY, None, 2e9, (None, None, None, "pending", 0, 1)),                  # revenue estimate only
+    (COPY, (1.5, NAN), 2e9, (None, 1.5, None, "pending", 0, 1)),
+    (COPY, None, None, ("2026Q4", None, None, "pending", 1, 0)),             # the provider says nothing
+    (SEEN, (1.0, NAN), 2e9, ("2026Q4", 1.0, 1.2, "beat", 1, 1)),              # a real report stays reported
+])
+def test_a_provider_date_on_a_copy_replaces_the_copys_flag(monkeypatch, stored, answer, revenue, expected):
+    from sqlalchemy import text
+
+    from ingestion.av_transcript_plan import EARNINGS_CALENDAR_REAL_ROW_SQL
+
+    engine = _stored_calendar(stored)
+    frame = None if answer is None else _frame([("2026-12-31T21:00:00Z", *answer, NAN)])
+    monkeypatch.setattr(ec, "yf", types.SimpleNamespace(Ticker=lambda t: types.SimpleNamespace(
+        earnings_dates=frame,
+        calendar=None if revenue is None else {"Earnings Date": [DAY], "Revenue Average": revenue})))
+    puller = _puller(engine)
+    monkeypatch.setattr(puller, "_store_raw_vintages", lambda *a: (0, 0))
+    assert puller.pull_ticker_earnings("NVDA")["status"] == "SUCCESS"
+
+    with engine.connect() as conn:
+        [row] = conn.execute(text("SELECT fiscal_quarter, eps_estimate, eps_actual, classification, reported "
+                                  "FROM earnings_calendar")).fetchall()
+        seen = conn.execute(text("SELECT count(*) FROM earnings_calendar ec WHERE 1 = 1"
+                                 + EARNINGS_CALENDAR_REAL_ROW_SQL)).scalar()
+        payload = conn.execute(text("SELECT raw_payload FROM earnings_calendar")).scalar()
+    assert (*row, seen) == expected
+    if stored is SEEN:
+        assert payload == '{"first": 1}'

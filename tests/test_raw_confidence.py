@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from intelligence import admin_confidence as ac
 from intelligence import confidence_calibration as cc
 from intelligence import raw_confidence as rc
 from intelligence.raw_confidence import GradedCall, build_raw_cells, confidence_context, judge_cells
@@ -198,7 +199,7 @@ class TestBuildRawCells:
     def _rows(calls):
         return [(c.model_name, None if c.raw is None else str(c.raw), c.hit, c.ticker, c.is_long,
                  datetime.combine(c.created, time(10), timezone.utc), c.expiry,
-                 datetime.combine(c.expiry, time(20), NY)) for c in calls]
+                 datetime.combine(c.expiry, time(20), NY), c.private) for c in calls]
 
     def test_stores_proven_cells_and_leaves_the_operational_rows_alone(self):
         engine = _FakeEngine({("m", 0.60): (99, 99, 1.0), (rc.RAW_CURVE_PREFIX + "old", 0.2): (1, 1, 1.0)},
@@ -216,7 +217,7 @@ class TestBuildRawCells:
         assert ":raw_key" in query and not re.search(r"(?<![_\w])confidence(?![_\w])", query)
 
     def test_calls_graded_early_teach_nothing(self):
-        rows = [(*row[:-1], row[5]) for row in self._rows(_calls(0.65))]  # graded the day they were made
+        rows = [(*row[:7], row[5], row[8]) for row in self._rows(_calls(0.65))]  # graded the day they were made
         summary = build_raw_cells(_FakeEngine(predictions=rows))
         assert (summary["calls"], summary["cells"], summary["failed"]) == (0, [], False)
 
@@ -239,7 +240,8 @@ def test_the_nightly_job_runs_both_and_fails_when_the_diagnostic_fails(monkeypat
     monkeypatch.setattr(cc, "build_reliability_curves", lambda *_a, **_k: order.append("operational") or {})
     failed = [False]
     monkeypatch.setattr(rc, "build_raw_cells", lambda *_a, **_k: order.append("raw") or {"failed": failed[0]})
+    monkeypatch.setattr(ac, "build_admin_cells", lambda *_a, **_k: order.append("admin") or {"failed": False})
     assert cc.main([]) == 0
     failed[0] = True
     assert cc.main([]) == 1
-    assert order == ["operational", "raw"] * 2
+    assert order == ["operational", "raw", "admin"] * 2

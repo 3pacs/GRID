@@ -109,7 +109,8 @@ class TestCombineVerdict:
 def test_the_pattern_check_reads_the_calls_own_direction_and_horizon(
     monkeypatch, direction, returns_pct, verdict
 ):
-    """From the analogs' returns to the verdict, for a call over 14 days."""
+    """From the analogs' returns to the verdict, for a call over 14 days, once
+    the check is off its trial. On trial, no verdict moves."""
     from datetime import date, timedelta
 
     from intelligence import decision_gateway as dg
@@ -124,10 +125,16 @@ def test_the_pattern_check_reads_the_calls_own_direction_and_horizon(
     monkeypatch.setattr(pl, "read_forward_returns", lambda e, t, dates, horizons, *, as_of_ts: {
         d: {h: pl.ForwardWindow(r if h == 14 else -r, d + timedelta(days=h)) for h in horizons}
         for d, r in zip(days, returns_pct)})
-    _report, confidence, error = dg._run_pattern_library(
-        MagicMock(), "NVDA", direction=direction, horizon_days=14)
-    assert error is None
-    assert combine_verdict("medium", confidence, "robust", 0.95)[0] == verdict
+
+    def decide():
+        _report, confidence, error = dg._run_pattern_library(
+            MagicMock(), "NVDA", direction=direction, horizon_days=14)
+        assert error is None
+        return combine_verdict("medium", confidence, "robust", 0.95)[0]
+
+    assert decide() == "medium"
+    monkeypatch.setattr(pl, "ESTIMATE_ON_HOLD", False)
+    assert decide() == verdict
 
 
 @pytest.mark.parametrize("engine", [None, MagicMock()], ids=["no-database", "unreadable"])
@@ -138,7 +145,7 @@ def test_past_patterns_without_data_leave_the_call_alone(engine):
     report, confidence, error = dg._run_pattern_library(
         engine, "NVDA", direction="bullish", horizon_days=14)
     assert error is None
-    assert report.no_estimate_reason == "only 0 of 12 market inputs have data"
+    assert report.no_estimate_reason == "only 0 of 4 market inputs have data"
     verdict, reasons = combine_verdict("medium", confidence, "robust", 0.95)
     assert verdict == "medium"
     assert "pattern evidence unavailable" in reasons[0]

@@ -58,7 +58,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
 from ingestion.altdata import institutional_flows as _flows_13f
-from ingestion.altdata.sec_13f_live import lock_quarter
+from ingestion.altdata.sec_13f_live import HELD_ELSEWHERE_SQL, lock_quarter
 
 LIVE_SOURCE = "sec_13f_live"
 REPLACED, UNVERIFIED, LEFT = "replaced", "unverified", "left"
@@ -80,12 +80,6 @@ _STORED = (
     "FROM institutional_holdings WHERE cik = :cik AND report_date = :report_date AND source = '" + LIVE_SOURCE + "'"
 )
 _STORED_SQL, _STORED_LOCKED_SQL = text(_STORED), text(_STORED + " FOR UPDATE")
-# The tickers of a holder name and report date that are not this quarter's own stored rows.
-_HELD_ELSEWHERE_SQL = text(
-    "SELECT ticker FROM institutional_holdings "
-    "WHERE holder_name = :holder_name AND report_date = :report_date "
-    "AND (COALESCE(cik, '') <> :cik OR COALESCE(source, '') <> '" + LIVE_SOURCE + "')"
-)
 HELD_ELSEWHERE = "another filer or source holds the holder name, ticker and date of a row it would add"
 # A row written by a later transaction than the rebuild's record of its quarter.
 _WRITTEN_SINCE_SQL = text(
@@ -324,7 +318,7 @@ class HoldingsReplacement:
         for row in added:
             tickers.setdefault(row["holder_name"], set()).add(row["ticker"])
         return any(
-            names.intersection(conn.execute(_HELD_ELSEWHERE_SQL, {**key, "holder_name": holder}).scalars())
+            names.intersection(conn.execute(HELD_ELSEWHERE_SQL, {**key, "holder_name": holder}).scalars())
             for holder, names in tickers.items())
 
     @staticmethod

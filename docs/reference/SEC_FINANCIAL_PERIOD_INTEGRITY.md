@@ -258,6 +258,10 @@ corrections require fresh exact-head CI; earlier-head results do not qualify the
 
 ## Draft continuation: source-bound outputs and caches (2026-11-08)
 
+> Superseded for the two stored lists by "Lists bound to their sector" below:
+> `fundamental_divergence` and `sector_health_snapshots` no longer match one
+> global generation. The percentile and capital-flow caches still do.
+
 `sec_financial_outputs_20261108` adds a global SEC/TTM generation, nullable
 `sec_generation` on both report tables, and `fundamental_divergence_current` /
 `sector_health_snapshots_current`. Unbound historical rows and rows from a prior
@@ -346,3 +350,46 @@ and `merge_av_wing_20261120`. Fetched main also contains the subsequent
 `research_findings_20261121` revision, so `merge_sec_main_20261121` joins that
 lineage with the requested SEC/wing merge. Both retain existing revision IDs and
 operations, and all revision IDs fit Alembic's 32-character version column.
+
+## Lists bound to their sector (2026-12-30, GRID #1990)
+
+`sec_sector_binding_20261230` replaces the global match for the two stored
+lists. Under the old rule, one company's new filing hid every row of both lists
+until the next nightly run.
+
+- **Scope.** Scores rank a company against its sector peers, so a row depends on
+  its sector's companies and no others. `sec_scope_id` is a hash of that sector's
+  company list (registered in `sec_financial_scopes`), and `sec_generation` a hash
+  of those companies' current SEC snapshots. A new filing hides its own sector
+  only.
+- **Builds.** A sector is written in one transaction: a build record in
+  `sec_financial_list_builds` and all of its rows, each naming that build in
+  `sec_build_id`. A failed write leaves the earlier build in place. A build with
+  no rows still replaces the one before. An attempt that started earlier cannot
+  replace a later one.
+- **What is served.** `sec_financial_list_editions` gives each sector's last build
+  per day. The `_current` views serve a row only when its build is that one, its
+  companies are those of the sector's newest build, and their SEC data has not
+  moved. Divergence serves the newest day only; sector health also keeps earlier
+  days for its 30-day trend. Readers also pass `expected_scopes()`, so a changed
+  sector map hides old rows before any rebuild. The divergence API leaves out a
+  sector more than one day behind the newest.
+- **What is in the hash.** The current SEC head of each company. TTM identity is
+  out: both lists read annual rows only.
+- **Only verified companies are scored.** A company with no verified SEC snapshot
+  is not covered by the hash, so its financial figures are left out of both lists
+  instead of being served without a check.
+- **Rebuild.** Each Hermes cycle, `intelligence/financial_list_refresh.py` compares
+  each sector's latest build in `sec_financial_list_builds` with its present data
+  and rebuilds only the sectors that differ. A sector that fails is retried after
+  30 minutes. The nightly and daily full runs are unchanged.
+- **Empty or waiting.** `list_status()` says whether a list is `current`,
+  `partial` or `withheld`, and which sectors are waiting. The divergence API
+  returns it as `coverage`, with the number of rows and the newest and oldest day.
+  It applies the same rule as the readers.
+- **History.** A rebuild on the same day replaces that day's row. The trigger
+  `sec_keep_list_version` keeps the replaced row in
+  `sec_financial_list_versions` with the time it was replaced.
+
+Rows written before the migration have no build and stay hidden, so both lists
+are empty until the first Hermes cycle after the deploy.

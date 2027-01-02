@@ -9,22 +9,18 @@ live="$box/grid_release"
 root="${live}.releases"
 mkdir -p "$box/cgroup/scheduler" "$box/cgroup/realtime/workers" "$box/proc"
 touch "$box/cgroup/cgroup.controllers" "$box/cgroup/realtime/cgroup.procs"
-# Only cgroup membership roots and the places of the shipped unit templates and
-# the approved prune list are substituted in this test copy. Process cwd
+# Only cgroup membership roots, the places of the shipped unit templates and of
+# the saver, and the archive folder are substituted in this test copy. Process cwd
 # and start-time identity inspection still use real /proc.
 swap="$box/swap.sh"
 sed -e "s|^CGROUP_ROOT=/sys/fs/cgroup$|CGROUP_ROOT=$box/cgroup|" \
     -e "s|^PROC_CGROUP_ROOT=/proc$|PROC_CGROUP_ROOT=$box/proc|" \
     -e "s|^UNIT_TEMPLATE_DIR=.*|UNIT_TEMPLATE_DIR=$repo/deploy/systemd|" \
-    -e "s|^PRUNE_LIST=.*|PRUNE_LIST=$box/approved.txt|" "$source_swap" > "$box/swap-listed.sh"
-# The script ships limited to the approved list. The cases about which releases
-# are protected need ordinary pruning; the list cases below use the shipped limit.
-grep -q '^PRUNE_ONLY_APPROVED=1$' "$box/swap-listed.sh"
-sed 's/^PRUNE_ONLY_APPROVED=1$/PRUNE_ONLY_APPROVED=0/' "$box/swap-listed.sh" > "$swap"
-grep -q "^UNIT_TEMPLATE_DIR=$repo/deploy/systemd$" "$swap" && grep -q "^PRUNE_LIST=$box/approved.txt$" "$swap"
-# The list that ships: 46 different releases, each with its tree.
-shipped_list="$(grep -v '^#' "$repo/deploy/release-prune-approved.txt")"
-[ "$(sort -u <<< "$shipped_list" | grep -cE '^[0-9a-f]{40} [0-9a-f]{40}$')" = 46 ] && [ "$(wc -l <<< "$shipped_list")" = 46 ]
+    -e "s|^SAVE_UNIQUE=.*|SAVE_UNIQUE=$repo/scripts/release_save_unique.py|" \
+    -e "s|^RELEASE_ARCHIVE_DIR=.*|RELEASE_ARCHIVE_DIR=$box/archive|" "$source_swap" > "$swap"
+for line in "UNIT_TEMPLATE_DIR=$repo/deploy/systemd" "SAVE_UNIQUE=$repo/scripts/release_save_unique.py" "RELEASE_ARCHIVE_DIR=$box/archive"; do
+  grep -qx "$line" "$swap"
+done
 mkdir -p "$root/scheduler-old" "$root/recovery-old" "$root/current" "$box/bin" \
   "$root/realtime-old/subdir" "$root/realtime-restart"
 printf 'retained\n' > "$root/realtime-old/subdir/module.txt"
@@ -67,6 +63,19 @@ case "$*" in
     if [ -n "${TEST_POST_SWAP_SHOW_FAIL_LABEL:-}" ] &&
        [ "$(readlink -f "${TEST_RELEASE_ROOT%.releases}")" = "$TEST_RELEASE_ROOT/$TEST_POST_SWAP_SHOW_FAIL_LABEL" ]; then
       exit 42
+    fi
+    # A short job whose process has ended by the time it is looked up, for as many
+    # readings after the swap as the file says. Then it is set to start elsewhere.
+    if [ -n "${TEST_ENDED_JOB:-}" ] &&
+       [ "$(readlink -f "${TEST_RELEASE_ROOT%.releases}")" = "$TEST_RELEASE_ROOT/$TEST_ENDED_JOB" ]; then
+      left="$(cat "$TEST_ENDED_JOB_READINGS")"
+      if [ "$left" -gt 0 ]; then
+        echo $((left - 1)) > "$TEST_ENDED_JOB_READINGS"
+        printf 'LoadState=loaded\nMainPID=%s\nWorkingDirectory=%s\nActiveState=active\nControlGroup=/realtime\nSubState=running\nType=oneshot\nRemainAfterExit=no\nExecMainPID=%s\n' "$TEST_ENDED_JOB_PID" "$TEST_REALTIME_WORKDIR" "$TEST_ENDED_JOB_PID"
+      else
+        printf 'LoadState=loaded\nMainPID=0\nWorkingDirectory=%s\nActiveState=inactive\nControlGroup=\nSubState=dead\nType=oneshot\nRemainAfterExit=no\nExecMainPID=%s\n' "$TEST_RELEASE_ROOT/newly-set" "$TEST_ENDED_JOB_PID"
+      fi
+      exit 0
     fi
     printf 'LoadState=loaded\nMainPID=%s\nWorkingDirectory=%s\nActiveState=%s\nControlGroup=%s\nSubState=%s\nType=simple\nRemainAfterExit=no\nExecMainPID=%s\n' "$TEST_REALTIME_PID" "$TEST_REALTIME_WORKDIR" "$TEST_REALTIME_STATE" "$TEST_REALTIME_CGROUP" "${TEST_REALTIME_SUBSTATE-running}" "${TEST_REALTIME_EXEC_PID:-$TEST_REALTIME_PID}" ;;
   'show --property=LoadState,MainPID,WorkingDirectory,ActiveState,ControlGroup,SubState,Type,RemainAfterExit,ExecMainPID -- grid-db.service')
@@ -406,71 +415,58 @@ refused_gap query-failure TEST_WATCHER_QUERY_FAIL=1
 refused_gap starting TEST_WATCHER_SUBSTATE=start-pre
 refused_gap stopping TEST_WATCHER_STATE=deactivating TEST_WATCHER_SUBSTATE=stop-sigterm
 refused_gap active TEST_WATCHER_STATE=active
+# The test-only switch can't be turned on from outside the script.
+refused_gap ambient-switch test_only_skip_preservation=1 TEST_WATCHER_STATE=active
 rm -rf "$root/stale-a" "$root/stale-b"
 
-# As shipped, only listed releases go, and only as the exact commit and tree that was listed. 46 are listed and go;
-# an unlisted one, a listed one in use, one with another tree, one at another
-# commit and one with an edited file stay.
-mkdir "$box/listed"
-listed_swap="$box/swap-listed.sh"
-approved_release() {
-  local dir="$box/listed/new" sha
-  git init -q "$dir"
-  printf '%s\n' "$1" > "$dir/marker.txt"
-  git -C "$dir" add marker.txt
-  git -C "$dir" -c user.name=Test -c user.email=test@example.invalid commit -qm "$1"
-  sha="$(git -C "$dir" rev-parse HEAD)"
-  printf '%s %s\n' "$sha" "$(git -C "$dir" rev-parse 'HEAD^{tree}')" >> "$box/approved.txt"
-  mv "$dir" "$root/$sha"
-  touch -d '2017-01-01 UTC' "$root/$sha"
-  made="$root/$sha"
-}
-going=()
-for n in $(seq 46); do approved_release "listed-$n"; going+=("$made"); done
-approved_release in-use; in_use="$made"
-approved_release edited; edited="$made"
-echo changed > "$edited/marker.txt"
-approved_release moved; moved="$made"
-git -C "$moved" -c user.name=Test -c user.email=test@example.invalid commit -q --allow-empty -m other
-approved_release other-tree; other_tree="$made"
-sed -i "s/^${other_tree##*/} .*/${other_tree##*/} $(printf '0%.0s' {1..40})/" "$box/approved.txt"
-mkdir "$root/unlisted"
-touch -d '2016-01-01 UTC' "$root/unlisted" "$edited" "$moved"
-cp "$box/approved.txt" "$box/approved-good.txt"
+# What only an old release holds is saved before the release goes. One that
+# can't be saved stays, and the next one still goes.
+stale_releases
+mkdir -p "$root/stale-a/outputs/research" "$root/stale-b/outputs"
+echo '{"day": 1}' > "$root/stale-a/outputs/research/only.json"
+echo mine > "$root/stale-b/outputs/clash.txt"
+mkdir -p "$box/archive/stale-b/files/outputs"
+echo other > "$box/archive/stale-b/files/outputs/clash.txt"
+touch -d '2018-01-01 UTC' "$root/stale-a"
+touch -d '2018-01-02 UTC' "$root/stale-b"
+bash "$swap" "$live" save-first "$box/build" save > "$box/save.log" 2>&1
+test ! -e "$root/stale-a"
+test "$(cat "$box/archive/stale-a/files/outputs/research/only.json")" = '{"day": 1}'
+(cd "$box/archive/stale-a" && cat SHA256SUMS-* | sha256sum --quiet -c -)
+test "$(cat "$root/stale-b/outputs/clash.txt")" = mine
+test "$(cat "$box/archive/stale-b/files/outputs/clash.txt")" = other
+grep -qx "keeping $root/stale-b: what only it holds could not be saved" "$box/save.log"
+if grep -q 'pruning stopped' "$box/save.log"; then cat "$box/save.log" >&2; exit 1; fi
+rm -rf "$root/stale-b"
 
-# A list that can't be trusted deletes nothing.
-for bad in missing linked malformed empty repeated; do
-  rm -f "$box/approved.txt"
-  case "$bad" in
-    linked) ln -s "$box/approved-good.txt" "$box/approved.txt" ;;
-    empty) echo '# no entries' > "$box/approved.txt" ;;
-    repeated) { cat "$box/approved-good.txt"; tail -n 1 "$box/approved-good.txt"; } > "$box/approved.txt" ;;
-    malformed) { cat "$box/approved-good.txt"; echo "$(basename "$in_use")"; } > "$box/approved.txt" ;;
-  esac
-  TEST_RM_LOG="$box/list-rm.log" bash "$listed_swap" "$live" "list-$bad" "$box/build" list > "$box/list-$bad.log" 2>&1
-  test ! -s "$box/list-rm.log"
-  grep -q 'approved prune list.*; refusing prune' "$box/list-$bad.log"
-  test "$(readlink -f "$live")" = "$root/list-$bad"
-done
-rm -f "$box/approved.txt"
-cp "$box/approved-good.txt" "$box/approved.txt"
-
-TEST_REALTIME_WORKDIR="$in_use" bash "$listed_swap" "$live" list-first "$box/build" list > "$box/list-first.log" 2>&1
-for dir in "${going[@]}"; do test ! -e "$dir"; done
-for dir in "$in_use" "$edited" "$moved" "$other_tree" "$root/unlisted" "$root/list-missing" "$root/scheduler-old" "$root/recovery-old"; do test -d "$dir"; done
-test "$(grep -c '^pruning old release ' "$box/list-first.log")" = 46
-grep -q "^keeping $root/unlisted: not on the approved prune list$" "$box/list-first.log"
-test "$(grep -c 'not the release that was approved$' "$box/list-first.log")" = 3
-if grep -q 'pruning stopped' "$box/list-first.log"; then cat "$box/list-first.log" >&2; exit 1; fi
-
-# With none of the list left on disk, an unlisted old release still stays.
-rm -rf "$in_use" "$edited" "$moved" "$other_tree"
-TEST_RM_LOG="$box/list-after-rm.log" bash "$listed_swap" "$live" list-after "$box/build" list > "$box/list-after.log" 2>&1
-test ! -s "$box/list-after-rm.log"
-test -d "$root/unlisted" && test -d "$root/list-missing" && test -d "$root/list-first"
-grep -q "^keeping $root/unlisted: not on the approved prune list$" "$box/list-after.log"
-if grep -q 'pruning stopped' "$box/list-after.log"; then cat "$box/list-after.log" >&2; exit 1; fi
-rm -rf "$root/unlisted"
+# A job that ends while the services are being read doesn't stop the clean-up:
+# the reading is taken again, and a release that only the new one finds stays
+# too. After four readings that fail, nothing is deleted.
+sleep 0 &
+ended_job_pid=$!
+wait "$ended_job_pid"
+export TEST_ENDED_JOB_PID="$ended_job_pid" TEST_ENDED_JOB_READINGS="$box/ended-job-readings"
+echo 3 > "$TEST_ENDED_JOB_READINGS"
+stale_releases
+mkdir "$root/newly-set"
+touch -d '2018-01-01 UTC' "$root/newly-set"
+TEST_ENDED_JOB=ended-job bash "$swap" "$live" ended-job "$box/build" ended > "$box/ended-job.log" 2>&1
+test "$(cat "$TEST_ENDED_JOB_READINGS")" = 0
+test ! -e "$root/stale-a"
+test ! -e "$root/stale-b"
+test -d "$root/newly-set"
+test -d "$root/scheduler-old"
+test -d "$root/recovery-old"
+if grep -q 'pruning stopped' "$box/ended-job.log"; then cat "$box/ended-job.log" >&2; exit 1; fi
+echo 4 > "$TEST_ENDED_JOB_READINGS"
+stale_releases
+TEST_ENDED_JOB=ended-jobs bash "$swap" "$live" ended-jobs "$box/build" ended > "$box/ended-jobs.log" 2>&1
+test "$(cat "$TEST_ENDED_JOB_READINGS")" = 0
+test -d "$root/stale-a"
+test -d "$root/stale-b"
+grep -q 'unverifiable main process identity for grid-realtime.service' "$box/ended-jobs.log"
+grep -q 'pruning stopped' "$box/ended-jobs.log"
+rm -rf "$root/stale-a" "$root/stale-b" "$root/newly-set"
 
 # Post-swap churn cannot turn success into a failed workflow build step. No
 # deletion occurs, the new pointer/marker remain, and activation may continue.
@@ -577,6 +573,93 @@ bash "$swap" "$live" retained-after-repin "$box/build" retained > "$box/retained
 test -d "$root/scheduler-old" && test -d "$root/recovery-old"
 grep '^recovery' "$record" > "$box/recovery-after"
 cmp "$box/recovery-before" "$box/recovery-after"
+
+# The release grid-scheduler ran before its last activation stays, with nobody
+# recording it by hand. Backups that name the running release, or one that is
+# already gone, are passed over; the release before the previous one still goes.
+stale_pair() {  # plain folders, which the clean-up is free to delete
+  rm -rf "${root:?}/stale-a" "${root:?}/stale-b"
+  mkdir "$root/stale-a" "$root/stale-b"
+  echo untouched | tee "$root/stale-a/marker.txt" > "$root/stale-b/marker.txt"
+  touch -d '2018-01-01 UTC' "$root/stale-a" "$root/stale-b"
+}
+backup_record() {  # stamp dir [path as written]: the record as the activation of that release left it
+  local sha=0000000000000000000000000000000000000000 tree=0000000000000000000000000000000000000000
+  if [ -d "$2/.git" ]; then sha="$(git -C "$2" rev-parse HEAD)"; tree="$(git -C "$2" rev-parse 'HEAD^{tree}')"; fi
+  sed -e "s|^scheduler=.*|scheduler=${3:-$2}|" -e "s|^scheduler_sha=.*|scheduler_sha=$sha|" \
+    -e "s|^scheduler_tree=.*|scheduler_tree=$tree|" "$record" > "$root/.runtime-preservation.bak-$1"
+}
+stale_pair
+backup_record 20261201T000000Z "$root/stale-b"
+backup_record 20261202T000000Z "$root/stale-a"
+backup_record 20261203T000000Z "$root/already-gone"
+backup_record 20261204T000000Z "$activated_dir"
+bash "$swap" "$live" previous-scheduler "$box/build" previous > "$box/previous-scheduler.log" 2>&1
+test -d "$root/stale-a"
+test ! -d "$root/stale-b"
+if grep -q 'pruning stopped' "$box/previous-scheduler.log"; then cat "$box/previous-scheduler.log" >&2; exit 1; fi
+
+# Its name can't be deployed over either.
+set +e
+bash "$swap" "$live" stale-a "$box/build" overwrite > "$box/previous-collision.log" 2>&1
+collision_rc=$?
+set -e
+test "$collision_rc" -eq 5
+test "$(cat "$root/stale-a/marker.txt")" = untouched
+grep -q 'protected runtime directory' "$box/previous-collision.log"
+
+# The log says whether the kept release is still at the recorded commit.
+rm -rf "$root/stale-a"
+git clone -q --no-hardlinks "$activated_dir" "$root/stale-a"
+backup_record 20261202T000000Z "$root/stale-a"
+touch -d '2018-01-01 UTC' "$root/stale-a"
+bash "$swap" "$live" previous-recorded "$box/build" previous > "$box/previous-recorded.log" 2>&1
+grep -q "keeping $root/stale-a: grid-scheduler ran it before the current one\$" "$box/previous-recorded.log"
+git -C "$root/stale-a" -c user.name=Test -c user.email=test@example.invalid commit -q --allow-empty -m moved
+touch -d '2018-01-01 UTC' "$root/stale-a"
+bash "$swap" "$live" previous-moved "$box/build" previous > "$box/previous-moved.log" 2>&1
+test -d "$root/stale-a"
+grep -q 'its commit is no longer the recorded one' "$box/previous-moved.log"
+
+# When the newest backup isn't exactly what the activation writes, a new label
+# still deploys, nothing is deleted, and no existing release is deployed over.
+newest="$root/.runtime-preservation.bak-20261205T000000Z"
+ln -s "$root/stale-b" "$root/linked-release"
+for broken in linked dangling directory noncanonical trailing-slash linked-release outside empty cut-short extra-line \
+              short-sha nul; do
+  stale_pair
+  rm -rf "$newest"
+  case "$broken" in
+    linked) ln -s "$root/.runtime-preservation.bak-20261204T000000Z" "$newest" ;;
+    dangling) ln -s "$root/nowhere" "$newest" ;;
+    directory) mkdir "$newest" ;;
+    noncanonical) backup_record 20261205T000000Z "$root/stale-b" "$root/./stale-b" ;;
+    trailing-slash) backup_record 20261205T000000Z "$root/stale-b" "$root/stale-b/" ;;
+    linked-release) backup_record 20261205T000000Z "$root/stale-b" "$root/linked-release" ;;
+    outside) backup_record 20261205T000000Z "$root/stale-b" "$box/proc" ;;
+    empty) : > "$newest" ;;
+    *) backup_record 20261205T000000Z "$root/stale-b"
+       case "$broken" in
+         cut-short) truncate -s -1 "$newest" ;;
+         extra-line) echo more=1 >> "$newest" ;;
+         short-sha) sed -i 's|^scheduler_sha=.|scheduler_sha=|' "$newest" ;;
+         nul) printf '\0' >> "$newest" ;;
+       esac ;;
+  esac
+  bash "$swap" "$live" "unknown-$broken" "$box/build" unknown > "$box/unknown.log" 2>&1
+  test "$(readlink -f "$live")" = "$root/unknown-$broken"
+  test -d "$root/stale-a"
+  test -d "$root/stale-b"
+  grep -q 'cannot tell which release grid-scheduler ran before; refusing prune' "$box/unknown.log"
+done
+set +e
+bash "$swap" "$live" stale-b "$box/build" overwrite > "$box/unknown-collision.log" 2>&1
+collision_rc=$?
+set -e
+test "$collision_rc" -eq 5
+test "$(cat "$root/stale-b/marker.txt")" = untouched
+rm -rf "$root"/.runtime-preservation.bak-* "$root/linked-release"
+
 set +e
 bash "$swap" "$live" scheduler-old "$box/build" overwrite > "$box/retention-collision.log" 2>&1
 collision_rc=$?

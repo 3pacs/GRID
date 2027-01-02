@@ -260,6 +260,7 @@ def test_options_signals_route(db, monkeypatch) -> None:
     from api.routers import options
 
     monkeypatch.setattr(options, "get_db_engine", lambda: db)
+    monkeypatch.setattr("store.options_age._utc_today", lambda: UNKNOWN_DAY)
     admin = options.get_options_signals(ticker="SPY", limit=50, _token="t", include_schwab=True)
     contributor = options.get_options_signals(ticker="SPY", limit=50, _token="t", include_schwab=False)
     assert [s["signal_date"] for s in admin["signals"]] == [SCHWAB_DAY.isoformat(), PUBLIC_DAY.isoformat()]
@@ -267,8 +268,11 @@ def test_options_signals_route(db, monkeypatch) -> None:
     assert contributor["signals"][0]["spot_price"] == 590.0
     # Called as a plain function, the dependency default is not True: excluded.
     everyone = options.get_options_signals(ticker=None, limit=50, _token="t")
-    assert {s["ticker"] for s in everyone["signals"]} == {"SPY", "QQQ", "NUOX"}
+    assert {s["ticker"] for s in everyone["signals"]} == {"SPY", "NUOX"}
     assert all(s["signal_date"] != SCHWAB_DAY.isoformat() or s["ticker"] == "NUOX" for s in everyone["signals"])
+    # QQQ's only visible day is two weeks old: absent from the market list, kept in its own history.
+    qqq = options.get_options_signals(ticker="QQQ", limit=50, _token="t")
+    assert [s["signal_date"] for s in qqq["signals"]] == [LEGACY_DAY.isoformat()]
 
 
 def test_derivatives_batch_listing_and_heatmap(db, monkeypatch) -> None:
@@ -785,7 +789,16 @@ def test_scanner_and_digest_never_read_a_schwab_day(db, monkeypatch) -> None:
 def test_digest_settlement_and_marks_skip_schwab_rows(db) -> None:
     from trading import options_tracker
 
-    assert options_tracker._settlement_spot(db, "SPY", SCHWAB_DAY, SCHWAB_DAY) == (590.0, PUBLIC_DAY.isoformat())
+    # The settlement reader asks raw_series for the real close first; this fixture has none.
+    with db.begin() as conn:
+        conn.execute(text("CREATE TABLE source_catalog (id INTEGER PRIMARY KEY, name TEXT)"))
+        conn.execute(text(
+            "CREATE TABLE raw_series (id INTEGER PRIMARY KEY, series_id TEXT, source_id INTEGER, obs_date DATE, "
+            "value REAL, pull_timestamp TIMESTAMPTZ, pull_status TEXT, raw_payload TEXT)"))
+    # A Schwab day has no row this reader may see, and the public day before it does not stand in.
+    # Nor does the public day's own row, an intraday capture. The rule is in tests/test_close_readers_own_day.py.
+    assert options_tracker._settlement_spot(db, "SPY", SCHWAB_DAY, SCHWAB_DAY) is None
+    assert options_tracker._settlement_spot(db, "SPY", PUBLIC_DAY, SCHWAB_DAY) is None
     mark = options_tracker._contract_mark(db, "SPY", "CALL", PUBLIC_DAY + timedelta(days=30), 100.0,
                                           PUBLIC_DAY, UNKNOWN_DAY)
     assert mark == (1.5, PUBLIC_DAY.isoformat())

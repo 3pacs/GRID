@@ -84,6 +84,8 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from ingestion.altdata.sec_issuer_lookup import SEC_FILE, find_issuer
+
 
 # ── Constants ───────────────────────────────────────────────────────────
 
@@ -410,21 +412,23 @@ def company_facts_not_found(cik_padded: str) -> bool:
     return cik_padded in _COMPANY_FACTS_NOT_FOUND
 
 
-def _stored_snapshot_actors(engine: Any) -> frozenset[str] | None:
-    """``actor_id`` of every issuer that has a stored SEC financial snapshot.
+def _stored_snapshot_ciks(engine: Any) -> dict[str, str] | None:
+    """``actor_id`` to CIK for every issuer that has a stored SEC financial snapshot.
 
     ``None`` when the heads could not be read: that is "unknown", never an
-    empty set. A covered issuer cannot be told from a symbol that never filed
-    without it, so the caller must not report a CIK-less symbol as checked.
+    empty mapping. A covered issuer cannot be told from a symbol that never
+    filed without it, so the caller must not report a CIK-less symbol as checked.
     """
     try:
         with engine.connect() as conn:
-            rows = conn.execute(text("SELECT actor_id FROM sec_financial_snapshot_heads")).fetchall()
+            rows = conn.execute(text(
+                "SELECT h.actor_id, s.cik FROM sec_financial_snapshot_heads h "
+                "JOIN sec_financial_snapshots s ON s.snapshot_id = h.snapshot_id")).fetchall()
     except Exception as exc:  # noqa: BLE001
         log.warning("SEC_XBRL: stored snapshot actors unreadable ({e}); CIK-less symbols are not classified this run",
                     e=type(exc).__name__)
         return None
-    return frozenset(str(r[0]) for r in rows if r and r[0])
+    return {str(r[0]): str(r[1]) for r in rows if r and r[0] and r[1]}
 
 
 _SUBMISSIONS_URL: str = "https://data.sec.gov/submissions/CIK{cik}.json"
@@ -1189,18 +1193,18 @@ class SECXBRLFinancialsPuller:
             # after every issuer succeeded. Failure never means completion.
             checkpoint, already_done, already_attempted = {}, set(), set()
         total_rows_before: int = int(checkpoint.get("total_rows") or 0)
-        # Issuers that already have a stored snapshot: one of them missing from
-        # the SEC ticker file is a lost CIK (rename, delisting, a truncated
-        # file), not a symbol that never filed. None = the heads could not be
-        # read, so no CIK-less symbol can be classified this run.
-        covered_actors = _stored_snapshot_actors(self.engine)
+        # Issuers that already have a stored snapshot, with its CIK: one of them
+        # missing from the SEC ticker file (rename, delisting, a truncated file)
+        # is still that company. None = the heads could not be read, so no
+        # CIK-less symbol can be classified this run.
+        stored_ciks = _stored_snapshot_ciks(self.engine)
         # Symbols a run could not classify (heads unreadable): neither attempted
         # nor retried ahead of the rest of the sweep, so a degraded heads read
         # cannot make bounded runs revisit the same window forever. They are
         # retried once every other symbol of the sweep has been attempted.
         deferred: set[str] = set(checkpoint.get("deferred") or [])
         pending = [t for t in universe if t not in already_attempted]
-        if covered_actors is not None or (pending and deferred and all(t in deferred for t in pending)):
+        if stored_ciks is not None or (pending and deferred and all(t in deferred for t in pending)):
             # The heads are readable again (the reason for the deferral is gone), or
             # only deferred symbols remain: retry them now.
             deferred = set()
@@ -1229,8 +1233,9 @@ class SECXBRLFinancialsPuller:
         tolerated_total = 0
         stray_points_total = 0
         no_cik_tickers: list[str] = []
+        unproven_issuers: list[str] = []
         refused_by_design: list[str] = []
-        cik_lost = 0
+        found_without_sec_file: dict[str, list[str]] = {}
         coverage_unavailable = 0
         completed_list: list[str] = sorted(already_done)
         attempted_list: list[str] = sorted(already_attempted)
@@ -1254,10 +1259,10 @@ class SECXBRLFinancialsPuller:
                 continue
 
             actor_id = ticker.lower()
-            cik_padded = cik_map.get(ticker)
-            if not cik_padded:
+            issuer = find_issuer(ticker, cik_map, stored_ciks)
+            if issuer is None:
                 processed += 1
-                if covered_actors is None:
+                if stored_ciks is None:
                     # Unknown, not "never filed": a visible failed item, NOT
                     # recorded as attempted, and deferred behind the rest of the
                     # sweep so it is retried without starving later issuers.
@@ -1271,29 +1276,33 @@ class SECXBRLFinancialsPuller:
                         "error": "coverage check unavailable: stored snapshot heads could not be read; retried later in the sweep",
                     })
                     continue
-                if actor_id in covered_actors:
-                    # A covered issuer must not look like a symbol that never
-                    # filed: it is reported as a failed item with its reason.
-                    log.warning("SEC_XBRL: {t} has a stored snapshot but no CIK in the SEC ticker file", t=ticker)
-                    cik_lost += 1
+                if ticker in cik_map:
+                    # Renamed, acquired, delisted or foreign in GRID's records, but
+                    # listed by SEC: possibly for another company, so nothing is pulled.
+                    log.warning("SEC_XBRL: {t} is not a current US ticker of its company and SEC lists it for CIK {c}; "
+                                "no proof that it is the same one — skip", t=ticker, c=cik_map[ticker])
+                    unproven_issuers.append(ticker)
                     results.append({
-                        "ticker": ticker, "status": "FAILED", "rows": 0,
-                        "error": "CIK lost: a stored snapshot exists but the ticker is not in the SEC ticker file",
+                        "ticker": ticker, "status": "NO_DATA", "reason": "UNPROVEN_ISSUER", "rows": 0,
                     })
-                else:
-                    log.info("SEC_XBRL: {t} has no CIK — skip", t=ticker)
-                    no_cik_tickers.append(ticker)
-                    # NO_DATA is the pullers' "checked, nothing to fetch" leaf
-                    # that the outcome classifier already counts as a checked
-                    # item (ingestion/smart_scheduler.py); ``reason`` keeps the
-                    # specific cause. It used to be a status of its own,
-                    # NO_CIK, which the classifier logged as an item failure.
-                    results.append({
-                        "ticker": ticker, "status": "NO_DATA", "reason": "NO_CIK", "rows": 0,
-                    })
+                    record_attempt(ticker)
+                    continue
+                log.info("SEC_XBRL: {t} has no CIK — skip", t=ticker)
+                no_cik_tickers.append(ticker)
+                # NO_DATA is the pullers' "checked, nothing to fetch" leaf
+                # that the outcome classifier already counts as a checked
+                # item (ingestion/smart_scheduler.py); ``reason`` keeps the
+                # specific cause. It used to be a status of its own,
+                # NO_CIK, which the classifier logged as an item failure.
+                results.append({
+                    "ticker": ticker, "status": "NO_DATA", "reason": "NO_CIK", "rows": 0,
+                })
                 record_attempt(ticker)
                 continue
 
+            cik_padded = issuer.cik
+            if issuer.basis != SEC_FILE:
+                found_without_sec_file.setdefault(issuer.basis, []).append(ticker)
             captured = _fetch_company_facts_response(cik_padded)
             time.sleep(_RATE_LIMIT_DELAY_SECS)
             processed += 1
@@ -1364,7 +1373,7 @@ class SECXBRLFinancialsPuller:
             written = outcome["rows_written"]
             rows_this_run += written
             results.append({
-                "ticker": ticker, "cik": cik_padded, "status": "SUCCESS", "rows": written,
+                "ticker": ticker, "cik": cik_padded, "cik_basis": issuer.basis, "status": "SUCCESS", "rows": written,
                 "candidates": len(snapshot.rows), "snapshot_id": snapshot.snapshot_id,
                 "snapshot_status": outcome["status"], "rows_removed": outcome.get("rows_removed", 0),
                 "tolerated_legacy_entries": snapshot.tolerated_legacy_entries,
@@ -1393,8 +1402,9 @@ class SECXBRLFinancialsPuller:
         elapsed = time.monotonic() - start_ts
         log.info(
             "SEC_XBRL complete — {p} tickers, {r} rows, {t} unusable legacy entries tolerated, "
-            "{n} without a CIK, {c} covered issuers with a lost CIK, {b} refused by design ({bt}), {e:.1f}s",
-            p=processed, r=rows_this_run, t=tolerated_total, n=len(no_cik_tickers), c=cik_lost,
+            "{n} without a CIK, {c} found without the SEC ticker file, {b} refused by design ({bt}), {e:.1f}s",
+            p=processed, r=rows_this_run, t=tolerated_total, n=len(no_cik_tickers),
+            c=sum(map(len, found_without_sec_file.values())),
             b=len(refused_by_design), bt=", ".join(refused_by_design[:20]) or "none", e=elapsed,
         )
         results.append({
@@ -1405,7 +1415,9 @@ class SECXBRLFinancialsPuller:
             "tolerated_stray_points": stray_points_total,
             "no_cik": len(no_cik_tickers),
             "no_cik_tickers": no_cik_tickers[:50],
-            "cik_lost": cik_lost,
+            "unproven_issuer_tickers": unproven_issuers[:50],
+            # How each company outside SEC's ticker file was found.
+            "found_without_sec_file": found_without_sec_file,
             "refused_by_design": len(refused_by_design),
             "refused_by_design_tickers": refused_by_design[:50],
             "coverage_check_unavailable": coverage_unavailable,      # new this run

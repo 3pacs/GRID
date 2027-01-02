@@ -507,3 +507,21 @@ def test_materializer_receives_actual_cooperative_deadline(monkeypatch):
     assert out["status"] == "NO_NEW_DATA"
     assert calls["deadline"] == 205 and calls["allowed"] is True
     assert callable(calls["callback"])
+
+
+def test_cboe_runs_between_the_vix_close_and_the_next_open_whatever_hour_it_started() -> None:
+    """A close not stored by the next open can't be used that day.
+
+    The file had the day's VIX close by 22:04 New York on 2026-12-11 and the session opens at 09:30. Each run waits
+    ``freq_h`` after the last one and up to three hours more for its turn, so its hour drifts through the day.
+    """
+    from ingestion.smart_scheduler import PULLER_REGISTRY
+
+    entry = next(p for p in PULLER_REGISTRY if p["name"] == "cboe")
+    assert not entry.get("hold_reason")
+    ready, opens = 22 + 5 / 60, 24 + 9.5
+    for phase in range(24 * 4):
+        for wait in (0.0, 0.25, 1.0, 3.0):
+            runs = [phase / 4 + k * (entry["freq_h"] + wait) for k in range(24)]
+            for day in range(2):
+                assert any(ready + 24 * day <= r < opens + 24 * day for r in runs), (phase / 4, wait, day)

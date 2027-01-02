@@ -26,6 +26,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from ingestion.av_transcript_plan import EARNINGS_CALENDAR_COPY_SQL, EARNINGS_CALENDAR_REAL_ROW_SQL
 from ingestion.base import BasePuller
 
 
@@ -390,8 +391,10 @@ class EarningsCalendarPuller(BasePuller):
                         reported = eps_act is not None
                         classification = _classify_surprise(eps_est, eps_act)
 
+                        # A real date can land on a copy the old mirror left (av_transcript_plan):
+                        # the provider's answer then replaces the copy's flag and quarter label.
                         conn.execute(text("""
-                            INSERT INTO earnings_calendar
+                            INSERT INTO earnings_calendar AS ec
                                 (ticker, earnings_date, eps_estimate, eps_actual,
                                  eps_surprise_pct, classification, reported, raw_payload)
                             VALUES
@@ -399,14 +402,20 @@ class EarningsCalendarPuller(BasePuller):
                                  :surprise, :cls, :reported, :payload)
                             ON CONFLICT (ticker, earnings_date)
                             DO UPDATE SET
-                                eps_estimate = COALESCE(EXCLUDED.eps_estimate, earnings_calendar.eps_estimate),
-                                eps_actual = COALESCE(EXCLUDED.eps_actual, earnings_calendar.eps_actual),
-                                eps_surprise_pct = COALESCE(EXCLUDED.eps_surprise_pct, earnings_calendar.eps_surprise_pct),
+                                eps_estimate = COALESCE(EXCLUDED.eps_estimate, ec.eps_estimate),
+                                eps_actual = COALESCE(EXCLUDED.eps_actual, ec.eps_actual),
+                                eps_surprise_pct = COALESCE(EXCLUDED.eps_surprise_pct, ec.eps_surprise_pct),
                                 classification = CASE
                                     WHEN EXCLUDED.reported = TRUE THEN EXCLUDED.classification
-                                    ELSE earnings_calendar.classification
+                                    ELSE ec.classification
                                 END,
-                                reported = EXCLUDED.reported OR earnings_calendar.reported,
+                                reported = EXCLUDED.reported
+                                    OR (ec.reported AND NOT """ + EARNINGS_CALENDAR_COPY_SQL + """),
+                                fiscal_quarter = CASE
+                                    WHEN """ + EARNINGS_CALENDAR_COPY_SQL + """ THEN NULL
+                                    ELSE ec.fiscal_quarter
+                                END,
+                                raw_payload = COALESCE(ec.raw_payload, EXCLUDED.raw_payload),
                                 pull_timestamp = NOW()
                         """), {
                             "ticker": ticker,
@@ -441,15 +450,21 @@ class EarningsCalendarPuller(BasePuller):
                                 if rev_est is not None:
                                     with self.engine.begin() as conn:
                                         conn.execute(text("""
-                                            INSERT INTO earnings_calendar
+                                            INSERT INTO earnings_calendar AS ec
                                                 (ticker, earnings_date, revenue_estimate)
                                             VALUES (:ticker, :edate, :rev_est)
                                             ON CONFLICT (ticker, earnings_date)
                                             DO UPDATE SET
                                                 revenue_estimate = COALESCE(
                                                     EXCLUDED.revenue_estimate,
-                                                    earnings_calendar.revenue_estimate
+                                                    ec.revenue_estimate
                                                 ),
+                                                reported = ec.reported AND NOT
+                                                    """ + EARNINGS_CALENDAR_COPY_SQL + """,
+                                                fiscal_quarter = CASE
+                                                    WHEN """ + EARNINGS_CALENDAR_COPY_SQL + """ THEN NULL
+                                                    ELSE ec.fiscal_quarter
+                                                END,
                                                 pull_timestamp = NOW()
                                         """), {
                                             "ticker": ticker,
@@ -581,9 +596,10 @@ def get_upcoming_earnings(engine: Engine, days_ahead: int = 30) -> list[dict]:
         rows = conn.execute(text("""
             SELECT ticker, earnings_date, fiscal_quarter,
                    eps_estimate, revenue_estimate, reported
-            FROM earnings_calendar
+            FROM earnings_calendar ec
             WHERE earnings_date >= CURRENT_DATE
               AND earnings_date <= :cutoff
+            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
             ORDER BY earnings_date ASC, ticker ASC
         """), {"cutoff": cutoff}).fetchall()
 
@@ -617,9 +633,10 @@ def get_recent_earnings(engine: Engine, days_back: int = 30) -> list[dict]:
                    eps_estimate, eps_actual, eps_surprise_pct,
                    revenue_estimate, revenue_actual, revenue_surprise_pct,
                    classification
-            FROM earnings_calendar
+            FROM earnings_calendar ec
             WHERE reported = TRUE
               AND earnings_date >= :cutoff
+            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
             ORDER BY earnings_date DESC, ticker ASC
         """), {"cutoff": cutoff}).fetchall()
 
@@ -657,8 +674,9 @@ def get_earnings_history(engine: Engine, ticker: str, limit: int = 20) -> list[d
                    eps_estimate, eps_actual, eps_surprise_pct,
                    revenue_estimate, revenue_actual, revenue_surprise_pct,
                    classification, reported
-            FROM earnings_calendar
+            FROM earnings_calendar ec
             WHERE ticker = :ticker
+            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
             ORDER BY earnings_date DESC
             LIMIT :lim
         """), {"ticker": ticker, "lim": limit}).fetchall()

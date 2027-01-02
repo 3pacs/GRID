@@ -482,6 +482,17 @@ SEED_MAPPINGS: dict[str, str] = {
     # Read it from raw_series through store/observations.py.
     "sffed.news_sentiment": "sffed_news_sentiment",
 
+    # ── Hyperliquid perpetuals (2026-12-29) ───────────────────────────────
+    # NEEDS_REGISTRY: no feature_registry row yet, so nothing is resolved.
+    # Read them from raw_series through store/observations.py. The other
+    # tracked coins (HL_COINS in the puller) are stored but not mapped.
+    "hyperliquid.BTC.funding_1d": "btc_perp_funding_1d",
+    "hyperliquid.ETH.funding_1d": "eth_perp_funding_1d",
+    "hyperliquid.SOL.funding_1d": "sol_perp_funding_1d",
+    "hyperliquid.BTC.open_interest_usd": "btc_perp_open_interest_usd",
+    "hyperliquid.ETH.open_interest_usd": "eth_perp_open_interest_usd",
+    "hyperliquid.SOL.open_interest_usd": "sol_perp_open_interest_usd",
+
     # ── NY Fed series (prefix: nyfed.) ────────────────────────────────────
     "nyfed.nowcast_gdp_q1": "nyfed_nowcast_gdp_q1",
     "nyfed.nowcast_gdp_q2": "nyfed_nowcast_gdp_q2",
@@ -895,13 +906,10 @@ NEW_MAPPINGS_V2: dict[str, str] = {
     "binance.SOLUSDT.close": "sol_full",
     "binance.SOLUSDT.volume": "sol_total_volume",
 
-    # CoinGecko bulk
-    "CG:bitcoin:close": "btc_full",            # TYPO-FIX: btc_close not in registry, btc_full exists
-    "CG:bitcoin:volume": "btc_total_volume",
-    "CG:ethereum:close": "eth_full",           # TYPO-FIX: eth_close not in registry, eth_full exists
-    "CG:ethereum:volume": "eth_total_volume",
-    "CG:solana:close": "sol_full",             # TYPO-FIX: sol_close not in registry, sol_full exists
-    "CG:solana:volume": "sol_total_volume",
+    # CoinGecko bulk. BTC, ETH and SOL are not mapped: the stored closes and volumes are filed
+    # one day late (scripts/bulk_historical_pull.py, fixed 2026-12-30), and one late pull
+    # outranked the right rows of btc_full, eth_full and sol_full. Binance feeds those panels.
+    # The volumes are a 24 h total over many exchanges in USD, not one exchange's volume.
     "CG:bittensor:close": "tao_chain_market_cap",
     "CG:bittensor:volume": "tao_chain_total_volume",
 

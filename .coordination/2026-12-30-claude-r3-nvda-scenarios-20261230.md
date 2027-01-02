@@ -1,0 +1,6 @@
+- 2026-12-30 claude, branch `claude/r3-nvda-scenarios-20261230`, base origin/main e8084ee4. Adds NVIDIA scenarios that use gross margin, supply commitments and cash timing (Refs #1085, R3 box 3).
+  - Change: `analysis/r3_nvda_scenarios_q3.py`, `docs/research/r3-nvda/scenarios-q3-companion-v1.json`, `docs/research/r3-nvda/scenarios-q3.md`, `tests/test_r3_nvda_scenarios_q3.py`.
+  - Unchanged: frozen v2 scenarios, ledger and desk report. No fetch, database, schedule or live reader.
+  - Verified: the companion reproduces from pinned bytes; balances roll forward; bad or missing inputs are refused.
+  - Review fixes: cash flow before timing is named as an FCFF proxy with capital spending shown apart; values with stock compensation as a cost and cash after equity commitments added; timing cases named for what they move; an earlier `as_of` is refused.
+  - Left: no price comparison until a dated price passes the R1 checks. No person has reviewed the assumptions.

@@ -200,6 +200,18 @@ def test_a_runtime_file_that_is_not_json_is_not_read_and_never_raises(files, raw
     assert (got.origin, got.runtime_status) == ("committed", "refused") and got.doc == COMMITTED
 
 
+def test_a_sound_runtime_file_over_the_size_limit_is_refused_unread(files, monkeypatch):
+    # A file that passes every other check, so only the limit can refuse it.
+    size = _write(files[1], _runtime_doc()).stat().st_size
+    monkeypatch.setattr(MF, "MAX_BYTES", size)
+    assert _select(files).origin == "runtime"                                  # at the limit: read
+    monkeypatch.setattr(MF, "MAX_BYTES", size - 1)
+    got = _select(files)
+    assert (got.origin, got.runtime_status) == ("committed", "refused") and got.doc == COMMITTED
+    assert got.runtime_reason == f"the runtime file is larger than {size - 1} bytes"
+    assert got.runtime_sha256 is None                                          # refused before its bytes were read
+
+
 def test_an_oversized_or_unreadable_runtime_file_is_not_read(files, monkeypatch):
     files[1].write_bytes(b" " * (MF.MAX_BYTES + 1))
     assert _select(files).runtime_status == "refused"
@@ -637,6 +649,31 @@ def test_a_refresh_without_a_usable_path_exits_2_and_fetches_nothing(files, tmp_
     assert list((tmp_path / "state").iterdir()) == []
 
 
+def test_a_relative_path_is_refused_where_its_directory_exists(files, tmp_path, monkeypatch):
+    # From this working directory "state/members.json" could be written, so only the absolute-path rule refuses it.
+    monkeypatch.chdir(tmp_path)
+    assert Path("state").is_dir()
+    code, out = B.refresh_runtime(_never, _never, runtime_path="state/members.json", committed_path=files[0], now=NOW)
+    assert code == 2 and out["outcome"] == "not_configured" and "must be an absolute path" in out["reason"]
+    assert list((tmp_path / "state").iterdir()) == []
+
+
+@pytest.mark.parametrize(("spoil", "why"), [
+    (lambda d: {**d, "last_count": d["last_count"] + 1}, "last_count is not the final member count"),
+    # Sound on its own (the same members at the end), but the change the committed file holds is re-dated.
+    (lambda d: {**d, "changes": [{**d["changes"][0], "date": "2026-02-03"}, *d["changes"][1:]]},
+     "the result does not extend the file it started from"),
+], ids=["check-doc", "extends"])
+def test_a_result_that_fails_its_own_checks_is_not_written(files, monkeypatch, spoil, why):
+    _refresh(files)
+    before, mtime = files[1].read_bytes(), files[1].stat().st_mtime_ns
+    confirmed = B.confirmed
+    monkeypatch.setattr(B, "confirmed", lambda *a, **k: spoil(confirmed(*a, **k)))
+    code, out = _refresh(files, now=NOW + timedelta(days=1))
+    assert code == 4 and out["outcome"] == "source_refused" and out["which"] == "result" and why in out["reason"]
+    assert files[1].read_bytes() == before and files[1].stat().st_mtime_ns == mtime
+
+
 def test_a_path_inside_the_release_tree_is_refused(files):
     def fetch():
         raise AssertionError("fetched for a path a deploy would replace")
@@ -937,3 +974,36 @@ def test_the_record_names_the_member_file_it_read(files, engine, monkeypatch):  
     m = M.compute_market_state(eng, AS_OF, calendar=CAL, membership_path=committed).to_dict()[
         "source_lineage"]["member_panel"]["membership"]
     assert (m["origin"], m["file"]) == ("explicit", "sp500_membership.json") and "runtime" not in m
+
+
+def test_an_estimate_with_a_value_never_reaches_the_breadth_variable(files, engine, monkeypatch):  # noqa: F811
+    committed, _ = files
+    _write(committed, _shift(COMMITTED))                                       # known through 2025-06-06
+    monkeypatch.setattr(MF, "COMMITTED_PATH", committed)
+    monkeypatch.setattr(MF, "new_york_today", lambda: AS_OF)
+    monkeypatch.setattr(MF, "configured_runtime_path", lambda: None)
+    with engine.begin() as c:
+        c.execute(sql_text("INSERT INTO source_catalog (id, name) VALUES (4, 'TIINGO')"))
+    # Every member has closes, each pulled the evening of its own session: rising to 06-06, then far below the
+    # average on the two sessions after it. So the carried members do give 06-10 a value, and it is the opposite of
+    # the last known session's. (A backfilled close counts as known only later, and would leave 06-10 with none.)
+    sessions = [d for d in M.xnys_sessions()[2] if d <= AS_OF][-60:]
+    known = date(2025, 6, 6)
+    assert [d.isoformat() for d in sessions[-3:]] == ["2025-06-06", "2025-06-09", "2025-06-10"]
+    _ins(engine, [{"s": M.member_series_id(t), "src": 4, "d": d, "ts": datetime(d.year, d.month, d.day, 21, 30),
+                   "v": 100.0 + 0.5 * i if d <= known else 101.0}
+                  for t in [*CORE, "BBB", "CCC"] for i, d in enumerate(sessions)])
+    state = M.compute_market_state(engine, AS_OF, calendar=CAL).to_dict()
+    panel = state["source_lineage"]["member_panel"]
+    guess = panel["unconfirmed_estimate"]["session"]
+    assert (guess["session"], guess["members"], guess["pct_above_50ma"]) == ("2025-06-10", 502, 0.0)
+    # Outside the estimate the same session has no members and no value, and the last known session is reported.
+    latest, reported = panel["latest_session"], panel["reported_session"]
+    assert (latest["session"], latest["members"], latest["pct_above_50ma"]) == ("2025-06-10", 0, None)
+    assert latest["reason"] == "after membership checked_through 2025-06-06"
+    assert (reported["session"], reported["pct_above_50ma"]) == ("2025-06-06", 1.0)
+    # The variable holds the last known session's value, and none of the estimate's sessions are in its history.
+    variable = state["variables"]["breadth"]
+    assert (variable["obs_date"], variable["value"]) == ("2025-06-06", 1.0)
+    before = [d for d in sessions[49:] if d < known]                           # sessions with a 50-session average
+    assert variable["n"] == len(before)

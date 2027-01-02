@@ -1,0 +1,28 @@
+# TEMPLATE — NOT INSTALLED, DISABLED BY DEFAULT. The operator installs it; nothing in a deploy does.
+# Weekly copy of the net-call record's anchor file (counts and hashes, no call) to the owner's Obsidian vault, with a check of the
+# record against it. scripts/net_call_record_anchor_copy.sh. No database connection, no order.
+# Install (on grid-svr), before the record is opened (grid-net-call-record.service.template, step 3):
+#   1. As grid, a clone that only this job writes, with the same remote and gh credential helper as the server's other vault clones:
+#        /home/grid/dev/obsidian-vault-netcallwitness, on main
+#   2. sudo cp deploy/systemd/grid-net-call-record-anchor-copy.service.template /etc/systemd/system/grid-net-call-record-anchor-copy.service
+#      sudo cp deploy/systemd/grid-net-call-record-anchor-copy.timer.template   /etc/systemd/system/grid-net-call-record-anchor-copy.timer
+#      sudo systemctl daemon-reload
+#   3. After the record is opened: start the service once, then enable the timer.
+[Unit]
+Description=GRID net-call paper record: weekly anchor copy to the vault
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=grid
+WorkingDirectory=/data/grid_v4/grid_release
+EnvironmentFile=/home/grid/grid_v4/grid_repo/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=GRID_PYTHON_RUNTIME=3.14
+UMask=0077
+ExecStart=/bin/bash /data/grid_v4/grid_release/scripts/net_call_record_anchor_copy.sh /home/grid/dev/obsidian-vault-netcallwitness
+TimeoutStartSec=10min
+Nice=10
+StandardOutput=journal
+StandardError=journal

@@ -113,6 +113,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as exc:
         log.debug("Alert scheduler start skipped: {e}", e=str(exc))
 
+    # Ask the local model servers now and then whether they really answer, so
+    # /api/v1/system/health can report it (fast — just spawns a daemon thread).
+    try:
+        from llm.liveness import start_monitor
+        start_monitor()
+    except Exception as exc:
+        log.warning("LLM liveness monitor not started: {e}", e=str(exc))
+
     # ── Schedule slow startup work in a separate thread so it NEVER blocks requests ──
 
     def _run_deferred_sync():
@@ -168,6 +176,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     log.info("GRID API shutting down")
+    try:
+        from llm.liveness import stop_monitor
+        stop_monitor()
+    except Exception:
+        pass
     if hasattr(app.state, "loop_watchdog"):
         app.state.loop_watchdog.stop()
     try:
@@ -513,6 +526,7 @@ for _label, _module_path, _required in [
     ("ollama", "api.routers.ollama", False),
     ("knowledge", "api.routers.knowledge", False),
     ("research_findings", "api.routers.research_findings", False),
+    ("research_cards", "api.routers.research_cards", False),
     ("agent_report_reads", "api.routers.agent_report_reads", False),
     ("backtest", "api.routers.backtest", False),
     ("options", "api.routers.options", False),

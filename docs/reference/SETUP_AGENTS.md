@@ -9,12 +9,25 @@ The owner's plan (2026-12-22) runs agents around the clock that find setups in t
 **live** lane looks for instances of known playbook cards right now. The **research** lane looks for
 new setups, written as levers. They run on the owner's subscriptions, not per-token API keys:
 
-| agent | model and plan | job |
-|---|---|---|
-| Hermes | local GPUs | bulk card drafts |
-| Gemini | Antigravity CLI (`agy`) on the owner's plan, as its own locked-down user | long-document lever reading |
-| Haiku | Claude Code CLI | gate and critic |
-| Luna | `gpt-5.6-luna` through the Codex CLI | builder |
+| agent | model and plan | role | job |
+|---|---|---|---|
+| Hermes | local GPUs | runner | bulk card drafts |
+| Gemini | Antigravity CLI (`agy`) on the owner's plan, as its own locked-down user | runner | long-document reading: pull out who must trade, when and how much |
+| Haiku | Claude Code CLI | runner | fetch, look up, format, check that a draft is complete, route |
+| Luna | `gpt-5.6-luna` through the Codex CLI | runner | builder |
+| Opus | Claude Code CLI | **reasoner** | judge a setup, critique a lever, pick a play |
+
+### Runners, reasoners and code (the owner's rule, 2026-12-29)
+
+- **Runners do the legwork.** They gather, format and draft. They do not decide.
+- **Frontier models reason.** A caller whose job is a judgement passes `role="reasoner"` (`ask --role
+  reasoner`), and a runner is refused before any call. A new agent is a runner unless its spec says otherwise.
+  A caller that names no role is not checked, so a review of a new caller asks which role its job needs.
+  Once every caller names one, `ask` will require it.
+- **Reasoning that works becomes code.** A reason is worth keeping only as a rule that can be checked
+  without a model: which play, for or against, under which measurable conditions. Code tries that rule on
+  past days whose results were already read, then scores it on days after it was written. One that holds up
+  on both is proposed as a change to the coded rules, by pull request.
 
 Every candidate becomes a paper trade (`trading/paper_engine.py`) plus a text or a digest line, and
 is graded later.
@@ -46,7 +59,7 @@ One JSON object per setup. `validate()` lists every problem; `parse()` raises on
 and pacing allow it.
 
 - **Pacing per agent.**
-  - `min_interval_s` between calls;
+  - `min_interval_s` from the end of one call to the start of the next;
   - `max_calls` per rolling `window_s`;
   - after a usage-limit answer, a backoff of `backoff_s` that doubles per consecutive limited call,
     up to `max_backoff_s`.
@@ -58,14 +71,16 @@ and pacing allow it.
   fsynced rows:
   - a `started` row before the call. It counts for pacing, so a crash mid-call cannot reset the
     pace;
-  - an outcome row after it: `ok`, `limited`, `timeout` or `failed`.
+  - an outcome row after it: `ok`, `limited`, `timeout`, `deadline`, `interrupted` or `failed`.
 
   Reasons are classified, for example `exit 2`, `limit:usage limit` or `timeout`. The ledger
   holds hashes and lengths, never prompt, answer or stderr text. Consecutive `limited` or
   `timeout` outcomes back off.
 - **Safety:**
   - list argv, no shell, prompt on stdin, a throwaway working directory;
-  - Haiku runs with `--safe-mode --tools ""`, so no user hooks, CLAUDE.md, plugins or MCP load;
+  - Haiku and Opus run with `--safe-mode --tools ""`, so no user hooks, CLAUDE.md, plugins or MCP load;
+  - their answer counts only if the CLI's own usage report names the model that was asked for. Another
+    model's answer is `failed` (`another model answered`);
   - Codex runs in a read-only sandbox;
   - a usage limit is never inferred from the model's own words. Haiku's structured JSON result
     decides (`is_error`, `api_error_status` 429). For other CLIs, only a failed call's stderr is
@@ -73,10 +88,21 @@ and pacing allow it.
   - a per-agent `flock` stops two processes from calling one agent at once;
   - the child gets only `ENV_ALLOWLIST`, so no API key, database credential or token reaches it
     (an inherited `ANTHROPIC_API_KEY` would also move Claude off the subscription). The one
-    exception is the spec's own `env_passthrough`: Haiku gets `CLAUDE_CODE_OAUTH_TOKEN`, the
+    exception is the spec's own `env_passthrough`: Haiku and Opus get `CLAUDE_CODE_OAUTH_TOKEN`, the
     unattended sign-in from `claude setup-token`;
-  - the child runs in its own process group, which is killed as a group on timeout.
-- **Haiku and Gemini are enabled; Luna is refused.**
+  - that token can sit in `~/.config/grid-setup-agents/claude-oauth-token`, so cron needs no token in
+    its own environment. Only the Claude CLI's child gets it. The file must be a regular file of the same
+    user, mode 600, holding one token; otherwise the call fails with the reason and the CLI is not
+    started. A variable that is already set wins over the file;
+  - the child runs in its own process group, which is killed as a group on timeout or on a stop signal.
+- **Sign-in:** a refused or expired login is recorded as `sign-in expired or refused`, not as a
+  usage limit. The next call waits 5 minutes, never longer, so that it works soon after the owner
+  signs in.
+- **One data directory per host.** Every caller on a host passes the same `--data-dir`. Another
+  directory has its own ledger, lock and `STOP` file, so it would split the pacing and escape the
+  kill switch.
+- **Haiku, Opus and Gemini are enabled; Luna is refused.** Haiku and Opus are paced apart but share one
+  plan with the owner's own sessions, so Opus is capped at 30 calls in 5 hours.
   - Gemini (`agy`) has no flag that turns tools off, and under a shared account's settings it read
     files and ran commands with no approval. So it runs as its own unprivileged user through a
     fixed root-owned wrapper (`sudo -n -u agyreader /opt/agy/agy-reader`):
@@ -94,7 +120,24 @@ and pacing allow it.
     only the CLI's auth. Codex's read-only sandbox can still read local secrets and repeat them in
     an answer. Luna's builder work runs in its own Codex panes.
 - **Timeouts:** after the kill, the drain is bounded at 5 s even when a descendant escaped the
-  process group.
+  process group. A child that outlives its kill is left behind and backs the agent off.
+
+Code outside this repository uses the same runner through its command line. The prompt goes on
+stdin, and one JSON object with `status`, `reason`, `model` and `answer` comes back:
+
+```bash
+python -m intelligence.setup_agents ask --agent opus --role reasoner --task <name> --data-dir <dir> --timeout-s 240 < prompt.txt
+```
+
+- Exit 0 means `ok`; 1 means any other status. Only a wrong command line (exit 2) and a stop signal
+  (128 + the signal) print nothing.
+- `--timeout-s` can only shorten the agent's own limit. A call it cuts off is `deadline`, which does
+  not back the agent off for other callers, except that three in a row, each at least 30 s
+  long and with no answer between them, count as one timeout. Gemini refuses it: its child belongs to another user, so
+  this process cannot end it early.
+- SIGTERM, SIGINT, SIGHUP and SIGQUIT end the CLI and leave an `interrupted` row. SIGKILL cannot be
+  caught and leaves the CLI running, so use `--timeout-s` rather than killing the runner. A program that calls `run()` itself gets this
+  only after `install_stop_handlers()`.
 
 Soak commands:
 

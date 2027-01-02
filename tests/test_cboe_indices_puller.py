@@ -228,9 +228,9 @@ class TestRealDailyPage:
 
 @pytest.mark.unit
 class TestPutCallDailyPages:
-    def _run(self, puller, monkeypatch, pages: dict, existing=None, days_back=None):
+    def _run(self, puller, monkeypatch, pages: dict, existing=None, days_back=None, today=_Today):
         """Run pull_put_call_ratio with ``pages`` by ISO date and ``existing`` dates per series."""
-        monkeypatch.setattr(cboe_indices, "date", _Today)
+        monkeypatch.setattr(cboe_indices, "date", today)
         existing = existing or {}
         inserted: list[tuple[str, date, float, dict]] = []
         requested: list[str] = []
@@ -295,6 +295,25 @@ class TestPutCallDailyPages:
         out, inserted, requested = self._run(puller, monkeypatch, {}, {TOTAL: on_file, EQUITY: on_file})
         assert len(requested) == 1 and inserted == []
         assert all(r["status"] == "SUCCESS" and r["rows_inserted"] == 0 for r in out.values())
+
+    @pytest.mark.parametrize(("today", "expected"), [
+        # Read at 00:39 UTC on 12-31: the 12-30 page was not up yet and Christmas has none.
+        (date(2026, 12, 31), ["2026-12-30", "2026-12-31"]),
+        # Christmas and New Year's Day are both in this window.
+        (date(2027, 1, 4), ["2027-01-04"]),
+    ])
+    def test_a_closed_day_is_not_requested_and_is_no_refusal(self, puller, monkeypatch, today, expected):
+        class Today(date):
+            @classmethod
+            def today(cls):
+                return cls(today.year, today.month, today.day)
+
+        closed = {date(2026, 12, 25), date(2027, 1, 1)}
+        on_file = {today - timedelta(days=i) for i in range(11)} - closed - {date.fromisoformat(d) for d in expected}
+        out, inserted, requested = self._run(
+            puller, monkeypatch, {}, {TOTAL: on_file, EQUITY: on_file}, today=Today)
+        assert self._days(requested) == expected and inserted == []
+        assert all(r["status"] == "SUCCESS" for r in out.values())
 
     def test_every_page_refused_fails_both_series(self, puller, monkeypatch):
         out, inserted, requested = self._run(puller, monkeypatch, {})

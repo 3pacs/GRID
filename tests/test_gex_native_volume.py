@@ -173,6 +173,11 @@ def test_history_params_cover_ten_prior_sessions():
     q = nv.history_params(NOW)
     assert q["frequencyType"] == "minute" and q["frequency"] == 1
     assert (q["endDate"] - q["startDate"]) / 86_400_000 >= 14
+    # every pinned session, at its last minute: the oldest baseline session is inside the requested range
+    cal = nv._calendar()
+    for s in cal.sessions[15:]:
+        oldest = nv.comparable_sessions(cal, s, int((s.closes - s.opens).total_seconds() / 60))[0]
+        assert (s.closes - oldest.opens).total_seconds() < nv.HISTORY_CALENDAR_DAYS * 86400, s.key
 
 
 def test_snapshot_file_is_private_and_single_linked(tmp_path):
@@ -316,23 +321,53 @@ def test_shortened_current_session_uses_real_open_close(day):
     assert p["status"] == "closed"
 
 
-@pytest.mark.parametrize("minutes,reason", [(60, None), (210, None), (211, "incomparable_baseline_session")])
-def test_short_prior_session_is_never_extended_rescaled_or_replaced(minutes, reason):
+@pytest.mark.parametrize("minutes,left_out", [(60, False), (210, False), (211, True), (389, True)])
+def test_short_prior_session_is_left_out_only_once_it_cannot_be_compared(minutes, left_out):
     day = date(2026, 11, 30)
     now = _ts(day, 9, 30) + minutes * 60 + 7
     history = _scheduled_history(day, minutes)
     # Even bogus provider bars after the prior close cannot make it comparable.
     history["candles"] += [_candle(_ts(date(2026, 11, 27), 13, 0), 100_000)]
     p, _ = _run(hist=history, quote=_quote(minutes * 150_000), now=now, receipt=now)
-    assert p["reason"] == reason
-    if reason is None:
-        assert p["status"] == "ready" and math.isclose(p["rvol"], 1.5)
-        assert p["baseline_sessions"] == [
-            "2026-11-13", "2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19",
-            "2026-11-20", "2026-11-23", "2026-11-24", "2026-11-25", "2026-11-27"]
-    else:
-        assert p["status"] == "unavailable" and p["rvol"] is None
-        assert p["baseline_errors"] == {"2026-11-27": "early_close_insufficient_elapsed_minutes"}
+    full = ["2026-11-13", "2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19",
+            "2026-11-20", "2026-11-23", "2026-11-24", "2026-11-25"]
+    assert (p["status"], p["reason"], p["baseline_errors"]) == ("ready", None, {})
+    assert math.isclose(p["rvol"], 1.5) and p["completed_minutes"] == minutes
+    assert p["baseline_sessions"] == (["2026-11-12"] + full if left_out else full + ["2026-11-27"])
+    assert p["rvol_basis"] == (nv.RVOL_BASIS_SKIPPED if left_out else nv.RVOL_BASIS)
+
+
+def test_the_replacement_session_is_the_calendars_and_must_have_its_bars():
+    day = date(2026, 11, 30)
+    now = _ts(day, 13, 1, 7)
+    history = _scheduled_history(day, 211)
+    kept = [c for c in history["candles"] if datetime.fromtimestamp(c["datetime"] / 1000, ET).date() != date(2026, 11, 12)]
+    p, _ = _run(hist=dict(history, candles=kept), quote=_quote(211 * 150_000), now=now, receipt=now)
+    assert (p["status"], p["reason"]) == ("coverage_failed", "missing_baseline_session")
+    assert p["baseline_errors"] == {"2026-11-12": "missing_baseline_session"}, "no older observed day stands in"
+    gone = _ts(date(2026, 11, 12), 12, 0)
+    p, _ = _run(hist=dict(history, candles=[c for c in history["candles"] if c["datetime"] / 1000 != gone]),
+                quote=_quote(211 * 150_000), now=now, receipt=now)
+    assert (p["reason"], p["rvol"]) == ("missing_baseline_minute", None)
+
+
+def test_christmas_eve_afternoons_from_2026_12_28_to_2027_01_11():
+    cal = nv._calendar()
+    left_out = [s.key[5:15] for s in cal.sessions[15:] if "2026-12-14" <= s.key[5:15] < "2027-02-01"
+                and (s.closes - s.opens).total_seconds() == 390 * 60
+                and nv.comparable_sessions(cal, s, 211) != cal.prior_sessions(s.key, 10)]
+    assert (left_out[0], left_out[-1], len(left_out)) == ("2026-12-28", "2027-01-11", 10)
+
+
+def test_too_little_calendar_behind_an_early_close_stays_unavailable(monkeypatch):
+    def none(*_):
+        raise ValueError("insufficient manifest history")
+    monkeypatch.setattr(nv, "comparable_sessions", none)
+    day = date(2026, 11, 30)
+    now = _ts(day, 13, 1, 7)
+    p, _ = _run(hist=_scheduled_history(day, 211), quote=_quote(211 * 150_000), now=now, receipt=now)
+    assert (p["status"], p["reason"], p["rvol"]) == ("unavailable", "incomparable_baseline_session", None)
+    assert p["baseline_errors"] == {"2026-11-27": "early_close_insufficient_elapsed_minutes"}
 
 
 def test_missing_expected_session_after_holiday_is_not_substituted():
@@ -454,7 +489,7 @@ def test_optional_sibling_gex_reader_compatibility(tmp_path, scenario):
     path = directory / "snapshot.json"
     write_private(path, nv.envelope(p, nv.provenance(info["bars"])))
     projected = reader.read_private_snapshot(str(path), now)
-    if scenario == "ready":
+    if scenario == "ready" or scenario == "short_baseline" and p["rvol_basis"] in getattr(reader, "RVOL_BASES", ()):
         assert p["calendar_version"] == nv.CALENDAR_VERSION
         assert projected["status"] == "ready", projected
         assert projected["rvol"] == p["rvol"]

@@ -1,0 +1,6 @@
+- 2026-12-31 claude, branch `claude/cboe-skip-closed-days-20261231`, base origin/main (one condition in `pull_put_call_ratio`, its tests; nothing run on any server):
+  - Why: after #2031, `smart:cboe` ended PARTIAL three times on 2026-12-31 (00:39, 01:10 and 02:12 UTC) with "all 3 daily put/call pages refused". The three pages were 12-30 and 12-31, not posted yet, and 12-25, a holiday that never gets one. Three refusals is the rule for "the CDN is blocking us".
+  - Why it matters: a PARTIAL run waits 30 min, then twice as long each time, up to 24 h. On Monday 2027-01-04 the window holds both 12-25 and 01-01, so every run until that evening's page would fail and the wait could reach 16 h, close to Tuesday's open. The VIX close rides in the same job.
+  - Fix: only trading days (`ingestion.market_calendar.is_market_open`) are requested. The rule for a blocked CDN is unchanged for days that should have a page.
+  - Verified: both new cases fail on the old condition and pass on the new one.
+  - Left: Codex's review, green CI, Anik's yes, the merge queue, before 2027-01-04 if possible.

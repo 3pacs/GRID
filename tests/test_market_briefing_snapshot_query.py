@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -229,6 +229,28 @@ def test_features_dict_built_from_query_rows(tmp_path):
     assert snapshot["features"] == {
         "dgs10": {"value": 4.1235, "date": "2026-09-26"},
         "vix_term_structure": {"value": -1.5, "date": "2026-09-25"},
+    }
+
+
+def test_old_options_features_are_left_out_of_the_snapshot(tmp_path):
+    """Briefing 6286 listed open interest from 19 November on 30 December."""
+    today = datetime.now(timezone.utc).date()
+    limit, too_old = today - timedelta(days=5), today - timedelta(days=6)
+    conn = _FakeConnection(
+        feature_ids=[1, 2, 3, 4],
+        feature_rows=[
+            ("aapl_total_oi", 9000000.0, too_old),
+            ("nvda_iv_atm", 0.4, too_old),
+            ("spy_pcr", 1.2, limit),
+            ("cpi_yoy", 2.5, today - timedelta(days=60)),
+        ],
+    )
+
+    snapshot = _make_engine(conn, tmp_path)._gather_market_snapshot()
+
+    assert snapshot["features"] == {
+        "spy_pcr": {"value": 1.2, "date": str(limit)},
+        "cpi_yoy": {"value": 2.5, "date": str(today - timedelta(days=60))},
     }
 
 

@@ -229,13 +229,16 @@ Read the matching file only when the task calls for it — keep this core file l
 | Touching conviction multipliers, `signal_provenance`, or calibration | `docs/reference/CONVICTION_STACK.md` |
 | Generating predictions or signal/thesis logic | `docs/reference/PREDICTION_SOP.md` |
 | Working on options, the oracle engine, or trial-gem-hunter | `docs/reference/SUBSYSTEMS.md` |
+| Measuring SPY implied against realized volatility (the D2 panel, its definitions and gaps) | `docs/reference/SPY_VOL_PANEL.md` (+ `analysis/spy_vol_panel.py`, `scripts/spy_vol_panel.py`) |
 | Rebuilding SEC ingestion (edgartools) | `docs/planning/SEC_TOOLS_REBUILD.md` |
+| Checking what a release was built from, or comparing two before a rollback (commit, build digest, packages, named reviewer) | `docs/reference/RELEASE_RECORD.md` (+ `scripts/release_record.py`) |
 | Standing up a web session / hooks | `docs/SERVER-SERVICES.md`, `.claude/CODEBASE_INDEX.md` |
 | Returning a number that might be missing, modelled or stale (any API/analytics output) | `docs/reference/AVAILABILITY_CONTRACT.md` (+ `store/availability.py`, `store/observations.py`) |
 | Reading or repairing `{ticker}_full` price panels, or anything split/dividend-adjusted | `docs/reference/PRICE_PANEL_BASIS.md` (+ `normalization/entity_map.py` PRICE BASIS POLICY, `scripts/repair_full_panel_vintages.py`) |
 | Scoring, confirming or relabelling hypotheses (`discovered_hypotheses`, `hypothesis_registry`) | `docs/reference/HYPOTHESIS_SCORING_V2.md` (+ `intelligence/hypothesis_trials.py`) |
 | Ranking an index's stocks on a signal (cross-section factory: discovery runs, sector-aware cards, the queue of published effects) | `docs/reference/CROSS_SECTION_FACTORY.md` (+ `analysis/cross_section_factory.py`, `analysis/cross_section_queue.py`, `docs/research/cross-section-queue.json`) |
 | Building or reading the small-cap universe (companies on Tiingo permanent ids, ended names, price and liquidity floors by date) | `docs/reference/SMALLCAP_UNIVERSE.md` (+ `analysis/smallcap_universe.py`) |
+| Asking who was in the S&P 500 on a date, with permanent id, price file, sector and earnings nights | `docs/reference/COMPANY_LIST.md` (+ `analysis/company_list.py`) |
 | Registering or running edge-search looks (trading-rule hypotheses judged once on fresh data, Hermes edge stream) | `docs/reference/EDGE_STREAM.md` (+ `alpha_research/edge_stream/`) |
 | Testing a module-factory candidate on older data before a live slot (the one registered pre-screen look) | `docs/reference/FACTORY_PRESCREEN.md` (+ `analysis/factory_prescreen.py`, the `factory_prescreen_outcome` record in `analysis/ledger_steered_exploration.py`) |
 | Conditioning on market state, regime, events or news; standardizing a variable against its own baseline | `docs/reference/MARKET_STATE_RECORD.md` (+ `intelligence/regime/market_state.py`, `baseline.py`) |

@@ -39,7 +39,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from ingestion.av_transcript_plan import AV_TRANSCRIPT_NOT_SUPERSEDED_SQL
+from ingestion.av_transcript_plan import EARNINGS_CALENDAR_REAL_ROW_SQL
 from intelligence.regime.market_state import load_calendar
 
 
@@ -154,24 +154,22 @@ def _opex_dates_for_year(year: int) -> list[tuple[date, str]]:
 def _read_earnings_events(
     engine: Engine, *, start: date, end: date,
 ) -> list[CatalystEvent]:
-    """Read earnings catalysts from BOTH earnings_calendar and earnings_events.
+    """Read earnings dates from earnings_calendar.
 
-    Task #186: earnings_calendar (961 rows, EPS+revenue) remains primary.
-    earnings_events (#151 puller) adds 10-K/10-Q/EARNINGS_CALL filing dates
-    that may not yet be in the calendar.  We dedupe on (ticker, date).
+    Not from earnings_events: it holds filings already made, and their period_end is the end
+    of a fiscal quarter, not a day earnings come out.
     """
     events: list[CatalystEvent] = []
-    seen: set[tuple[str | None, date]] = set()
 
     try:
         with engine.connect() as conn:
             rows = conn.execute(
                 text(
                     """
-                    SELECT ticker, earnings_date, fiscal_quarter
-                    FROM earnings_calendar
-                    WHERE earnings_date BETWEEN :s AND :e
-                    """
+                    SELECT ec.ticker, ec.earnings_date, ec.fiscal_quarter
+                    FROM earnings_calendar ec
+                    WHERE ec.earnings_date BETWEEN :s AND :e
+                    """ + EARNINGS_CALENDAR_REAL_ROW_SQL
                 ).bindparams(s=start, e=end),
             ).fetchall()
     except Exception as exc:  # noqa: BLE001
@@ -187,48 +185,6 @@ def _read_earnings_events(
             confidence_window_days=1,
             source="earnings_calendar",
             notes=f"FQ {r[2]}" if r[2] else "",
-            impact=_CATALYST_IMPACT[CATALYST_EARNINGS],
-        ))
-        if r[1] is not None:
-            seen.add((ticker, r[1]))
-
-    # Additive: pull filings-level events from earnings_events that the
-    # calendar puller hasn't materialised yet.  Use period_end as the
-    # canonical "earnings event date" — same semantic as earnings_date.
-    # A pre-#1051 AV transcript row whose fiscal quarter now has a verified
-    # row is the same call at a calendar-approximated period_end: skip it
-    # (ingestion/av_transcript_plan.py), or the quarter appears twice.
-    try:
-        with engine.connect() as conn:
-            ev_rows = conn.execute(
-                text(
-                    """
-                    SELECT e.ticker, e.period_end, e.fiscal_quarter, e.event_type
-                    FROM earnings_events e
-                    WHERE e.event_type IN ('10-K', '10-Q', 'EARNINGS_CALL')
-                      AND e.period_end BETWEEN :s AND :e
-                      AND e.ticker IS NOT NULL
-                      AND e.period_end IS NOT NULL
-                    """ + AV_TRANSCRIPT_NOT_SUPERSEDED_SQL
-                ).bindparams(s=start, e=end),
-            ).fetchall()
-    except Exception as exc:  # noqa: BLE001
-        log.debug("earnings_events read failed: {e}", e=str(exc))
-        ev_rows = []
-
-    for r in ev_rows:
-        ticker = str(r[0]).upper() if r[0] else None
-        key = (ticker, r[1])
-        if key in seen:
-            continue
-        seen.add(key)
-        events.append(CatalystEvent(
-            ticker=ticker,
-            event_type=CATALYST_EARNINGS,
-            event_date=r[1],
-            confidence_window_days=1,
-            source="earnings_events",
-            notes=f"{r[3]} FQ {r[2]}" if r[2] else (r[3] or ""),
             impact=_CATALYST_IMPACT[CATALYST_EARNINGS],
         ))
 

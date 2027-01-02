@@ -583,7 +583,7 @@ jobs:
           TESTING: "true"
         run: |
           set -o pipefail
-          python -m pytest tests/test_options_append_only_pg.py -q -rA | tee /tmp/grid-options-append-only-pg.txt
+          python -m pytest tests/test_options_append_only_pg.py tests/test_options_long_expiry_pg.py -q -rA | tee /tmp/grid-options-append-only-pg.txt
           if grep -q "SKIPPED" /tmp/grid-options-append-only-pg.txt; then
             echo "::error::Options append-only PostgreSQL contract was skipped"
             exit 1
@@ -798,6 +798,7 @@ jobs:
       # LATERAL fragments and the GEX batch-then-chain read run on real
       # PostgreSQL only; a skip must fail this step. test_options_column_reads
       # runs the readers whose columns did not exist on schema.sql's own DDL.
+      # test_options_age runs each reader's day bounds for public and admin viewers.
       - name: Options Schwab-provenance PostgreSQL contract
         env:
           GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
@@ -807,9 +808,26 @@ jobs:
           TESTING: "true"
         run: |
           set -o pipefail
-          python -m pytest tests/test_options_provenance_pg.py tests/test_options_column_reads.py -q -rA | tee /tmp/grid-options-provenance-pg.txt
+          python -m pytest tests/test_options_provenance_pg.py tests/test_options_column_reads.py tests/test_options_age.py tests/test_regrade_stale_price_signals.py tests/test_regrade_to_session_closes.py -q -rA | tee /tmp/grid-options-provenance-pg.txt
           if grep -q "SKIPPED" /tmp/grid-options-provenance-pg.txt; then
             echo "::error::Options Schwab-provenance PostgreSQL contract was skipped"
+            exit 1
+          fi
+
+      # The SPY volatility panel's reader (analysis/spy_vol_panel.py). A step of its own, so that adding a
+      # file to the step above does not conflict with it; a skip fails it too.
+      - name: SPY volatility panel reader PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          REQUIRE_OPTIONS_PROVENANCE_PG: "1"
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: |
+          set -o pipefail
+          python -m pytest tests/test_spy_vol_panel_reader_pg.py -q -rA | tee /tmp/grid-spy-vol-panel-pg.txt
+          if grep -q "SKIPPED" /tmp/grid-spy-vol-panel-pg.txt; then
+            echo "::error::SPY volatility panel reader PostgreSQL contract was skipped"
             exit 1
           fi
 
@@ -1454,7 +1472,7 @@ jobs:
           TESTING: "true"
         run: |
           set -o pipefail
-          python -m pytest tests/test_e2_witness_sync.py -q -rA | tee /tmp/grid-e2-witness-sync.txt
+          python -m pytest tests/test_e2_witness_sync.py tests/test_net_call_record_anchor_copy.py -q -rA | tee /tmp/grid-e2-witness-sync.txt
           if grep -q "SKIPPED" /tmp/grid-e2-witness-sync.txt; then
             echo "::error::E2 witness sync contract was skipped"
             exit 1

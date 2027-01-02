@@ -34,6 +34,7 @@ from sqlalchemy.engine import Connection, Engine
 from ingestion.market_calendar import last_trading_day
 from store.feature_ids import feature_id
 from trading.circuit_breaker import StrategyCircuitBreaker
+from trading.order_gate import order_block_reason
 from trading.paper_engine import (
     MAX_KELLY_FRACTION,
     MIN_TRADES_FOR_KELLY,
@@ -461,7 +462,8 @@ def _reserve_and_open_trade(
 
     Returns ``(trade_id, skip_reason, gross_exposure_under_lock)``. When
     nothing was inserted ``trade_id`` is ``-1`` and ``skip_reason`` is
-    ``open_entry_exists``, ``max_gross_exposure`` or ``strategy_not_active``.
+    ``open_entry_exists``, ``max_gross_exposure``, ``kill_switch`` (the overall
+    one) or ``strategy_not_active``.
     """
     conn.execute(_EXPOSURE_LOCK_TIMEOUT)
     conn.execute(_EXPOSURE_LOCK, {"key": EXPOSURE_LOCK_KEY})
@@ -475,6 +477,8 @@ def _reserve_and_open_trade(
         return -1, "open_entry_exists", gross
     if gross + position_size > MAX_GROSS_EXPOSURE + 1e-9:
         return -1, "max_gross_exposure", gross
+    if order_block_reason("paper"):
+        return -1, "kill_switch", gross
 
     trade_id = pe.open_trade(
         strategy_id=strategy_id,
@@ -1042,7 +1046,7 @@ def execute_signals(
         err = entry_errors.get(strategy_id) or close_errors.get(strategy_id) or listing_error
         try:
             if err is not None:
-                breaker.record_failure(strategy_id, str(err))
+                breaker.record_failure(strategy_id, str(err), type(err).__name__)
             else:
                 breaker.record_success(strategy_id)
         except Exception as bexc:  # noqa: BLE001

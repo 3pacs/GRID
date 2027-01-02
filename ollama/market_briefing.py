@@ -1263,7 +1263,10 @@ class MarketBriefingEngine:
                         {"fids": feature_ids, "as_of_date": as_of_date},
                     ).fetchall()
 
+                from store.options_age import is_aged_out_option_feature
+
                 snapshot["features"] = {}
+                aged_out = 0
                 for row in feature_rows:
                     obs_d, _, _ = self._parse_utc_clock(row[2])
                     if obs_d is None or obs_d > as_of_date:
@@ -1272,7 +1275,14 @@ class MarketBriefingEngine:
                             name=row[0], d=row[2], asof=as_of_date,
                         )
                         continue
+                    # The model's input, the data summary and the saved snapshot all
+                    # read this dict, so an old options figure is left out here.
+                    if is_aged_out_option_feature(row[0], obs_d, as_of_date):
+                        aged_out += 1
+                        continue
                     snapshot["features"][row[0]] = {"value": round(row[1], 4), "date": str(row[2])}
+                if aged_out:
+                    log.info("Market briefing left out {n} options features older than the age limit", n=aged_out)
 
                 # SPY put/call ratio — explicit lookup so the briefing writer
                 # has a real number to cite. On 2026-09-23 the LLM published
@@ -1596,18 +1606,22 @@ class MarketBriefingEngine:
         """
         try:
             from sqlalchemy import text
+            from store.options_age import options_window
 
+            # Schwab days never reach either source, so the newest row can be
+            # weeks old. An old one is unavailable, not the current ratio.
+            window = options_window(as_of_date)
             row = conn.execute(
                 text(
                     "SELECT rs.value, rs.obs_date "
                     "FROM resolved_series rs "
                     "JOIN feature_registry fr ON fr.id = rs.feature_id "
-                    "WHERE fr.name = :name "
+                    "WHERE fr.name = :name AND rs.obs_date BETWEEN :floor AND :as_of "
                     "ORDER BY rs.obs_date DESC LIMIT 1"
                 ),
-                {"name": "spy_pcr"},
+                {"name": "spy_pcr", **window},
             ).fetchone()
-            if row and row[0] is not None and float(row[0]) > 0:
+            if row and row[0] is not None and 0 < float(row[0]) < math.inf:
                 obs_d, _, _ = self._parse_utc_clock(row[1])
                 if as_of_date is not None and (obs_d is None or obs_d > as_of_date):
                     log.warning("Market briefing rejected future/invalid spy_pcr date: {d}", d=row[1])
@@ -1625,11 +1639,12 @@ class MarketBriefingEngine:
                     "SELECT put_call_ratio, signal_date "
                     "FROM " + VISIBLE_DAILY_SIGNALS + " ods "
                     "WHERE ticker = :ticker AND put_call_ratio IS NOT NULL "
+                    "AND signal_date BETWEEN :floor AND :as_of "
                     "ORDER BY signal_date DESC LIMIT 1"
                 ),
-                {"ticker": "SPY"},
+                {"ticker": "SPY", **window},
             ).fetchone()
-            if row and row[0] is not None and float(row[0]) > 0:
+            if row and row[0] is not None and 0 < float(row[0]) < math.inf:
                 obs_d, _, _ = self._parse_utc_clock(row[1])
                 if as_of_date is not None and (obs_d is None or obs_d > as_of_date):
                     log.warning("Market briefing rejected future/invalid options_daily_signals date: {d}", d=row[1])

@@ -1,0 +1,13 @@
+- 2026-12-30 claude, branch `claude/13f-live-writer-gaps-20261230`, base origin/main a74c81bb0. Three gaps in the live 13F writer that #1972 left open. Source and tests only; no live row was changed.
+  - Rows overwritten in place: `_write_quarter` copies each stored row whose content changes to `institutional_holdings_replaced` (`change = 'updated'`) before the upsert, in the same transaction and under the quarter's lock. Deleted and updated rows of one write share one run id, because the archive's key is the run id and the row. Unchanged rows are not copied. A changed row gets the time of the write as `created_at`, as `replace_13f_holdings.py` does: GRID did not hold that version before.
+  - `intelligence/people_events_pipeline/readonly.py`: the changed row's present identity counts as a correction too. That half of the query needed a mark in `institutional_holdings_checks`, which the live writer does not set.
+  - Stated zeros: shares or a value of 0 are stored as 0, not NULL. A missing part makes the sum NULL. Both match the rebuild. The deal-overlap `quick_exit` flag can now see a filer that states zero shares.
+  - Contradicted positions: when a filing's value unit is not settled, a NEW HOLDINGS amendment that repeats a position is compared on the shares and the printed number (`reported_value`). The same line counts once instead of withholding the quarter. Other numbers still withhold it. The ETF-flows writer keeps no `reported_value`, so nothing changes there.
+  - Rows stored without a dollar value were already in the scheduler's summary (`quarters_without_values`); `rows_changed` is new beside it.
+  - No migration: the archive table allows `updated` since `holdings_replace_20261228`.
+  - Not changed: `replace_13f_holdings.py`, its saved plan and the rebuild's output.
+  - Verified: SQLite and PostgreSQL 16; counts are in the pull request.
+  - Left: independent review, CI, Anik's word. Do not merge before #1972's `grid-scheduler` activation is done: that restart loads whatever is merged, and its trial run was for #1972's writer. `quick_exit` still cannot tell from a missing row that a filer sold out; that needs a record of which quarters were read with every CUSIP mapped.
+- 2026-12-30 claude, same branch, after the review at c544fb9cd (source clear, two follow-ups).
+  - The archive's run id ends in a random part, so two writes of one filing in the same second no longer collide on the archive's key.
+  - A CUSIP corrected more than once is already dated by its latest correction (`_correction_times` takes the latest per key); a test now holds that.
