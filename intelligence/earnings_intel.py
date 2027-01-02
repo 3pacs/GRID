@@ -34,7 +34,7 @@ from evaluation.prices import (
     session_has_closed,
     session_on_or_before,
 )
-from ingestion.av_transcript_plan import EARNINGS_CALENDAR_REAL_ROW_SQL
+from ingestion.av_transcript_plan import EARNINGS_CALENDAR_CURRENT_ROW_SQL, EARNINGS_CALENDAR_REAL_ROW_SQL
 from store.options_age import options_window
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
@@ -155,7 +155,7 @@ def get_earnings_calendar(engine: Engine, days_ahead: int = 30) -> list[dict]:
                 ON ec.ticker = ep.ticker AND ec.earnings_date = ep.earnings_date
             WHERE ec.earnings_date >= CURRENT_DATE
               AND ec.earnings_date <= :cutoff
-            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
+            """ + EARNINGS_CALENDAR_CURRENT_ROW_SQL + """
             ORDER BY ec.earnings_date ASC, ec.ticker ASC
         """), {"cutoff": cutoff}).fetchall()
 
@@ -314,7 +314,7 @@ def predict_earnings_reaction(engine: Engine, ticker: str) -> dict:
             SELECT earnings_date, eps_estimate, revenue_estimate
             FROM earnings_calendar ec
             WHERE ticker = :ticker AND earnings_date >= CURRENT_DATE
-            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
+            """ + EARNINGS_CALENDAR_CURRENT_ROW_SQL + """
             ORDER BY earnings_date ASC LIMIT 1
         """), {"ticker": ticker}).fetchone()
 
@@ -618,6 +618,7 @@ def run_earnings_cycle(engine: Engine) -> dict[str, Any]:
               AND ec.earnings_date <= CURRENT_DATE + 30
               AND ec.reported = FALSE
               AND ep.id IS NULL
+            """ + EARNINGS_CALENDAR_CURRENT_ROW_SQL + """
             ORDER BY ec.earnings_date ASC
             LIMIT 50
         """)).fetchall()

@@ -63,7 +63,7 @@ def _engine():
             CREATE TABLE earnings_calendar (
                 ticker TEXT, earnings_date DATE, fiscal_quarter TEXT,
                 eps_estimate REAL, eps_actual REAL, revenue_estimate REAL,
-                revenue_actual REAL, reported INTEGER, raw_payload TEXT
+                revenue_actual REAL, reported INTEGER, raw_payload TEXT, pull_timestamp TEXT
             )
         """))
         conn.execute(text("""

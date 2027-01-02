@@ -26,7 +26,11 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from ingestion.av_transcript_plan import EARNINGS_CALENDAR_COPY_SQL, EARNINGS_CALENDAR_REAL_ROW_SQL
+from ingestion.av_transcript_plan import (
+    EARNINGS_CALENDAR_COPY_SQL,
+    EARNINGS_CALENDAR_CURRENT_ROW_SQL,
+    EARNINGS_CALENDAR_REAL_ROW_SQL,
+)
 from ingestion.base import BasePuller
 
 
@@ -599,7 +603,7 @@ def get_upcoming_earnings(engine: Engine, days_ahead: int = 30) -> list[dict]:
             FROM earnings_calendar ec
             WHERE earnings_date >= CURRENT_DATE
               AND earnings_date <= :cutoff
-            """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
+            """ + EARNINGS_CALENDAR_CURRENT_ROW_SQL + """
             ORDER BY earnings_date ASC, ticker ASC
         """), {"cutoff": cutoff}).fetchall()
 
