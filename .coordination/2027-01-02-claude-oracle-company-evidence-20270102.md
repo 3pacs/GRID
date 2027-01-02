@@ -1,0 +1,5 @@
+- 2027-01-02 claude, branch `claude/oracle-company-evidence-20270102`, base origin/main af0f489. Found while building the single-company forecasts (#2047).
+  - Defect: a feature about one company voted on every ticker. `_gather_signals` reads every eligible feature of a model's families, and `feature_adapter` publishes every feature to the registry without a ticker, so Devon's analyst count and small biotechs' put/call ratios carried weight in the SPY and QQQ calls.
+  - Change: `oracle/feature_owner.py` says which company a feature is about, if any. The fallback leaves out other companies' features, and the adapter publishes a company feature under its ticker. Funds, indices, futures, currencies and crypto stay evidence for every ticker.
+  - It changes the SPY and QQQ calls, which the paper record (`net-call-record-v1`, first judged session 2027-01-04) judges. No pinned piece is touched. It waits for the owner's answer.
+  - Left: the owner's answer, review, CI, a place in the merge queue.
