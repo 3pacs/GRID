@@ -51,7 +51,7 @@ migration (the restarted services read and write as usual). It:
    service that died in the first try is listed in the second, and has to be started by hand or
    accepted as down.
 
-The smoke job then runs against the older release, as after a deploy.
+The smoke job then runs against the older release, as after a deploy, but installs no packages.
 
 It can go to the release before the live one, and forward again to the release it left (same
 dispatch, with that commit), without a rebuild.

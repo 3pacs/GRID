@@ -1566,3 +1566,7 @@ jobs:
     with:
       base_url: http://127.0.0.1:8000
       strict: false
+      # Going back changes no package. This run's commit is newer than the release it went to, so
+      # installing its requirements could change the packages that the older release now runs on.
+      # A package the smoke script lacks then fails the smoke job instead of being installed.
+      install_dependencies: ${{ !inputs.rollback_to }}

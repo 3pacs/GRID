@@ -502,3 +502,15 @@ def test_the_smoke_job_runs_although_going_back_skips_verify() -> None:
     assert "!cancelled()" in condition
     assert "needs.deploy.result == 'success'" in condition
     assert "inputs.do_restart == true" in condition
+
+
+def test_the_smoke_job_installs_no_packages_after_going_back() -> None:
+    """Every release shares the server's packages, and the smoke job checks out the newest commit."""
+    assert WORKFLOW["jobs"]["dad-smoke"]["with"]["install_dependencies"] == "${{ !inputs.rollback_to }}"
+    smoke = yaml.safe_load((REPO / ".github" / "workflows" / "dad-smoke.yml").read_text(encoding="utf-8"))
+    triggers = smoke[True]  # YAML 1.1 reads the key ``on`` as true
+    for trigger in ("workflow_dispatch", "workflow_call"):
+        flag = triggers[trigger]["inputs"]["install_dependencies"]
+        assert flag["type"] == "boolean" and flag["default"] is True, trigger
+    installs = [s for s in smoke["jobs"]["smoke"]["steps"] if re.search(r"\bpip3?\b|\buv\b", s.get("run", ""))]
+    assert [s["if"] for s in installs] == ["${{ inputs.install_dependencies }}"]
