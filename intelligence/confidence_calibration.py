@@ -291,6 +291,7 @@ def build_reliability_curves(
                        AND dedup_keep = TRUE
                        AND model_name IS NOT NULL
                        AND confidence IS NOT NULL
+                       AND COALESCE(recording_policy, 'legacy') <> 'oracle_breadth_v1'
                     """
                 ),
                 {"days": str(int(days))},

@@ -285,17 +285,25 @@ def _problem(key: str, title: str, src: str, exc: Exception) -> B.Section:
 # ── 1. Oracle forecasts and abstentions ──────────────────────────────────────
 
 _SRC_ADMIN = oracle_predictions_from(True)         # the owner's view: the plain table, private rows included
+# The breadth cohort (one call a day on each of 38 companies, ``oracle.breadth``) has its own short lines: mixed in,
+# its rows would push SPY and QQQ past the row caps and could hide that they have no forecast.
+_NOT_BREADTH = " AND COALESCE(recording_policy, 'legacy') <> 'oracle_breadth_v1'"
 _FORECAST_SQL = text(
     "SELECT id, created_at, ticker, direction, target_price, entry_price, expiry, horizon_days, confidence,"
     " expected_move_pct, model_name, recording_policy, verdict, score_notes,"
     " flow_context ->> :pk AS private_use, flow_context ->> :ak AS abstention_kind"
     " FROM " + _SRC_ADMIN + " oracle_predictions"
-    " WHERE dedup_keep = TRUE AND created_at > :since AND created_at <= :as_of"
+    " WHERE dedup_keep = TRUE AND created_at > :since AND created_at <= :as_of" + _NOT_BREADTH +
     " ORDER BY created_at DESC LIMIT :cap")
+_BREADTH_SQL = text(
+    "SELECT id, created_at, ticker, direction, target_price, entry_price, expiry, confidence, model_name"
+    " FROM " + _SRC_ADMIN + " oracle_predictions"
+    " WHERE dedup_keep = TRUE AND recording_policy = 'oracle_breadth_v1' AND expiry >= :day"
+    " AND created_at > :since AND created_at <= :as_of ORDER BY created_at DESC LIMIT :cap")
 _NEWEST_SQL = text(
     "SELECT MAX(CASE WHEN direction <> 'NONE' THEN created_at END), MAX(created_at)"
     " FROM " + _SRC_ADMIN + " oracle_predictions"
-    " WHERE dedup_keep = TRUE AND created_at > :floor AND created_at <= :as_of")
+    " WHERE dedup_keep = TRUE AND created_at > :floor AND created_at <= :as_of" + _NOT_BREADTH)
 
 
 def _span(values: list[Any], show: Callable[[Any], str]) -> str:
@@ -324,6 +332,24 @@ def _net_line(c: NetCall, as_of: datetime) -> str:
             f"reference {_num(newest.entry_price)}, oracle_predictions {str(newest.id)[:12]}{label}")
 
 
+def _breadth_lines(conn: Any, session: B.SessionTimes, since: datetime, as_of: datetime) -> list[str]:
+    """The newest net call on each company of the breadth cohort. No line when the cohort holds nothing."""
+    rows = conn.execute(_BREADTH_SQL, {"day": session.day, "since": since, "as_of": as_of,
+                                       "cap": FORECAST_ROW_CAP}).fetchall()
+    if not rows:
+        return []
+    newest: dict[str, NetCall] = {}
+    cut = _clock(rows[-1].created_at).astimezone(NY).date() if len(rows) >= FORECAST_ROW_CAP else None
+    for call in net_calls(rows, cut_day=cut):       # newest forecast day first
+        newest.setdefault(call.ticker, call)
+    side = {net: sorted(t for t, c in newest.items() if c.net == net) for net in ("UP", "DOWN", None)}
+    return [f"Single companies, each judged on its own evidence (a separate measurement, **[{SCHWAB_LABEL}]**, no track "
+            f"record yet): net up {', '.join(side['UP']) or 'none'}; net down {', '.join(side['DOWN']) or 'none'}; "
+            f"no net call on {len(side[None])}; only abstentions on "
+            f"{len({str(r.ticker) for r in rows} - set(newest))}. Newest made "
+            f"{_stamp(as_of, max(_clock(r.created_at) for r in rows))}."]
+
+
 def oracle_forecasts(engine: Any, session: B.SessionTimes, as_of: datetime, *,
                      health_reader: Callable[[Any, datetime], dict] | None = None) -> B.Section:
     key, title = "oracle_forecasts", "Oracle forecasts and abstentions"
@@ -332,11 +358,13 @@ def oracle_forecasts(engine: Any, session: B.SessionTimes, as_of: datetime, *,
     since = as_of - PREDICTION_WINDOW
     health: dict | None = None
     health_problem = None
+    breadth: list[str] = []
     try:
         with _read(engine) as conn:
             rows = conn.execute(_FORECAST_SQL, {"pk": ORACLE_PRIVATE_USE_KEY, "ak": "abstention_kind",
                                                 "since": since, "as_of": as_of, "cap": FORECAST_ROW_CAP}).fetchall()
             newest = conn.execute(_NEWEST_SQL, {"floor": as_of - NEWEST_LOOKBACK, "as_of": as_of}).fetchone()
+            breadth = _breadth_lines(conn, session, since, as_of)
             try:
                 reader = health_reader or _forward_health
                 health = reader(conn, as_of)
@@ -386,6 +414,8 @@ def oracle_forecasts(engine: Any, session: B.SessionTimes, as_of: datetime, *,
                                                                                  "180 days"))
     if lapsed:
         lines.append(f"- {lapsed} forecast(s) from the window expired before the session and are not counted.")
+
+    lines += breadth
 
     if abstentions:
         reasons: dict[str, int] = {}
@@ -440,15 +470,15 @@ def _forward_health(conn: Any, now: datetime) -> dict:
 _RECENT_SQL = text(
     "SELECT verdict, COUNT(*), AVG(pnl_pct) FROM " + VISIBLE_ORACLE_PREDICTIONS + " oracle_predictions"
     " WHERE dedup_keep = TRUE AND verdict IN ('hit','miss','partial') AND scored_at > :since AND scored_at <= :as_of"
-    " GROUP BY verdict")
+    + _NOT_BREADTH + " GROUP BY verdict")
 _NEWEST_SCORED_SQL = text(
     "SELECT MAX(scored_at) FROM " + VISIBLE_ORACLE_PREDICTIONS + " oracle_predictions"
-    " WHERE dedup_keep = TRUE AND verdict IN ('hit','miss','partial') AND scored_at <= :as_of")
+    " WHERE dedup_keep = TRUE AND verdict IN ('hit','miss','partial') AND scored_at <= :as_of" + _NOT_BREADTH)
 # The owner's view only, and one clock only: the private cohort's outcomes stay out of every public figure.
 _NEWEST_PRIVATE_SCORED_SQL = text(
     "SELECT MAX(scored_at) FROM " + _SRC_ADMIN + " oracle_predictions"
     " WHERE dedup_keep = TRUE AND verdict IN ('hit','miss','partial') AND scored_at <= :as_of"
-    " AND flow_context ->> :pk = :pv")
+    " AND flow_context ->> :pk = :pv" + _NOT_BREADTH)
 _ALPHA_SQL = text(
     "SELECT as_of, source, horizon_days, n_trades, mean_alpha, hit_rate, computed_at FROM realized_alpha_daily"
     " WHERE computed_at <= :as_of ORDER BY as_of DESC, computed_at DESC LIMIT 40")
@@ -609,7 +639,7 @@ _YESTERDAY_SQL = text(
     " actual_price, actual_move_pct, pnl_pct, scored_at, flow_context ->> :pk AS private_use"
     " FROM " + _SRC_ADMIN + " oracle_predictions"
     " WHERE dedup_keep = TRUE AND direction <> 'NONE' AND created_at <= :as_of"
-    " AND ((created_at >= :d0 AND created_at < :d1) OR (scored_at > :close AND scored_at <= :as_of))"
+    " AND ((created_at >= :d0 AND created_at < :d1) OR (scored_at > :close AND scored_at <= :as_of))" + _NOT_BREADTH +
     " ORDER BY created_at DESC LIMIT 200")
 
 

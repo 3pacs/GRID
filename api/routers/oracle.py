@@ -76,7 +76,7 @@ def get_predictions(
     status: str | None = Query(None, description="active / expired / scored / unscorable / other"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
-    cohort: str = Query("all", description="prospective / legacy / external / all"),
+    cohort: str = Query("all", description="prospective / breadth / legacy / external / all"),
     _token: str = Depends(require_auth),
     include_schwab: bool = Depends(viewer_is_admin),
 ) -> dict:
@@ -108,6 +108,8 @@ def get_predictions(
         where_clauses.append("recording_policy IS NULL")
     elif cohort == "external":
         where_clauses.append("recording_policy = 'oracle_external_v2'")
+    elif cohort == "breadth":
+        where_clauses.append("recording_policy = 'oracle_breadth_v1'")
     if status == "active":
         where_clauses.append("verdict = 'pending' AND expiry > :today")
     elif status == "expired":

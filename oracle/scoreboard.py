@@ -133,10 +133,15 @@ def _prediction_accuracy(hits: int, misses: int, partials: int) -> float:
     return round((hits + (partials * 0.5)) / scored, 4)
 
 
+# The single-company cohort is a separate measurement on separate evidence (``oracle/breadth.py``): it
+# has its own line in ``recording_cohorts`` and counts in no overall, model, ticker or baseline figure.
+_NOT_BREADTH = " AND COALESCE(recording_policy, 'legacy') <> 'oracle_breadth_v1'"
+
+
 def _ticker_filter_sql(tickers: list[str] | None) -> tuple[str, dict[str, Any]]:
     if not tickers:
-        return "WHERE dedup_keep = TRUE", {}
-    return "WHERE dedup_keep = TRUE AND ticker = ANY(:tickers)", {"tickers": tickers}
+        return "WHERE dedup_keep = TRUE" + _NOT_BREADTH, {}
+    return "WHERE dedup_keep = TRUE AND ticker = ANY(:tickers)" + _NOT_BREADTH, {"tickers": tickers}
 
 
 def _fetch_overall_stats(engine: Engine, tickers: list[str] | None = None) -> dict[str, Any]:
@@ -221,7 +226,8 @@ _ALWAYS_UP_SQL = """
                  CASE WHEN p.direction IN <long> THEN 1 ELSE 0 END AS said_up,
                  ABS(COALESCE(p.expected_move_pct, :default_move)) * :hit_fraction AS threshold
           FROM {source} s JOIN """ + VISIBLE_ORACLE_PREDICTIONS + """ p ON p.id = s.id
-          WHERE s.dedup_keep = TRUE AND s.verdict IN ('hit', 'miss', 'partial')<window>) graded
+          WHERE s.dedup_keep = TRUE AND s.verdict IN ('hit', 'miss', 'partial')
+            AND COALESCE(s.recording_policy, 'legacy') <> 'oracle_breadth_v1'<window>) graded
 """
 
 
@@ -271,7 +277,7 @@ _MODEL_ROWS_SQL = """
                            SUM(CASE WHEN verdict IN ('hit','miss','partial') THEN pnl_pct ELSE 0 END) AS pnl,
                            """ + _RESCORED_SCORED + """ AS rescored
                     FROM {source} oracle_predictions
-                    WHERE dedup_keep = TRUE
+                    WHERE dedup_keep = TRUE""" + _NOT_BREADTH + """
                     GROUP BY model_name
                 )
                 SELECT om.name, om.weight, COALESCE(s.made, 0),
@@ -430,7 +436,11 @@ def build_oracle_ticker_rollup(
 
 
 def _fetch_recording_cohorts(engine: Engine) -> dict[str, dict[str, Any]]:
-    """Keep newly recorded reference forecasts apart from unqualified history."""
+    """Keep newly recorded reference forecasts apart from unqualified history.
+
+    The one place on the board that counts ``oracle_breadth_v1``: the cohorts add up to more than
+    ``overall`` once that cohort has rows.
+    """
     with engine.connect() as conn:
         rows = conn.execute(_scored_query(conn, """
             SELECT recording_policy, COUNT(*),
@@ -443,7 +453,7 @@ def _fetch_recording_cohorts(engine: Engine) -> dict[str, dict[str, Any]]:
         """)).fetchall()
     cohorts = {key: {"total": 0, "pending": 0, "unscorable": 0, "scored": 0,
                      "other": 0, "mean_signed_return_pct": None, "rescored": 0}
-               for key in ("oracle_forward_v2", "oracle_external_v2", "legacy")}
+               for key in ("oracle_forward_v2", "oracle_breadth_v1", "oracle_external_v2", "legacy")}
     for row in rows:
         total, pending, unavailable, scored = (_coerce_int(row[i]) for i in range(1, 5))
         cohorts[row[0] if row[0] is not None else "legacy"] = {
@@ -472,6 +482,8 @@ def build_oracle_scoreboard(engine: Engine, ticker_limit: int = 30, include_schw
         "by_ticker": ticker_rollup["by_ticker"],
         "calibration": calibration_data,
         "recording_cohorts": _fetch_recording_cohorts(engine),
+        # Counted in ``recording_cohorts`` only, never in the overall, model or ticker rows.
+        "separate_cohorts": ["oracle_breadth_v1"],
         # The basis of the overall, model, ticker and cohort counts (the overall line carries the same
         # block). ``calibration`` is not on it: it reads stored verdicts.
         "verdict_basis": ticker_rollup["overall"]["verdict_basis"],

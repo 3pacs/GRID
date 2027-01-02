@@ -73,6 +73,7 @@ SELECT p.model_name,
 FROM """ + VISIBLE_ORACLE_PREDICTIONS + """ p
 LEFT JOIN r ON r.prediction_id = p.id
 WHERE p.dedup_keep = TRUE
+  AND COALESCE(p.recording_policy, 'legacy') <> 'oracle_breadth_v1'
   AND p.expiry IS NOT NULL
   AND (r.prediction_id IS NOT NULL
        OR (p.verdict IN ('hit', 'miss', 'partial') AND p.pnl_pct IS NOT NULL))

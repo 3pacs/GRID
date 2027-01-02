@@ -182,6 +182,7 @@ class ModelEvolver:
                     WHERE verdict IN ('hit','miss','partial')
                       AND dedup_keep = TRUE
                       AND id NOT LIKE 'astrogrid:%'
+                      AND COALESCE(recording_policy, 'legacy') <> 'oracle_breadth_v1'
                     GROUP BY model_name
                 ) p ON p.model_name=m.name WHERE m.active=TRUE
             """)).fetchall()

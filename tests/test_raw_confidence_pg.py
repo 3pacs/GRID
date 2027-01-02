@@ -23,7 +23,7 @@ _DDL = """
 CREATE TABLE oracle_predictions (
     id SERIAL PRIMARY KEY, created_at TIMESTAMPTZ, ticker TEXT, direction TEXT, expiry DATE,
     confidence DOUBLE PRECISION, model_name TEXT, flow_context JSONB, verdict TEXT,
-    scored_at TIMESTAMPTZ, dedup_keep BOOLEAN DEFAULT TRUE
+    scored_at TIMESTAMPTZ, dedup_keep BOOLEAN DEFAULT TRUE, recording_policy TEXT
 )
 """
 

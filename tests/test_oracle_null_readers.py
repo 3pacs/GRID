@@ -88,7 +88,8 @@ CREATE TABLE oracle_predictions (
     score_notes TEXT,
     dedup_keep BOOLEAN NOT NULL DEFAULT 1,
     horizon_days INTEGER,
-    null_write_policy TEXT
+    null_write_policy TEXT,
+    recording_policy TEXT
 )
 """
 

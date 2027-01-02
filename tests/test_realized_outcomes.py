@@ -544,7 +544,7 @@ CREATE TABLE oracle_predictions (
     expiry DATE NOT NULL, confidence DOUBLE PRECISION, expected_move_pct DOUBLE PRECISION,
     model_name TEXT, verdict TEXT DEFAULT 'pending',
     actual_price DOUBLE PRECISION, actual_move_pct DOUBLE PRECISION, pnl_pct DOUBLE PRECISION,
-    scored_at TEXT, score_notes TEXT, null_write_policy TEXT
+    scored_at TEXT, score_notes TEXT, null_write_policy TEXT, recording_policy TEXT
 )
 """
 

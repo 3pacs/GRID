@@ -203,6 +203,8 @@ ORACLE_CYCLE_CLEANUP_RESERVE_SECONDS = 300
 # Its own bound does not reduce the broad Oracle API's historical budget.
 ORACLE_FORWARD_TIMEOUT_SECONDS = 300
 ORACLE_FORWARD_TICKERS = ("SPY", "QQQ")
+# The separate single-company cohort (oracle.breadth), right after that pass.
+ORACLE_BREADTH_TIMEOUT_SECONDS = 180
 ORACLE_FORWARD_ATTEMPT_NOTE = "oracle_forward_v2:SPY_QQQ:1d:attempt;evolution_held"
 SIGNAL_CLASSIFICATION_TIMEOUT_SECONDS = 120   # gemma micro classifier batch
 ANOMALY_NARRATION_TIMEOUT_SECONDS = 90        # gemma micro anomaly narrator
@@ -901,6 +903,49 @@ def _run_oracle_forward_step(
             _oracle_forward_alert(engine, state, cycle_result.get("oracle"), now)
         except Exception as exc:  # noqa: BLE001 - an alert must never break the cycle
             log.warning("Oracle forward alert failed: {e}", e=str(exc))
+
+
+def _run_oracle_breadth_step(
+    engine: Any, state: OperatorState, dry_run: bool,
+    cycle_result: dict[str, Any], cycle_deadline: float,
+) -> None:
+    """One forecast a day on each core company, from that company's own evidence.
+
+    Runs after the SPY/QQQ step and shares nothing with it: its own cohort,
+    lock, notes and time limit (``oracle.breadth``). It asks no provider for
+    anything; it uses quotes the scheduled captures already stored.
+    """
+    from oracle.breadth import breadth_window_open, run_breadth_pass
+
+    def defer(reason: str) -> None:
+        cycle_result["oracle_breadth"] = {"status": "deferred", "reason": reason}
+
+    if not breadth_window_open(datetime.now(timezone.utc)):
+        return defer("outside_breadth_window")
+    if (cycle_result.get("oracle") or {}).get("status") == "failed":
+        # A timed-out SPY/QQQ worker may still be running; leave it the machine.
+        return defer("forward_pass_failed")
+    if cycle_deadline - time.monotonic() < ORACLE_BREADTH_TIMEOUT_SECONDS + ORACLE_CYCLE_CLEANUP_RESERVE_SECONDS:
+        return defer("insufficient_cycle_budget")
+    if dry_run:
+        return defer("dry_run")
+    state.current_step = "oracle_breadth"
+    cancelled = threading.Event()
+    # Stop admitting work before the hard limit, so a pass ends with its note.
+    deadline = time.monotonic() + ORACLE_BREADTH_TIMEOUT_SECONDS - 30
+
+    def should_continue() -> bool:
+        return not cancelled.is_set() and time.monotonic() < deadline
+
+    try:
+        result, ok = _run_with_timeout(
+            "oracle_breadth", lambda: run_breadth_pass(engine, should_continue=should_continue),
+            ORACLE_BREADTH_TIMEOUT_SECONDS, state,
+        )
+        cycle_result["oracle_breadth"] = (
+            result if ok and result else {"status": "failed", "reason": "timeout_or_worker_failure"})
+    finally:
+        cancelled.set()
 
 
 class _AutoresearchGenerationTracker:
@@ -5356,6 +5401,13 @@ def run_cycle(state: OperatorState, dry_run: bool = False) -> dict[str, Any]:
         log.warning("Oracle forward measurement failed: {e}", e=str(exc))
         cycle_result["oracle"] = {"status": "failed", "reason": "forward_step_error"}
         state.cooldowns.record_attempt("oracle_cycle", success=False, error=str(exc))
+
+    # 7d-i. Single-company cohort, separate from the SPY/QQQ record.
+    try:
+        _run_oracle_breadth_step(engine, state, dry_run, cycle_result, cycle_deadline)
+    except Exception as exc:
+        log.warning("Oracle breadth measurement failed: {e}", e=str(exc))
+        cycle_result["oracle_breadth"] = {"status": "failed", "reason": "breadth_step_error"}
 
     # 7d-ii. TimesFM forecast cycle (every 6 hours, alongside oracle)
     try:
