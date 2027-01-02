@@ -1,0 +1,10 @@
+- 2026-12-31 claude (milestone driver), branch `claude/duckdb-xgboost-bumps-20261231`, base origin/main 9721ad88 (two requirement floors and their two pins in the Python 3.14 lock; no code):
+  - What: duckdb 1.5.5 to 1.5.6 and xgboost 3.4.1 to 3.5.0. Replaces Dependabot #2023 and #2019, which raise the floor without the lock pin and fail `test_requirement_floors_match_locks`.
+  - Why held until now: both ship compiled code, and the production server's processor has AVX but no AVX2. duckdb 2.0.0 died with an illegal-instruction signal at import there on 2026-11-04, which is why the lock pins the 1.5 line.
+  - Trial, 2026-12-31, on that server in a throwaway environment built from the production interpreter, with duckdb 1.5.6, xgboost 3.5.0 and the lock's own numpy, scipy, scikit-learn and nvidia-nccl-cu13 pins; removed afterwards:
+    - both import; no signal; the script ran to its end with exit code 0;
+    - duckdb: an aggregate over 5 million rows, a Parquet write and grouped read of 2 million rows, a join with a window function, and a file database written and reopened read-only all returned the expected counts;
+    - xgboost: a classifier fitted under 3.4.1 in the production environment and loaded under 3.5.0 gives the same probabilities from its JSON file and from its joblib file (largest difference 0.0 on 3,000 rows); the joblib load prints xgboost's usual older-version warning; a refit under 3.5.0 with the same seed also matches (0.0).
+  - Verified here: the full requirement set resolves for Python 3.14 with the edited lock as constraints; the 11 tests in the files that name the lock pass.
+  - Not checked: GRID's own duckdb reads (the research file behind the Dad view) or a stored production model under the new versions; the installed service environment. The deploy's per-module import check stops the build if an import dies.
+  - Left: independent review, green CI, the merge queue. The deploy installs the two new versions into the service environment.
