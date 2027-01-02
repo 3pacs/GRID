@@ -370,7 +370,7 @@ def test_one_bad_source_ends_up_alone_and_is_given_up_while_the_others_are_read(
         fresh = [_source(ref=f"new{day}")]  # something else to read, so an outage can be told from a bad source
         night.read([s for s in sources + fresh if s.ref not in night.ledger.done_refs()])
         if day == 3:
-            assert {str(i) for i in range(8)} - night.ledger.done_refs() == {"1"}
+            assert all(str(i) in {r["ref"] for r in night.ledger.of("source") if r["result"] == "read"} for i in range(8) if i != 1)
     assert [r["ref"] for r in night.ledger.of("source") if r["result"] == "given_up"] == ["1"]
 
 
@@ -885,7 +885,8 @@ def test_an_excerpt_never_leaves_out_the_strongest_match() -> None:
     ("a $1 billion accelerated share repurchase which the Company expects to commence", "buyback"),
     ("it has been added to the Russell 2000 and Russell 3000 Indexes", "index_change"),
     ("The Spin-Off is currently expected to be completed on January 4, 2027", "spin_off"),
-    ("Merger Sub will commence an all-cash tender offer for all outstanding shares", "tender"),
+    ("Merger Sub will commence an all-cash tender offer for all outstanding shares", None),
+    ("the Sponsor will voluntarily delist the shares and trading in them will be suspended", None),
     ("The Board approved a new stock repurchase program for up to $30 million", None),
     ("to effect a reverse stock split at a ratio of 1-for-10", None),
     ("entered into an At-The-Market Issuance Sales Agreement", None),
@@ -899,7 +900,7 @@ def test_the_filter_finds_forced_trades_and_leaves_choices_out(said: str, kind: 
 def test_the_strongest_kind_is_read_first_whatever_its_age() -> None:
     def one(ref: str, flags: tuple[str, ...], **kw) -> S.Source:
         return S.Source(ref, "8-K", NOW, "", "t", flags, **kw)
-    got = sorted([one("d", ("delisting",)), one("b", ("delisting", "buyback")), one("c", ("crypto_crowding",), event={"x": 1}),
+    got = sorted([one("d", ("convertible",)), one("b", ("convertible", "buyback")), one("c", ("crypto_crowding",), event={"x": 1}),
                   one("i", ("index_change",))], key=S.rank)
     assert [s.ref for s in got] == ["c", "i", "b", "d"]
     assert set(S.KINDS) <= set(N.KINDS)

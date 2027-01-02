@@ -192,7 +192,12 @@ python -m intelligence.setup_agents.night resume --data-dir <dir>     # after a 
   and markup from everything a model or a source wrote. A source's own link is shown only if it is a plain web address.
 - **Exit codes:** 0 done, 1 another run is going, 3 the report was not delivered (`--post` files it through
   `agent-report`), 4 the run broke off; its report says so and still lists what was kept.
+- **Settled reasoning is in the filter.** Share sales a company chooses, normal buyback programs, fixed-price offers and
+  delistings are not read: Opus turned each of them down for the same reason every time. Add a kind there when its
+  rejections repeat.
 - **Limits:** the filter reads an 8-K's main document, not its exhibits, so a trade that only a press release mentions
   is missed. Gemini's one-sentence summary is checked for its figures only; the quote beside it is the source's own
   words. The findings catalogue is as new as its last load. `--max-minutes` covers the model calls, not the reading of
-  the files before them. A kept idea is a question to measure, not evidence.
+  the files before them. Few filings state a size, and no step
+  yet tells Opus how much the instrument normally trades, so many ideas fail on size. A kept idea is a question to
+  measure, not evidence.

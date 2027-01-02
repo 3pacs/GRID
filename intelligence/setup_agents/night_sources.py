@@ -4,7 +4,7 @@ Three feeds, all read-only. Nothing is fetched from outside:
 
 * **8-K filings** -- rows of ``d1_edgar_filings`` and the filing text the collector keeps on disk. The text is used
   only when it hashes to the row's own ``body_sha256``.
-* **news** -- headlines of ``news_articles`` about index changes, buybacks and tenders.
+* **news** -- headlines of ``news_articles`` about index changes, closing funds, buybacks and spin-offs.
 * **crypto funding** -- ``hyperliquid.<coin>.funding_1d``. Code finds the extremes; no model reads them.
 
 A source counts only if GRID had it by the run's cutoff (``stored_at``, ``created_at``, ``pull_timestamp``). A keyword
@@ -36,8 +36,10 @@ MAX_EXCERPT = 6000
 WINDOW = 600
 
 #: What to look for, strongest first: sources are read in this order. Written on the 1,370 filings of 2026-12-21 to
-#: 12-31. Planned share sales, reverse splits and open-ended buyback programs are left out on purpose: the company
-#: chooses them, and they were two thirds of the matches of the first version.
+#: 12-31. Left out on purpose, because the same reasoning turns each of them down every time: planned share sales, reverse
+#: splits and open-ended buyback programs (the company chooses), takeover and tender offers (the bidder buys at a fixed
+#: price that is already public) and delistings (holders can sell before or wait, and the shares are mostly too small to
+#: trade). Opus rejected all 15 offers and delistings of those days for these reasons.
 KINDS: dict[str, re.Pattern[str]] = {k: re.compile(v, re.I) for k, v in {
     "index_change": r"\b(?:add(?:ed|ition)?|remov(?:ed|al)|join\w{0,12}|inclu(?:ded|sion)|delet(?:ed|ion)|replac\w{1,12})\b[^.]{0,80}"
                     r"(?:S&P (?:500|MidCap 400|SmallCap 600)|Russell (?:1000|2000|3000)|Nasdaq-100|\bMSCI\b)",
@@ -49,12 +51,9 @@ KINDS: dict[str, re.Pattern[str]] = {k: re.compile(v, re.I) for k, v in {
                   r"|(?:will|elected to|intends? to) redeem (?:all|any and all|the entire|\$)",
     "spin_off": r"\b(?:spin-?offs?|separation)\b[^.]{0,200}(?:record date|distribution date|expected to be completed|will receive)",
     "convertible": r"\b(?:offerings?|pric\w{1,12}|issu\w{1,12}|sales?)\b[^.]{0,120}convertible senior notes",
-    "tender": r"\b(?:will commence|commenced|launched|results of|expiration of|completed)\b[^.]{0,60}(?:tender|exchange) offer",
-    "delisting": r"(?:will be|has determined to|determination to) (?:delist|suspend)|\bvoluntar\w{1,12} delist"
-                 r"|\btrading\b[^.]{0,40}will be suspended",
 }.items()}
 #: The kinds a headline alone can carry.
-NEWS_KINDS = ("index_change", "liquidation", "buyback", "margin", "spin_off", "tender")
+NEWS_KINDS = ("index_change", "liquidation", "buyback", "margin", "spin_off")
 FUNDING_DAYS = 90
 FUNDING_MIN_DAYS = 60
 FUNDING_Z = 2.5
@@ -237,7 +236,7 @@ _NEWS = text(
 
 
 def news(conn: Any, since: datetime, cutoff: datetime) -> tuple[list[Source], dict[str, int]]:
-    """Headlines about index changes, buybacks, tenders, margin selling and spin-offs, newest first."""
+    """Headlines about index changes, closing funds, buybacks, margin selling and spin-offs, newest first."""
     counts = {"headlines": 0}
     first: dict[str, Source] = {}
     for r in conn.execute(_NEWS, {"since": since, "cutoff": cutoff}):

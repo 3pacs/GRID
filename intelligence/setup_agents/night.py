@@ -58,13 +58,12 @@ WHO = {
     "redemption": "holders of a called convertible close the short stock they held against it",
     "spin_off": "holders that may not keep the new company must sell it",
     "convertible": "buyers of a new convertible short the stock to hedge it",
-    "tender": "the bidder must buy what is tendered",
-    "delisting": "holders that may not own an unlisted stock must sell it",
     "other": "anyone else the text says has to buy or sell",
 }
 KINDS = (*WHO, "crypto_crowding")
 SIDES = ("buy", "sell")
-BATCH = 5
+#: Three sources keep a Gemini call well inside its time limit; five took up to 159 s of 180.
+BATCH = 3
 LOOKUP_BATCH = 15
 JUDGE_BATCH = 12
 MAX_JUDGE_CALLS = 2
@@ -343,7 +342,8 @@ These are the kinds of event, and who has to trade:
 {kinds}
 Report an event only when the text says it has happened, is decided or has a date. Leave out risk warnings, contract
 definitions, history that is over, and anything the company may do if it likes, such as a normal repurchase program or
-a planned share sale. Do not judge whether the event matters, and add no fact that the text does not give.
+a planned share sale. Leave out takeover, tender and exchange offers at a fixed price, and delistings. A fund that
+closes is one event: what it has to sell, not also the end of trading in its own shares. Do not judge whether the event matters, and add no fact that the text does not give.
 
 Answer with one JSON object and nothing else: {{"events": [...]}}. An empty list is a fine answer. Each event:
   "source": the source number
