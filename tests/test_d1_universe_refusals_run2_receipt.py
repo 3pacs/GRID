@@ -2,7 +2,8 @@
 
 It ran the measurer merged in #1676 on the first run's pinned inputs. Ruling C can only add (a) exclusions, so each
 cell's counts must move only that way from the first run, and every cell stays HOLD. The receipt pins the measurer
-file byte for byte: any later edit to it, a comment included, fails here until a reviewed note says why."""
+file byte for byte: any later edit to it, a comment included, fails here until a reviewed note says why. The
+units fix re-pinned the venue evidence; that one line is the only difference allowed."""
 
 from __future__ import annotations
 
@@ -19,8 +20,13 @@ RUN2 = json.loads((ROOT / "docs/research/d0-receipts/g3_refusals_run2.result.jso
 
 def test_the_second_run_used_the_merged_measurer_and_the_first_runs_inputs() -> None:
     assert RUN2["schema"] == R.SCHEMA == "d1-universe-refusals/2"
-    module = hashlib.sha256((ROOT / "analysis/d1_universe_refusals.py").read_bytes()).hexdigest()
-    assert RUN2["code"]["module_sha256"] == module  # the measurer has not changed since the second run
+    # The measurer has changed since the second run by one line only: the units fix (the second review of #1674)
+    # re-pinned VENUE_EVIDENCE_SHA256 from the evidence this run read to the evidence read after the fix.
+    current = (ROOT / "analysis/d1_universe_refusals.py").read_bytes()
+    pin = R.VENUE_EVIDENCE_SHA256.encode()
+    assert current.count(pin) == 1
+    run2 = current.replace(pin, RUN1["inputs"]["venue_evidence_sha256"].encode())
+    assert RUN2["code"]["module_sha256"] == hashlib.sha256(run2).hexdigest() != hashlib.sha256(current).hexdigest()
     assert RUN2["code"]["revision"] == "0cb67728bbc0a024a1d0814497ffe535cf477697"
     assert RUN2["inputs"] == RUN1["inputs"]
     assert "CONTESTED_TICKER_ROW" in RUN2["rule"]["look_ahead_checks"]

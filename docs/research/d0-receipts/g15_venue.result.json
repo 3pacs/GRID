@@ -6,10 +6,12 @@
      "accession": "0001104659-19-026418",
      "cik": "0000066740",
      "exchanges": [
-      "NYSE"
+      "NYSE",
+      "NYSE Chicago"
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": true,
      "reason": ""
     },
     {
@@ -20,6 +22,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -30,6 +33,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -38,6 +42,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -48,6 +53,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -58,6 +64,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -66,6 +73,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -74,6 +82,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -84,6 +93,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -92,6 +102,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover table empty"
     },
     {
@@ -100,6 +111,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -110,6 +122,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -120,6 +133,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -128,6 +142,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -138,6 +153,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -148,6 +164,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -156,6 +173,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -166,6 +184,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -176,6 +195,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -186,6 +206,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -196,6 +217,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -206,6 +228,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -214,6 +237,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover table empty"
     },
     {
@@ -224,6 +248,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -232,6 +257,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: no class read as common"
     },
     {
@@ -242,6 +268,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -250,6 +277,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: no class read as common"
     },
     {
@@ -258,6 +286,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -266,6 +295,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover table empty"
     },
     {
@@ -276,11 +306,13 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     }
    ]
   },
   "excludes": "the documents of the samples before it",
+  "frozen": "documents as first drawn (g15_venue.result.json before #1129's units fix)",
   "per_kind": 30,
   "seed": 20261216
  },
@@ -293,6 +325,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     },
     {
@@ -301,6 +334,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     },
     {
@@ -309,6 +343,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     },
     {
@@ -317,6 +352,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     },
     {
@@ -325,6 +361,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     },
     {
@@ -333,6 +370,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     }
    ],
@@ -343,6 +381,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: common class on an exchange and an OTC venue"
     },
     {
@@ -351,6 +390,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: common class on an exchange and an OTC venue"
     }
    ],
@@ -361,6 +401,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table has no end"
     }
    ],
@@ -371,6 +412,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     },
     {
@@ -379,6 +421,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     },
     {
@@ -387,6 +430,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     },
     {
@@ -395,6 +439,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     },
     {
@@ -403,6 +448,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     },
     {
@@ -411,6 +457,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     }
    ],
@@ -421,6 +468,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -429,6 +477,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -437,6 +486,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -445,6 +495,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -453,6 +504,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -461,6 +513,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     }
    ],
@@ -471,6 +524,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     },
     {
@@ -479,6 +533,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     },
     {
@@ -487,6 +542,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     },
     {
@@ -495,6 +551,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     },
     {
@@ -503,6 +560,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     },
     {
@@ -511,6 +569,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     }
    ],
@@ -521,6 +580,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     },
     {
@@ -529,6 +589,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     },
     {
@@ -537,6 +598,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     },
     {
@@ -545,6 +607,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     },
     {
@@ -553,6 +616,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     },
     {
@@ -561,6 +625,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     }
    ],
@@ -571,6 +636,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -579,6 +645,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -587,6 +654,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -595,6 +663,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -603,6 +672,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -611,6 +681,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     }
    ],
@@ -621,6 +692,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     },
     {
@@ -629,6 +701,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     },
     {
@@ -637,6 +710,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     },
     {
@@ -645,6 +719,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     },
     {
@@ -653,6 +728,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     },
     {
@@ -661,6 +737,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     }
    ],
@@ -673,6 +750,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -684,6 +762,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -694,6 +773,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -704,6 +784,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -714,6 +795,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -724,6 +806,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -734,39 +817,52 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: no class read as common"
     },
     {
      "accession": "0001193125-18-067452",
      "cik": "0001415311",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE Arca"
+     ],
      "form": "10-K",
      "kind": "COVER",
-     "reason": "10-K: no class read as common"
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0000950123-11-021289",
      "cik": "0001481506",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE"
+     ],
      "form": "10-K",
      "kind": "COVER",
-     "reason": "10-K: no class read as common"
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001193125-14-097671",
      "cik": "0001583744",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE"
+     ],
      "form": "10-K",
      "kind": "COVER",
-     "reason": "10-K: no class read as common"
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001564590-19-003360",
      "cik": "0001615346",
-     "exchanges": [],
+     "exchanges": [
+      "Nasdaq"
+     ],
      "form": "10-K",
      "kind": "COVER",
-     "reason": "10-K: no class read as common"
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001213900-21-017267",
@@ -774,6 +870,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: no class read as common"
     }
    ],
@@ -786,6 +883,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     },
     {
@@ -796,6 +894,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     },
     {
@@ -806,6 +905,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     },
     {
@@ -816,6 +916,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     },
     {
@@ -826,6 +927,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     },
     {
@@ -836,6 +938,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     }
    ],
@@ -846,6 +949,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -854,6 +958,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -862,6 +967,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -870,6 +976,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     }
    ],
@@ -880,6 +987,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     }
    ],
@@ -890,6 +998,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -898,6 +1007,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -906,6 +1016,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -914,6 +1025,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -922,6 +1034,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -930,6 +1043,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     }
    ],
@@ -942,6 +1056,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -952,6 +1067,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -962,6 +1078,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -972,6 +1089,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -982,6 +1100,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -992,6 +1111,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -999,10 +1119,13 @@
     {
      "accession": "0001564590-16-012046",
      "cik": "0001635581",
-     "exchanges": [],
+     "exchanges": [
+      "Nasdaq"
+     ],
      "form": "10-KT",
      "kind": "COVER",
-     "reason": "10-K: no class read as common"
+     "reading_changed": true,
+     "reason": ""
     }
    ],
    "10-KT COVER one exchange, common class named": [
@@ -1014,11 +1137,13 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     }
    ]
   },
   "excludes": "the documents of the samples before it",
+  "frozen": "documents as first drawn (g15_venue.result.json before #1129's units fix)",
   "per_kind": 6,
   "seed": 20261217
  },
@@ -1031,6 +1156,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     },
     {
@@ -1039,6 +1165,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     },
     {
@@ -1047,6 +1174,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     },
     {
@@ -1055,6 +1183,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     },
     {
@@ -1063,6 +1192,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     },
     {
@@ -1071,6 +1201,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     },
     {
@@ -1079,6 +1210,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     },
     {
@@ -1087,6 +1219,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: a cover title is unreadable"
     }
    ],
@@ -1099,6 +1232,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     },
     {
@@ -1107,6 +1241,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     },
     {
@@ -1115,6 +1250,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     },
     {
@@ -1123,6 +1259,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     },
     {
@@ -1131,6 +1268,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     },
     {
@@ -1139,6 +1277,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     },
     {
@@ -1147,6 +1286,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     },
     {
@@ -1155,6 +1295,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table speaks of a delisting"
     }
    ],
@@ -1165,6 +1306,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -1173,6 +1315,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -1181,6 +1324,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -1189,6 +1333,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -1197,6 +1342,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -1205,6 +1351,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -1213,6 +1360,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     },
     {
@@ -1221,6 +1369,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: cover table unreadable"
     }
    ],
@@ -1231,6 +1380,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     },
     {
@@ -1239,6 +1389,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     },
     {
@@ -1247,6 +1398,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     },
     {
@@ -1255,6 +1407,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     },
     {
@@ -1263,6 +1416,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     },
     {
@@ -1271,6 +1425,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     },
     {
@@ -1279,6 +1434,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     },
     {
@@ -1287,6 +1443,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "10-K: no 12(b) cover table"
     }
    ],
@@ -1297,6 +1454,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     },
     {
@@ -1305,6 +1463,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     },
     {
@@ -1313,6 +1472,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     },
     {
@@ -1321,6 +1481,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     },
     {
@@ -1329,6 +1490,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     },
     {
@@ -1337,6 +1499,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     },
     {
@@ -1345,6 +1508,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     },
     {
@@ -1353,6 +1517,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: common class on an OTC venue only"
     }
    ],
@@ -1363,6 +1528,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1371,6 +1537,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1379,6 +1546,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1387,6 +1555,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1395,6 +1564,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1403,6 +1573,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1411,6 +1582,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1419,6 +1591,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     }
    ],
@@ -1429,6 +1602,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     },
     {
@@ -1437,6 +1611,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     },
     {
@@ -1445,6 +1620,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     },
     {
@@ -1453,6 +1629,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     },
     {
@@ -1461,6 +1638,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     },
     {
@@ -1469,6 +1647,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     },
     {
@@ -1477,6 +1656,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     },
     {
@@ -1485,6 +1665,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover table empty"
     }
    ],
@@ -1497,6 +1678,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1507,6 +1689,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1517,6 +1700,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1527,6 +1711,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1537,6 +1722,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1547,6 +1733,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1557,6 +1744,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1567,6 +1755,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -1577,6 +1766,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: no class read as common"
     },
     {
@@ -1585,23 +1775,30 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: no class read as common"
     },
     {
      "accession": "0001104659-12-021401",
      "cik": "0001519632",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE"
+     ],
      "form": "10-K",
      "kind": "COVER",
-     "reason": "10-K: no class read as common"
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001575599-14-000005",
      "cik": "0001575599",
-     "exchanges": [],
+     "exchanges": [
+      "Nasdaq"
+     ],
      "form": "10-K",
      "kind": "COVER",
-     "reason": "10-K: no class read as common"
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001660734-24-000012",
@@ -1609,6 +1806,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: no class read as common"
     },
     {
@@ -1617,6 +1815,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: no class read as common"
     },
     {
@@ -1625,6 +1824,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: no class read as common"
     },
     {
@@ -1633,6 +1833,7 @@
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: no class read as common"
     }
    ],
@@ -1645,6 +1846,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     },
     {
@@ -1655,6 +1857,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     },
     {
@@ -1665,6 +1868,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     },
     {
@@ -1675,6 +1879,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     },
     {
@@ -1685,6 +1890,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     },
     {
@@ -1695,6 +1901,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     },
     {
@@ -1705,6 +1912,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     },
     {
@@ -1715,6 +1923,7 @@
      ],
      "form": "10-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: one exchange, common class named"
     }
    ],
@@ -1727,6 +1936,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1735,6 +1945,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1743,6 +1954,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1751,6 +1963,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1759,6 +1972,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1767,6 +1981,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1775,6 +1990,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     },
     {
@@ -1783,6 +1999,7 @@
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "10-K: cover says none"
     }
    ],
@@ -1795,6 +2012,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1805,6 +2023,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1815,6 +2034,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1825,6 +2045,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1835,6 +2056,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1845,6 +2067,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1855,6 +2078,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -1865,6 +2089,7 @@
      ],
      "form": "10-KT",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -1872,6 +2097,7 @@
    "10-KT COVER one exchange, common class named": []
   },
   "excludes": "the documents of the samples before it",
+  "frozen": "documents as first drawn (g15_venue.result.json before #1129's units fix)",
   "per_kind": 8,
   "seed": 20261218
  },
@@ -1884,6 +2110,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -1892,6 +2119,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -1900,6 +2128,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -1908,6 +2137,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: no class label"
     },
     {
@@ -1916,6 +2146,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -1924,6 +2155,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -1932,6 +2164,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -1940,6 +2173,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -1948,6 +2182,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -1956,6 +2191,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -1964,6 +2200,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -1972,6 +2209,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     }
    ],
@@ -1982,6 +2220,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -1990,15 +2229,19 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
      "accession": "0000928475-11-000300",
      "cik": "0000813762",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE"
+     ],
      "form": "25",
-     "kind": "NONE",
-     "reason": "Form 25: not a common class"
+     "kind": "REM",
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001140361-19-021751",
@@ -2006,6 +2249,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2014,6 +2258,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2022,6 +2267,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2030,6 +2276,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2037,32 +2284,42 @@
      "cik": "0001330568",
      "exchanges": [],
      "form": "25",
-     "kind": "NONE",
-     "reason": "Form 25: not a common class"
+     "kind": "BREAK",
+     "reading_changed": true,
+     "reason": "Form 25: class or exchange unreadable"
     },
     {
      "accession": "0000897069-07-001880",
      "cik": "0001353615",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE"
+     ],
      "form": "25",
-     "kind": "NONE",
-     "reason": "Form 25: not a common class"
+     "kind": "REM",
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0000897069-07-001878",
      "cik": "0001353616",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE"
+     ],
      "form": "25",
-     "kind": "NONE",
-     "reason": "Form 25: not a common class"
+     "kind": "REM",
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001193125-18-177067",
      "cik": "0001503123",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE Arca"
+     ],
      "form": "25",
-     "kind": "NONE",
-     "reason": "Form 25: not a common class"
+     "kind": "REM",
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001213900-23-060281",
@@ -2070,6 +2327,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     }
    ],
@@ -2082,6 +2340,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2092,6 +2351,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2102,6 +2362,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2112,6 +2373,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2122,6 +2384,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2132,6 +2395,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2142,6 +2406,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2152,6 +2417,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2162,6 +2428,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2172,6 +2439,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2182,6 +2450,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2192,6 +2461,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -2202,6 +2472,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     }
    ],
@@ -2212,6 +2483,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2220,6 +2492,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2228,6 +2501,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2236,6 +2510,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2244,6 +2519,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2252,6 +2528,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2260,6 +2537,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2268,6 +2546,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2276,6 +2555,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2284,6 +2564,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2292,6 +2573,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -2300,6 +2582,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     }
    ],
@@ -2312,6 +2595,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2322,6 +2606,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2332,6 +2617,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2342,6 +2628,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2352,6 +2639,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2362,6 +2650,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2372,6 +2661,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2382,6 +2672,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2392,6 +2683,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2402,6 +2694,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2412,6 +2705,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2422,6 +2716,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -2432,6 +2727,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -2440,6 +2736,7 @@
      "exchanges": [],
      "form": "8-A12B/A",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: a class title is unreadable"
     },
     {
@@ -2448,6 +2745,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -2456,6 +2754,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: a class title is unreadable"
     },
     {
@@ -2464,6 +2763,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no 12(b) table"
     },
     {
@@ -2472,6 +2772,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -2480,6 +2781,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -2488,6 +2790,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: a class title is unreadable"
     },
     {
@@ -2496,6 +2799,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -2504,6 +2808,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -2512,6 +2817,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -2520,6 +2826,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: a class title is unreadable"
     }
    ],
@@ -2530,6 +2837,7 @@
      "exchanges": [],
      "form": "8-A12B/A",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -2538,6 +2846,7 @@
      "exchanges": [],
      "form": "8-A12B/A",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -2546,6 +2855,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -2554,6 +2864,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -2562,6 +2873,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -2570,6 +2882,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -2578,6 +2891,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -2586,6 +2900,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -2594,15 +2909,19 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
      "accession": "0001193125-24-067458",
      "cik": "0001605803",
-     "exchanges": [],
+     "exchanges": [
+      "Cboe BZX"
+     ],
      "form": "8-A12B",
-     "kind": "NONE",
-     "reason": "8-A12B: no common class on an exchange"
+     "kind": "REG",
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001213900-23-011145",
@@ -2610,6 +2929,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -2618,6 +2938,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     }
    ],
@@ -2630,6 +2951,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2640,6 +2962,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2650,6 +2973,7 @@
      ],
      "form": "8-A12B/A",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2660,6 +2984,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2670,6 +2995,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2680,6 +3006,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2690,6 +3017,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2700,6 +3028,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2710,6 +3039,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2720,6 +3050,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2730,6 +3061,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2740,6 +3072,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -2752,6 +3085,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2762,6 +3096,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2770,6 +3105,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: no class read as common"
     },
     {
@@ -2780,6 +3116,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2790,6 +3127,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2800,6 +3138,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2810,6 +3149,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2820,6 +3160,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2828,6 +3169,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover table empty"
     },
     {
@@ -2838,6 +3180,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -2846,6 +3189,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover table empty"
     },
     {
@@ -2854,6 +3198,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     }
    ],
@@ -2864,6 +3209,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -2872,6 +3218,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -2880,6 +3227,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -2888,6 +3236,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -2896,6 +3245,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -2904,6 +3254,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -2912,6 +3263,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -2920,6 +3272,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: cover table unreadable"
     },
     {
@@ -2928,6 +3281,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: cover table unreadable"
     },
     {
@@ -2936,6 +3290,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: a cover title is unreadable"
     },
     {
@@ -2944,6 +3299,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -2952,11 +3308,13 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     }
    ]
   },
   "excludes": "the documents of the samples before it",
+  "frozen": "documents as first drawn (g15_venue.result.json before #1129's units fix)",
   "per_kind": 12,
   "seed": 20261211
  },
@@ -2967,37 +3325,37 @@
    {
     "all": "all_listed",
     "any": "any_listed",
-    "n": 1850,
+    "n": 1980,
     "window": "development"
    },
    {
     "all": "not_all_listed",
     "any": "any_listed",
-    "n": 1269,
+    "n": 1304,
     "window": "development"
    },
    {
     "all": "not_all_listed",
     "any": "none_listed",
-    "n": 1846,
+    "n": 1681,
     "window": "development"
    },
    {
     "all": "all_listed",
     "any": "any_listed",
-    "n": 1987,
+    "n": 2005,
     "window": "holdout"
    },
    {
     "all": "not_all_listed",
     "any": "any_listed",
-    "n": 796,
+    "n": 864,
     "window": "holdout"
    },
    {
     "all": "not_all_listed",
     "any": "none_listed",
-    "n": 1471,
+    "n": 1385,
     "window": "holdout"
    }
   ],
@@ -3005,13 +3363,13 @@
   "proven_not_listed_at_acceptance": [
    {
     "co_registrant": false,
-    "n": 1279,
+    "n": 1373,
     "reason": "8-K: common class on an OTC venue only",
     "window": "holdout"
    },
    {
     "co_registrant": false,
-    "n": 7827,
+    "n": 7896,
     "reason": "8-K: cover says none",
     "window": "holdout"
    },
@@ -3025,610 +3383,610 @@
   "refused_only_because_a_silent_10k_cover_breaks": [
    {
     "family": "D1-F1",
-    "n": 1690,
+    "n": 1730,
     "window": "development"
    },
    {
     "family": "D1-F2",
-    "n": 1151,
+    "n": 1166,
     "window": "development"
    },
    {
     "family": "D1-F1",
-    "n": 655,
+    "n": 674,
     "window": "holdout"
    },
    {
     "family": "D1-F2",
-    "n": 587,
+    "n": 598,
     "window": "holdout"
    }
   ],
   "single_filer": [
    {
     "family": "D1-F1",
-    "n": 13307,
+    "n": 13823,
     "status": "LISTED",
     "window": "development",
     "year": 2012
    },
    {
     "family": "D1-F1",
-    "n": 3104,
+    "n": 2627,
     "status": "NOT_LISTED",
     "window": "development",
     "year": 2012
    },
    {
     "family": "D1-F1",
-    "n": 1761,
+    "n": 1722,
     "status": "UNKNOWN",
     "window": "development",
     "year": 2012
    },
    {
     "family": "D1-F1",
-    "n": 13339,
+    "n": 13969,
     "status": "LISTED",
     "window": "development",
     "year": 2013
    },
    {
     "family": "D1-F1",
-    "n": 3001,
+    "n": 2413,
     "status": "NOT_LISTED",
     "window": "development",
     "year": 2013
    },
    {
     "family": "D1-F1",
-    "n": 1475,
+    "n": 1433,
     "status": "UNKNOWN",
     "window": "development",
     "year": 2013
    },
    {
     "family": "D1-F1",
-    "n": 13635,
+    "n": 14320,
     "status": "LISTED",
     "window": "development",
     "year": 2014
    },
    {
     "family": "D1-F1",
-    "n": 3046,
+    "n": 2390,
     "status": "NOT_LISTED",
     "window": "development",
     "year": 2014
+   },
+   {
+    "family": "D1-F1",
+    "n": 1513,
+    "status": "UNKNOWN",
+    "window": "development",
+    "year": 2014
+   },
+   {
+    "family": "D1-F1",
+    "n": 14594,
+    "status": "LISTED",
+    "window": "development",
+    "year": 2015
+   },
+   {
+    "family": "D1-F1",
+    "n": 2255,
+    "status": "NOT_LISTED",
+    "window": "development",
+    "year": 2015
+   },
+   {
+    "family": "D1-F1",
+    "n": 1479,
+    "status": "UNKNOWN",
+    "window": "development",
+    "year": 2015
+   },
+   {
+    "family": "D1-F1",
+    "n": 14190,
+    "status": "LISTED",
+    "window": "development",
+    "year": 2016
+   },
+   {
+    "family": "D1-F1",
+    "n": 2120,
+    "status": "NOT_LISTED",
+    "window": "development",
+    "year": 2016
+   },
+   {
+    "family": "D1-F1",
+    "n": 1391,
+    "status": "UNKNOWN",
+    "window": "development",
+    "year": 2016
+   },
+   {
+    "family": "D1-F1",
+    "n": 14012,
+    "status": "LISTED",
+    "window": "development",
+    "year": 2017
+   },
+   {
+    "family": "D1-F1",
+    "n": 1943,
+    "status": "NOT_LISTED",
+    "window": "development",
+    "year": 2017
+   },
+   {
+    "family": "D1-F1",
+    "n": 1320,
+    "status": "UNKNOWN",
+    "window": "development",
+    "year": 2017
+   },
+   {
+    "family": "D1-F1",
+    "n": 13902,
+    "status": "LISTED",
+    "window": "development",
+    "year": 2018
+   },
+   {
+    "family": "D1-F1",
+    "n": 1758,
+    "status": "NOT_LISTED",
+    "window": "development",
+    "year": 2018
+   },
+   {
+    "family": "D1-F1",
+    "n": 1371,
+    "status": "UNKNOWN",
+    "window": "development",
+    "year": 2018
+   },
+   {
+    "family": "D1-F2",
+    "n": 6378,
+    "status": "LISTED",
+    "window": "development",
+    "year": 2012
+   },
+   {
+    "family": "D1-F2",
+    "n": 4314,
+    "status": "NOT_LISTED",
+    "window": "development",
+    "year": 2012
+   },
+   {
+    "family": "D1-F2",
+    "n": 1796,
+    "status": "UNKNOWN",
+    "window": "development",
+    "year": 2012
+   },
+   {
+    "family": "D1-F2",
+    "n": 6329,
+    "status": "LISTED",
+    "window": "development",
+    "year": 2013
+   },
+   {
+    "family": "D1-F2",
+    "n": 4360,
+    "status": "NOT_LISTED",
+    "window": "development",
+    "year": 2013
+   },
+   {
+    "family": "D1-F2",
+    "n": 1786,
+    "status": "UNKNOWN",
+    "window": "development",
+    "year": 2013
+   },
+   {
+    "family": "D1-F2",
+    "n": 6647,
+    "status": "LISTED",
+    "window": "development",
+    "year": 2014
+   },
+   {
+    "family": "D1-F2",
+    "n": 4365,
+    "status": "NOT_LISTED",
+    "window": "development",
+    "year": 2014
+   },
+   {
+    "family": "D1-F2",
+    "n": 1842,
+    "status": "UNKNOWN",
+    "window": "development",
+    "year": 2014
+   },
+   {
+    "family": "D1-F2",
+    "n": 6820,
+    "status": "LISTED",
+    "window": "development",
+    "year": 2015
+   },
+   {
+    "family": "D1-F2",
+    "n": 3995,
+    "status": "NOT_LISTED",
+    "window": "development",
+    "year": 2015
+   },
+   {
+    "family": "D1-F2",
+    "n": 1681,
+    "status": "UNKNOWN",
+    "window": "development",
+    "year": 2015
+   },
+   {
+    "family": "D1-F2",
+    "n": 6563,
+    "status": "LISTED",
+    "window": "development",
+    "year": 2016
+   },
+   {
+    "family": "D1-F2",
+    "n": 3563,
+    "status": "NOT_LISTED",
+    "window": "development",
+    "year": 2016
+   },
+   {
+    "family": "D1-F2",
+    "n": 1457,
+    "status": "UNKNOWN",
+    "window": "development",
+    "year": 2016
+   },
+   {
+    "family": "D1-F2",
+    "n": 6610,
+    "status": "LISTED",
+    "window": "development",
+    "year": 2017
+   },
+   {
+    "family": "D1-F2",
+    "n": 3396,
+    "status": "NOT_LISTED",
+    "window": "development",
+    "year": 2017
+   },
+   {
+    "family": "D1-F2",
+    "n": 1521,
+    "status": "UNKNOWN",
+    "window": "development",
+    "year": 2017
+   },
+   {
+    "family": "D1-F2",
+    "n": 6404,
+    "status": "LISTED",
+    "window": "development",
+    "year": 2018
+   },
+   {
+    "family": "D1-F2",
+    "n": 3036,
+    "status": "NOT_LISTED",
+    "window": "development",
+    "year": 2018
+   },
+   {
+    "family": "D1-F2",
+    "n": 1514,
+    "status": "UNKNOWN",
+    "window": "development",
+    "year": 2018
+   },
+   {
+    "family": "D1-F1",
+    "n": 14008,
+    "status": "LISTED",
+    "window": "holdout",
+    "year": 2019
    },
    {
     "family": "D1-F1",
     "n": 1542,
-    "status": "UNKNOWN",
-    "window": "development",
-    "year": 2014
-   },
-   {
-    "family": "D1-F1",
-    "n": 13899,
-    "status": "LISTED",
-    "window": "development",
-    "year": 2015
-   },
-   {
-    "family": "D1-F1",
-    "n": 2921,
-    "status": "NOT_LISTED",
-    "window": "development",
-    "year": 2015
-   },
-   {
-    "family": "D1-F1",
-    "n": 1508,
-    "status": "UNKNOWN",
-    "window": "development",
-    "year": 2015
-   },
-   {
-    "family": "D1-F1",
-    "n": 13521,
-    "status": "LISTED",
-    "window": "development",
-    "year": 2016
-   },
-   {
-    "family": "D1-F1",
-    "n": 2787,
-    "status": "NOT_LISTED",
-    "window": "development",
-    "year": 2016
-   },
-   {
-    "family": "D1-F1",
-    "n": 1393,
-    "status": "UNKNOWN",
-    "window": "development",
-    "year": 2016
-   },
-   {
-    "family": "D1-F1",
-    "n": 13389,
-    "status": "LISTED",
-    "window": "development",
-    "year": 2017
-   },
-   {
-    "family": "D1-F1",
-    "n": 2585,
-    "status": "NOT_LISTED",
-    "window": "development",
-    "year": 2017
-   },
-   {
-    "family": "D1-F1",
-    "n": 1301,
-    "status": "UNKNOWN",
-    "window": "development",
-    "year": 2017
-   },
-   {
-    "family": "D1-F1",
-    "n": 13326,
-    "status": "LISTED",
-    "window": "development",
-    "year": 2018
-   },
-   {
-    "family": "D1-F1",
-    "n": 2352,
-    "status": "NOT_LISTED",
-    "window": "development",
-    "year": 2018
-   },
-   {
-    "family": "D1-F1",
-    "n": 1353,
-    "status": "UNKNOWN",
-    "window": "development",
-    "year": 2018
-   },
-   {
-    "family": "D1-F2",
-    "n": 6014,
-    "status": "LISTED",
-    "window": "development",
-    "year": 2012
-   },
-   {
-    "family": "D1-F2",
-    "n": 4667,
-    "status": "NOT_LISTED",
-    "window": "development",
-    "year": 2012
-   },
-   {
-    "family": "D1-F2",
-    "n": 1807,
-    "status": "UNKNOWN",
-    "window": "development",
-    "year": 2012
-   },
-   {
-    "family": "D1-F2",
-    "n": 5933,
-    "status": "LISTED",
-    "window": "development",
-    "year": 2013
-   },
-   {
-    "family": "D1-F2",
-    "n": 4745,
-    "status": "NOT_LISTED",
-    "window": "development",
-    "year": 2013
-   },
-   {
-    "family": "D1-F2",
-    "n": 1797,
-    "status": "UNKNOWN",
-    "window": "development",
-    "year": 2013
-   },
-   {
-    "family": "D1-F2",
-    "n": 6215,
-    "status": "LISTED",
-    "window": "development",
-    "year": 2014
-   },
-   {
-    "family": "D1-F2",
-    "n": 4790,
-    "status": "NOT_LISTED",
-    "window": "development",
-    "year": 2014
-   },
-   {
-    "family": "D1-F2",
-    "n": 1849,
-    "status": "UNKNOWN",
-    "window": "development",
-    "year": 2014
-   },
-   {
-    "family": "D1-F2",
-    "n": 6396,
-    "status": "LISTED",
-    "window": "development",
-    "year": 2015
-   },
-   {
-    "family": "D1-F2",
-    "n": 4403,
-    "status": "NOT_LISTED",
-    "window": "development",
-    "year": 2015
-   },
-   {
-    "family": "D1-F2",
-    "n": 1697,
-    "status": "UNKNOWN",
-    "window": "development",
-    "year": 2015
-   },
-   {
-    "family": "D1-F2",
-    "n": 6191,
-    "status": "LISTED",
-    "window": "development",
-    "year": 2016
-   },
-   {
-    "family": "D1-F2",
-    "n": 3932,
-    "status": "NOT_LISTED",
-    "window": "development",
-    "year": 2016
-   },
-   {
-    "family": "D1-F2",
-    "n": 1460,
-    "status": "UNKNOWN",
-    "window": "development",
-    "year": 2016
-   },
-   {
-    "family": "D1-F2",
-    "n": 6282,
-    "status": "LISTED",
-    "window": "development",
-    "year": 2017
-   },
-   {
-    "family": "D1-F2",
-    "n": 3735,
-    "status": "NOT_LISTED",
-    "window": "development",
-    "year": 2017
-   },
-   {
-    "family": "D1-F2",
-    "n": 1510,
-    "status": "UNKNOWN",
-    "window": "development",
-    "year": 2017
-   },
-   {
-    "family": "D1-F2",
-    "n": 6120,
-    "status": "LISTED",
-    "window": "development",
-    "year": 2018
-   },
-   {
-    "family": "D1-F2",
-    "n": 3329,
-    "status": "NOT_LISTED",
-    "window": "development",
-    "year": 2018
-   },
-   {
-    "family": "D1-F2",
-    "n": 1505,
-    "status": "UNKNOWN",
-    "window": "development",
-    "year": 2018
-   },
-   {
-    "family": "D1-F1",
-    "n": 13527,
-    "status": "LISTED",
-    "window": "holdout",
-    "year": 2019
-   },
-   {
-    "family": "D1-F1",
-    "n": 2057,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2019
    },
    {
     "family": "D1-F1",
-    "n": 1094,
+    "n": 1128,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2019
    },
    {
     "family": "D1-F1",
-    "n": 14606,
+    "n": 15030,
     "status": "LISTED",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F1",
-    "n": 1854,
+    "n": 1390,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F1",
-    "n": 752,
+    "n": 792,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F1",
-    "n": 15215,
+    "n": 15589,
     "status": "LISTED",
     "window": "holdout",
     "year": 2021
    },
    {
     "family": "D1-F1",
-    "n": 1773,
+    "n": 1369,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2021
    },
    {
     "family": "D1-F1",
-    "n": 991,
+    "n": 1021,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2021
    },
    {
     "family": "D1-F1",
-    "n": 16225,
+    "n": 16548,
     "status": "LISTED",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F1",
-    "n": 1551,
+    "n": 1201,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F1",
-    "n": 668,
+    "n": 695,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F1",
-    "n": 15823,
+    "n": 16108,
     "status": "LISTED",
     "window": "holdout",
     "year": 2023
    },
    {
     "family": "D1-F1",
-    "n": 1456,
+    "n": 1145,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2023
    },
    {
     "family": "D1-F1",
-    "n": 650,
+    "n": 676,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2023
    },
    {
     "family": "D1-F1",
-    "n": 15184,
+    "n": 15431,
     "status": "LISTED",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F1",
-    "n": 1354,
+    "n": 1091,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F1",
-    "n": 642,
+    "n": 658,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F1",
-    "n": 14665,
+    "n": 14896,
     "status": "LISTED",
     "window": "holdout",
     "year": 2025
    },
    {
     "family": "D1-F1",
-    "n": 1306,
+    "n": 1058,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2025
    },
    {
     "family": "D1-F1",
-    "n": 621,
+    "n": 638,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2025
    },
    {
     "family": "D1-F2",
-    "n": 6090,
+    "n": 6314,
     "status": "LISTED",
     "window": "holdout",
     "year": 2019
    },
    {
     "family": "D1-F2",
-    "n": 3062,
+    "n": 2817,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2019
    },
    {
     "family": "D1-F2",
-    "n": 1270,
+    "n": 1291,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2019
    },
    {
     "family": "D1-F2",
-    "n": 7357,
+    "n": 7552,
     "status": "LISTED",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F2",
-    "n": 2827,
+    "n": 2602,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F2",
-    "n": 1087,
+    "n": 1117,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F2",
-    "n": 7856,
+    "n": 8016,
     "status": "LISTED",
     "window": "holdout",
     "year": 2021
    },
    {
     "family": "D1-F2",
-    "n": 3445,
+    "n": 3260,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2021
    },
    {
     "family": "D1-F2",
-    "n": 1697,
+    "n": 1722,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2021
    },
    {
     "family": "D1-F2",
-    "n": 6927,
+    "n": 7046,
     "status": "LISTED",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F2",
-    "n": 2521,
+    "n": 2375,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F2",
-    "n": 845,
+    "n": 872,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F2",
-    "n": 7692,
+    "n": 7797,
     "status": "LISTED",
     "window": "holdout",
     "year": 2023
    },
    {
     "family": "D1-F2",
-    "n": 2418,
+    "n": 2294,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2023
    },
    {
     "family": "D1-F2",
-    "n": 749,
+    "n": 768,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2023
    },
    {
     "family": "D1-F2",
-    "n": 7923,
+    "n": 8038,
     "status": "LISTED",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F2",
-    "n": 2227,
+    "n": 2096,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F2",
-    "n": 773,
+    "n": 789,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F2",
-    "n": 7936,
+    "n": 8052,
     "status": "LISTED",
     "window": "holdout",
     "year": 2025
    },
    {
     "family": "D1-F2",
-    "n": 2138,
+    "n": 2011,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2025
    },
    {
     "family": "D1-F2",
-    "n": 875,
+    "n": 886,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2025
@@ -3637,52 +3995,52 @@
   "single_filer_listed_basis": [
    {
     "basis": "COVER",
-    "n": 131792,
+    "n": 138374,
     "window": "development"
    },
    {
     "basis": "REG",
-    "n": 5775,
+    "n": 6187,
     "window": "development"
    },
    {
     "basis": "COVER",
-    "n": 155844,
+    "n": 159219,
     "window": "holdout"
    },
    {
     "basis": "REG",
-    "n": 1182,
+    "n": 1206,
     "window": "holdout"
    }
   ],
   "single_filer_reasons": [
    {
-    "n": 137567,
+    "n": 144561,
     "reason": "listed through the window",
     "status": "LISTED",
     "window": "development"
    },
    {
-    "n": 196,
+    "n": 184,
     "reason": "COVER inside the window",
     "status": "NOT_LISTED",
     "window": "development"
    },
    {
-    "n": 1230,
+    "n": 1296,
     "reason": "REM inside the window",
     "status": "NOT_LISTED",
     "window": "development"
    },
    {
-    "n": 47971,
+    "n": 41055,
     "reason": "not listed at the window start",
     "status": "NOT_LISTED",
     "window": "development"
    },
    {
-    "n": 497,
+    "n": 514,
     "reason": "BREAK inside the window",
     "status": "UNKNOWN",
     "window": "development"
@@ -3694,49 +4052,49 @@
     "window": "development"
    },
    {
-    "n": 13,
+    "n": 12,
     "reason": "REM inside the window",
     "status": "UNKNOWN",
     "window": "development"
    },
    {
-    "n": 16142,
+    "n": 16279,
     "reason": "listing state unknown at the window start",
     "status": "UNKNOWN",
     "window": "development"
    },
    {
-    "n": 5304,
+    "n": 5019,
     "reason": "no listing evidence before the window",
     "status": "UNKNOWN",
     "window": "development"
    },
    {
-    "n": 157026,
+    "n": 160425,
     "reason": "listed through the window",
     "status": "LISTED",
     "window": "holdout"
    },
    {
-    "n": 169,
+    "n": 167,
     "reason": "COVER inside the window",
     "status": "NOT_LISTED",
     "window": "holdout"
    },
    {
-    "n": 1480,
+    "n": 1553,
     "reason": "REM inside the window",
     "status": "NOT_LISTED",
     "window": "holdout"
    },
    {
-    "n": 28340,
+    "n": 24531,
     "reason": "not listed at the window start",
     "status": "NOT_LISTED",
     "window": "holdout"
    },
    {
-    "n": 258,
+    "n": 260,
     "reason": "BREAK inside the window",
     "status": "UNKNOWN",
     "window": "holdout"
@@ -3748,19 +4106,19 @@
     "window": "holdout"
    },
    {
-    "n": 38,
+    "n": 34,
     "reason": "REM inside the window",
     "status": "UNKNOWN",
     "window": "holdout"
    },
    {
-    "n": 8370,
+    "n": 8730,
     "reason": "listing state unknown at the window start",
     "status": "UNKNOWN",
     "window": "holdout"
    },
    {
-    "n": 4036,
+    "n": 4017,
     "reason": "no listing evidence before the window",
     "status": "UNKNOWN",
     "window": "holdout"
@@ -3770,14 +4128,14 @@
    {
     "family": "D1-F1",
     "four_sources": "LISTED",
-    "n": 35584,
+    "n": 38347,
     "three_sources": "LISTED",
     "window": "development"
    },
    {
     "family": "D1-F1",
     "four_sources": "NOT_LISTED",
-    "n": 2053,
+    "n": 1967,
     "three_sources": "LISTED",
     "window": "development"
    },
@@ -3798,7 +4156,7 @@
    {
     "family": "D1-F1",
     "four_sources": "NOT_LISTED",
-    "n": 478,
+    "n": 513,
     "three_sources": "NOT_LISTED",
     "window": "development"
    },
@@ -3812,42 +4170,42 @@
    {
     "family": "D1-F1",
     "four_sources": "LISTED",
-    "n": 58746,
+    "n": 60377,
     "three_sources": "UNKNOWN",
     "window": "development"
    },
    {
     "family": "D1-F1",
     "four_sources": "NOT_LISTED",
-    "n": 17265,
+    "n": 13026,
     "three_sources": "UNKNOWN",
     "window": "development"
    },
    {
     "family": "D1-F1",
     "four_sources": "UNKNOWN",
-    "n": 8298,
+    "n": 8194,
     "three_sources": "UNKNOWN",
     "window": "development"
    },
    {
     "family": "D1-F2",
     "four_sources": "LISTED",
-    "n": 19023,
+    "n": 20954,
     "three_sources": "LISTED",
     "window": "development"
    },
    {
     "family": "D1-F2",
     "four_sources": "NOT_LISTED",
-    "n": 1599,
+    "n": 1593,
     "three_sources": "LISTED",
     "window": "development"
    },
    {
     "family": "D1-F2",
     "four_sources": "UNKNOWN",
-    "n": 1102,
+    "n": 1111,
     "three_sources": "LISTED",
     "window": "development"
    },
@@ -3861,70 +4219,70 @@
    {
     "family": "D1-F2",
     "four_sources": "NOT_LISTED",
-    "n": 1092,
+    "n": 1152,
     "three_sources": "NOT_LISTED",
     "window": "development"
    },
    {
     "family": "D1-F2",
     "four_sources": "UNKNOWN",
-    "n": 359,
+    "n": 357,
     "three_sources": "NOT_LISTED",
     "window": "development"
    },
    {
     "family": "D1-F2",
     "four_sources": "LISTED",
-    "n": 24074,
+    "n": 24743,
     "three_sources": "UNKNOWN",
     "window": "development"
    },
    {
     "family": "D1-F2",
     "four_sources": "NOT_LISTED",
-    "n": 26910,
+    "n": 24284,
     "three_sources": "UNKNOWN",
     "window": "development"
    },
    {
     "family": "D1-F2",
     "four_sources": "UNKNOWN",
-    "n": 10164,
+    "n": 10129,
     "three_sources": "UNKNOWN",
     "window": "development"
    },
    {
     "family": "D1-F1",
     "four_sources": "LISTED",
-    "n": 91778,
+    "n": 93842,
     "three_sources": "LISTED",
     "window": "holdout"
    },
    {
     "family": "D1-F1",
     "four_sources": "NOT_LISTED",
-    "n": 779,
+    "n": 771,
     "three_sources": "LISTED",
     "window": "holdout"
    },
    {
     "family": "D1-F1",
     "four_sources": "UNKNOWN",
-    "n": 721,
+    "n": 732,
     "three_sources": "LISTED",
     "window": "holdout"
    },
    {
     "family": "D1-F1",
     "four_sources": "LISTED",
-    "n": 814,
+    "n": 799,
     "three_sources": "NOT_LISTED",
     "window": "holdout"
    },
    {
     "family": "D1-F1",
     "four_sources": "NOT_LISTED",
-    "n": 6704,
+    "n": 4802,
     "three_sources": "NOT_LISTED",
     "window": "holdout"
    },
@@ -3938,84 +4296,84 @@
    {
     "family": "D1-F1",
     "four_sources": "LISTED",
-    "n": 12653,
+    "n": 12969,
     "three_sources": "UNKNOWN",
     "window": "holdout"
    },
    {
     "family": "D1-F1",
     "four_sources": "NOT_LISTED",
-    "n": 3868,
+    "n": 3223,
     "three_sources": "UNKNOWN",
     "window": "holdout"
    },
    {
     "family": "D1-F1",
     "four_sources": "UNKNOWN",
-    "n": 4437,
+    "n": 4616,
     "three_sources": "UNKNOWN",
     "window": "holdout"
    },
    {
     "family": "D1-F2",
     "four_sources": "LISTED",
-    "n": 46252,
+    "n": 47177,
     "three_sources": "LISTED",
     "window": "holdout"
    },
    {
     "family": "D1-F2",
     "four_sources": "NOT_LISTED",
-    "n": 699,
+    "n": 694,
     "three_sources": "LISTED",
     "window": "holdout"
    },
    {
     "family": "D1-F2",
     "four_sources": "UNKNOWN",
-    "n": 615,
+    "n": 627,
     "three_sources": "LISTED",
     "window": "holdout"
    },
    {
     "family": "D1-F2",
     "four_sources": "LISTED",
-    "n": 916,
+    "n": 902,
     "three_sources": "NOT_LISTED",
     "window": "holdout"
    },
    {
     "family": "D1-F2",
     "four_sources": "NOT_LISTED",
-    "n": 11325,
+    "n": 10505,
     "three_sources": "NOT_LISTED",
     "window": "holdout"
    },
    {
     "family": "D1-F2",
     "four_sources": "UNKNOWN",
-    "n": 251,
+    "n": 265,
     "three_sources": "NOT_LISTED",
     "window": "holdout"
    },
    {
     "family": "D1-F2",
     "four_sources": "LISTED",
-    "n": 4613,
+    "n": 4736,
     "three_sources": "UNKNOWN",
     "window": "holdout"
    },
    {
     "family": "D1-F2",
     "four_sources": "NOT_LISTED",
-    "n": 6614,
+    "n": 6256,
     "three_sources": "UNKNOWN",
     "window": "holdout"
    },
    {
     "family": "D1-F2",
     "four_sources": "UNKNOWN",
-    "n": 6430,
+    "n": 6553,
     "three_sources": "UNKNOWN",
     "window": "holdout"
    }
@@ -4062,13 +4420,13 @@
    {
     "form": "10-K",
     "kind": "BREAK",
-    "n": 18,
+    "n": 36,
     "reason": "10-K: a cover title is unreadable"
    },
    {
     "form": "10-K",
     "kind": "BREAK",
-    "n": 2,
+    "n": 3,
     "reason": "10-K: common class on an exchange and an OTC venue"
    },
    {
@@ -4098,13 +4456,13 @@
    {
     "form": "10-K",
     "kind": "COVER",
-    "n": 11633,
+    "n": 12032,
     "reason": ""
    },
    {
     "form": "10-K",
     "kind": "COVER",
-    "n": 228,
+    "n": 235,
     "reason": "10-K: common class on an OTC venue only"
    },
    {
@@ -4122,13 +4480,13 @@
    {
     "form": "10-K",
     "kind": "COVER",
-    "n": 1021,
+    "n": 600,
     "reason": "10-K: no class read as common"
    },
    {
     "form": "10-K",
     "kind": "COVER",
-    "n": 510,
+    "n": 506,
     "reason": "10-K: one exchange, common class named"
    },
    {
@@ -4146,7 +4504,7 @@
    {
     "form": "10-KT",
     "kind": "COVER",
-    "n": 20,
+    "n": 21,
     "reason": ""
    },
    {
@@ -4154,12 +4512,6 @@
     "kind": "COVER",
     "n": 18,
     "reason": "10-K: cover says none"
-   },
-   {
-    "form": "10-KT",
-    "kind": "COVER",
-    "n": 1,
-    "reason": "10-K: no class read as common"
    },
    {
     "form": "10-KT",
@@ -4194,7 +4546,7 @@
    {
     "form": "25",
     "kind": "BREAK",
-    "n": 146,
+    "n": 162,
     "reason": "Form 25: class or exchange unreadable"
    },
    {
@@ -4212,13 +4564,13 @@
    {
     "form": "25",
     "kind": "NONE",
-    "n": 338,
+    "n": 246,
     "reason": "Form 25: not a common class"
    },
    {
     "form": "25",
     "kind": "REM",
-    "n": 1141,
+    "n": 1217,
     "reason": ""
    },
    {
@@ -4230,13 +4582,13 @@
    {
     "form": "25-NSE",
     "kind": "NONE",
-    "n": 4493,
+    "n": 4334,
     "reason": "Form 25: not a common class"
    },
    {
     "form": "25-NSE",
     "kind": "REM",
-    "n": 5077,
+    "n": 5236,
     "reason": ""
    },
    {
@@ -4248,7 +4600,7 @@
    {
     "form": "8-A12B",
     "kind": "BREAK",
-    "n": 32,
+    "n": 42,
     "reason": "8-A12B: a class title is unreadable"
    },
    {
@@ -4272,7 +4624,7 @@
    {
     "form": "8-A12B",
     "kind": "BREAK",
-    "n": 45,
+    "n": 49,
     "reason": "8-A12B: no exchange named"
    },
    {
@@ -4290,31 +4642,31 @@
    {
     "form": "8-A12B",
     "kind": "NONE",
-    "n": 7268,
+    "n": 6610,
     "reason": "8-A12B: no common class on an exchange"
    },
    {
     "form": "8-A12B",
     "kind": "REG",
-    "n": 7394,
+    "n": 8038,
     "reason": ""
    },
    {
     "form": "8-K",
     "kind": "BREAK",
-    "n": 105,
+    "n": 111,
     "reason": "8-K: cover table speaks of a delisting"
    },
    {
     "form": "8-K",
     "kind": "COVER",
-    "n": 9428,
+    "n": 9662,
     "reason": ""
    },
    {
     "form": "8-K",
     "kind": "COVER",
-    "n": 326,
+    "n": 333,
     "reason": "8-K: common class on an OTC venue only"
    },
    {
@@ -4332,13 +4684,13 @@
    {
     "form": "8-K",
     "kind": "COVER",
-    "n": 819,
+    "n": 558,
     "reason": "8-K: no class read as common"
    },
    {
     "form": "8-K",
     "kind": "NONE",
-    "n": 15,
+    "n": 29,
     "reason": "8-K: a cover title is unreadable"
    },
    {
@@ -4376,6 +4728,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -4384,6 +4737,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -4392,6 +4746,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: no exchange label"
     },
     {
@@ -4400,6 +4755,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -4408,6 +4764,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -4416,6 +4773,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     }
    ],
@@ -4426,6 +4784,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -4434,6 +4793,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -4442,23 +4802,30 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
      "accession": "0001336047-18-000046",
      "cik": "0001336047",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE"
+     ],
      "form": "25",
-     "kind": "NONE",
-     "reason": "Form 25: not a common class"
+     "kind": "REM",
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0000891804-07-003450",
      "cik": "0001365662",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE"
+     ],
      "form": "25",
-     "kind": "NONE",
-     "reason": "Form 25: not a common class"
+     "kind": "REM",
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001193125-22-023442",
@@ -4466,6 +4833,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     }
    ],
@@ -4478,6 +4846,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4488,6 +4857,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4498,6 +4868,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4508,6 +4879,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4518,6 +4890,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4528,6 +4901,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -4539,6 +4913,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -4547,6 +4922,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -4555,6 +4931,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -4563,6 +4940,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -4571,6 +4949,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -4579,6 +4958,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     }
    ],
@@ -4591,6 +4971,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4601,6 +4982,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4611,6 +4993,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4621,6 +5004,7 @@
      ],
      "form": "25-NSE/A",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4631,6 +5015,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4641,6 +5026,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -4651,6 +5037,7 @@
      "exchanges": [],
      "form": "8-A12B/A",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no 12(b) table"
     },
     {
@@ -4659,6 +5046,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: a class title is unreadable"
     },
     {
@@ -4667,6 +5055,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -4675,6 +5064,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -4683,6 +5073,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: a class title is unreadable"
     },
     {
@@ -4691,6 +5082,7 @@
      "exchanges": [],
      "form": "8-A12B/A",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     }
    ],
@@ -4701,6 +5093,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -4709,6 +5102,7 @@
      "exchanges": [],
      "form": "8-A12B/A",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -4717,6 +5111,7 @@
      "exchanges": [],
      "form": "8-A12B/A",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -4725,6 +5120,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -4733,6 +5129,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -4741,6 +5138,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     }
    ],
@@ -4753,6 +5151,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4763,6 +5162,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4773,6 +5173,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4783,6 +5184,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4793,6 +5195,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4803,6 +5206,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -4815,6 +5219,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4825,6 +5230,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4835,6 +5241,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4845,6 +5252,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4855,6 +5263,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -4863,6 +5272,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     }
    ],
@@ -4873,6 +5283,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -4881,6 +5292,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -4889,6 +5301,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: cover table unreadable"
     },
     {
@@ -4897,6 +5310,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -4905,6 +5319,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -4913,18 +5328,20 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     }
    ]
   },
   "excludes": "the documents of the samples before it",
+  "frozen": "documents as first drawn (g15_venue.result.json before #1129's units fix)",
   "per_kind": 6,
   "seed": 20261213
  },
  "inputs": {
   "acceptance_8k_sha256": "c43ba7d55b57a7943decc8cb61052eeab95f12cd7a7d06d5a1a628a4c47c9cd3",
   "calendar": "pinned XNYS: 9b8f0079f89eb6b5f744a6466373fb9af1af74abaafb01b68dc89e39984372ac",
-  "code_revision": "345afaa698dac0bfff06d08688512bdc20dd7968",
+  "code_revision": "e6db1ed89e0f91827c65f7150d56866342c2e9aa",
   "raw_manifest_sha256": "ef5f8de85e0a4b7efec92724a21a016791303217c3f09b8a2e868ed6ce71e565",
   "venue_filings_sha256": "08e05c5e3560a69943c5325c2c7502052927ff2c03ca08eafe1aa6d92333b640"
  },
@@ -5133,6 +5550,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5141,6 +5559,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5149,6 +5568,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5157,6 +5577,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5165,6 +5586,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5173,6 +5595,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5181,6 +5604,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5189,6 +5613,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5197,6 +5622,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5205,6 +5631,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5213,6 +5640,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5221,6 +5649,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5229,6 +5658,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5237,6 +5667,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5245,6 +5676,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5253,6 +5685,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5261,6 +5694,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5269,6 +5703,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5277,6 +5712,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -5285,6 +5721,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     }
    ],
@@ -5295,6 +5732,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5303,6 +5741,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5311,6 +5750,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5319,6 +5759,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5327,6 +5768,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5335,6 +5777,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5343,6 +5786,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5351,6 +5795,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5359,6 +5804,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5367,6 +5813,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5375,6 +5822,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5383,6 +5831,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5391,6 +5840,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5399,6 +5849,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5407,6 +5858,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5415,6 +5867,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5423,6 +5876,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5431,6 +5885,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5439,6 +5894,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -5447,11 +5903,13 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     }
    ]
   },
   "excludes": "the documents of the samples before it",
+  "frozen": "documents as first drawn (g15_venue.result.json before #1129's units fix)",
   "per_kind": 20,
   "seed": 20261215
  },
@@ -5467,6 +5925,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -5475,6 +5934,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: no exchange label"
     },
     {
@@ -5483,6 +5943,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -5491,6 +5952,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: no class label"
     },
     {
@@ -5499,6 +5961,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -5507,6 +5970,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     }
    ],
@@ -5514,10 +5978,13 @@
     {
      "accession": "0001193125-24-202140",
      "cik": "0000016732",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE"
+     ],
      "form": "25",
-     "kind": "NONE",
-     "reason": "Form 25: not a common class"
+     "kind": "REM",
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001193125-19-074874",
@@ -5525,6 +5992,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -5533,6 +6001,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -5541,6 +6010,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -5549,6 +6019,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -5557,6 +6028,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     }
    ],
@@ -5569,6 +6041,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5579,6 +6052,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5589,6 +6063,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5599,6 +6074,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5609,6 +6085,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5619,6 +6096,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -5630,6 +6108,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -5638,6 +6117,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -5646,6 +6126,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -5654,6 +6135,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -5662,6 +6144,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -5670,6 +6153,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     }
    ],
@@ -5682,6 +6166,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5692,6 +6177,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5702,6 +6188,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5712,6 +6199,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5722,6 +6210,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5732,6 +6221,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -5742,6 +6232,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: a class title is unreadable"
     },
     {
@@ -5750,6 +6241,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -5758,6 +6250,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: a class title is unreadable"
     },
     {
@@ -5766,6 +6259,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -5774,6 +6268,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -5782,6 +6277,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     }
    ],
@@ -5792,6 +6288,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -5800,6 +6297,7 @@
      "exchanges": [],
      "form": "8-A12B/A",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -5808,6 +6306,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -5816,6 +6315,7 @@
      "exchanges": [],
      "form": "8-A12B/A",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -5824,6 +6324,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -5832,6 +6333,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     }
    ],
@@ -5844,6 +6346,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5854,6 +6357,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5864,6 +6368,7 @@
      ],
      "form": "8-A12B/A",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5874,6 +6379,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5884,6 +6390,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5894,6 +6401,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -5906,6 +6414,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5916,6 +6425,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5926,6 +6436,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5936,6 +6447,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5946,6 +6458,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -5954,6 +6467,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     }
    ],
@@ -5964,6 +6478,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -5972,6 +6487,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -5980,6 +6496,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -5988,6 +6505,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -5996,6 +6514,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: cover table unreadable"
     },
     {
@@ -6004,11 +6523,13 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: cover table unreadable"
     }
    ]
   },
   "excludes": "the documents of the samples before it",
+  "frozen": "documents as first drawn (g15_venue.result.json before #1129's units fix)",
   "per_kind": 6,
   "seed": 20261212
  },
@@ -6021,6 +6542,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -6029,6 +6551,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -6037,6 +6560,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -6045,6 +6569,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -6053,6 +6578,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     },
     {
@@ -6061,6 +6587,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "Form 25: class or exchange unreadable"
     }
    ],
@@ -6071,6 +6598,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -6079,6 +6607,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -6087,15 +6616,19 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
      "accession": "0001144204-08-066249",
      "cik": "0001327068",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE American"
+     ],
      "form": "25",
-     "kind": "NONE",
-     "reason": "Form 25: not a common class"
+     "kind": "REM",
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001104659-25-102828",
@@ -6103,6 +6636,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -6111,6 +6645,7 @@
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     }
    ],
@@ -6123,6 +6658,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6133,6 +6669,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6143,6 +6680,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6153,6 +6691,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6163,6 +6702,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6173,6 +6713,7 @@
      ],
      "form": "25",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -6184,6 +6725,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -6192,6 +6734,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -6200,6 +6743,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -6208,6 +6752,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -6216,6 +6761,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     },
     {
@@ -6224,6 +6770,7 @@
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "Form 25: not a common class"
     }
    ],
@@ -6236,6 +6783,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6246,6 +6794,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6256,6 +6805,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6266,6 +6816,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6276,6 +6827,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6286,6 +6838,7 @@
      ],
      "form": "25-NSE",
      "kind": "REM",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -6296,6 +6849,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -6304,6 +6858,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no 12(b) table"
     },
     {
@@ -6312,6 +6867,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -6320,6 +6876,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     },
     {
@@ -6328,6 +6885,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: a class title is unreadable"
     },
     {
@@ -6336,6 +6894,7 @@
      "exchanges": [],
      "form": "8-A12B/A",
      "kind": "BREAK",
+     "reading_changed": false,
      "reason": "8-A12B: no exchange named"
     }
    ],
@@ -6346,6 +6905,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -6354,23 +6914,30 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
      "accession": "0000950129-97-001817",
      "cik": "0000880285",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE"
+     ],
      "form": "8-A12B/A",
-     "kind": "NONE",
-     "reason": "8-A12B: no common class on an exchange"
+     "kind": "REG",
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001414040-14-000028",
      "cik": "0001414040",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE Arca"
+     ],
      "form": "8-A12B",
-     "kind": "NONE",
-     "reason": "8-A12B: no common class on an exchange"
+     "kind": "REG",
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001193125-17-355761",
@@ -6378,6 +6945,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     },
     {
@@ -6386,6 +6954,7 @@
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-A12B: no common class on an exchange"
     }
    ],
@@ -6398,6 +6967,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6408,6 +6978,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6418,6 +6989,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6428,6 +7000,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6438,6 +7011,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6448,6 +7022,7 @@
      ],
      "form": "8-A12B",
      "kind": "REG",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -6458,6 +7033,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -6466,6 +7042,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -6474,6 +7051,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -6482,6 +7060,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -6490,6 +7069,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     },
     {
@@ -6498,6 +7078,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: common class on an OTC venue only"
     }
    ],
@@ -6508,6 +7089,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -6516,6 +7098,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -6524,6 +7107,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -6532,6 +7116,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover says none"
     },
     {
@@ -6540,6 +7125,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover table empty"
     },
     {
@@ -6548,6 +7134,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: cover table empty"
     }
    ],
@@ -6560,6 +7147,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6570,6 +7158,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6580,6 +7169,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6590,6 +7180,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6600,6 +7191,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     },
     {
@@ -6610,6 +7202,7 @@
      ],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": ""
     }
    ],
@@ -6620,15 +7213,19 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: no class read as common"
     },
     {
      "accession": "0001564590-19-022338",
      "cik": "0000798783",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE"
+     ],
      "form": "8-K",
      "kind": "COVER",
-     "reason": "8-K: no class read as common"
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001753926-22-001291",
@@ -6636,15 +7233,19 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: no class read as common"
     },
     {
      "accession": "0001104659-19-027867",
      "cik": "0001592057",
-     "exchanges": [],
+     "exchanges": [
+      "NYSE"
+     ],
      "form": "8-K",
      "kind": "COVER",
-     "reason": "8-K: no class read as common"
+     "reading_changed": true,
+     "reason": ""
     },
     {
      "accession": "0001193125-21-353931",
@@ -6652,6 +7253,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: no class read as common"
     },
     {
@@ -6660,6 +7262,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reading_changed": false,
      "reason": "8-K: no class read as common"
     }
    ],
@@ -6670,6 +7273,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -6678,6 +7282,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -6686,6 +7291,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -6694,6 +7300,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -6702,6 +7309,7 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     },
     {
@@ -6710,17 +7318,19 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
+     "reading_changed": false,
      "reason": "8-K: no 12(b) cover table"
     }
    ]
   },
   "excludes": "the documents of the samples before it",
+  "frozen": "documents as first drawn (g15_venue.result.json before #1129's units fix)",
   "per_kind": 6,
   "seed": 20261214
  },
  "venue_evidence": {
   "ciks": 17029,
   "file": "venue_evidence.jsonl.gz (one line per CIK: its parsed evidence, in acceptance order)",
-  "sha256": "33f0ee858fee94c808e9cb9a82f3fd371fa46251fe839755b7e6922f69706066"
+  "sha256": "ca7e110d797e394b3eb1201b3878590ce382a25015e771d93f053eac86b8bb06"
  }
 }

@@ -1,0 +1,211 @@
+{
+ "development_cells": {
+  "D1-F1/development": {
+   "excluded": 50731,
+   "excluded_after": 50240,
+   "rate_after": 0.692794,
+   "rate_sealed": 0.699564,
+   "read": 21787,
+   "read_after": 22278,
+   "single_filer_from_read": 0,
+   "single_filer_to_read": 491
+  },
+  "D1-F2/development": {
+   "excluded": 54425,
+   "excluded_after": 54102,
+   "rate_after": 0.850701,
+   "rate_sealed": 0.855779,
+   "read": 9172,
+   "read_after": 9495,
+   "single_filer_from_read": 0,
+   "single_filer_to_read": 323
+  }
+ },
+ "inputs": {
+  "acceptance_8k_sha256": "c43ba7d55b57a7943decc8cb61052eeab95f12cd7a7d06d5a1a628a4c47c9cd3",
+  "calendar": "pinned XNYS: 9b8f0079f89eb6b5f744a6466373fb9af1af74abaafb01b68dc89e39984372ac",
+  "classes_sha256": "33c0915e316c619e58c60cf6b191900937d04e85b9f6b2af5253de88122c975e",
+  "new_evidence_sha256": "ca7e110d797e394b3eb1201b3878590ce382a25015e771d93f053eac86b8bb06",
+  "old_evidence_sha256": "33f0ee858fee94c808e9cb9a82f3fd371fa46251fe839755b7e6922f69706066"
+ },
+ "moves": [
+  {
+   "after": "READ -> READ",
+   "before": "READ",
+   "cell": "D1-F1/development",
+   "filers": "co-registrant (every filer CIK)",
+   "n": 498
+  },
+  {
+   "after": "VENUE_NOT_LISTED -> VENUE_NOT_LISTED",
+   "before": "READ",
+   "cell": "D1-F1/development",
+   "filers": "co-registrant (every filer CIK)",
+   "n": 297
+  },
+  {
+   "after": "VENUE_UNKNOWN -> VENUE_UNKNOWN",
+   "before": "READ",
+   "cell": "D1-F1/development",
+   "filers": "co-registrant (every filer CIK)",
+   "n": 114
+  },
+  {
+   "after": "VENUE_NOT_LISTED -> VENUE_NOT_LISTED",
+   "before": "VENUE_NOT_LISTED",
+   "cell": "D1-F1/development",
+   "filers": "co-registrant (every filer CIK)",
+   "n": 18
+  },
+  {
+   "after": "VENUE_NOT_LISTED -> VENUE_UNKNOWN",
+   "before": "VENUE_NOT_LISTED",
+   "cell": "D1-F1/development",
+   "filers": "co-registrant (every filer CIK)",
+   "n": 11
+  },
+  {
+   "after": "VENUE_UNKNOWN -> VENUE_UNKNOWN",
+   "before": "VENUE_NOT_LISTED",
+   "cell": "D1-F1/development",
+   "filers": "co-registrant (every filer CIK)",
+   "n": 4
+  },
+  {
+   "after": "VENUE_UNKNOWN -> VENUE_UNKNOWN",
+   "before": "VENUE_UNKNOWN",
+   "cell": "D1-F1/development",
+   "filers": "co-registrant (every filer CIK)",
+   "n": 33
+  },
+  {
+   "after": "READ",
+   "before": "READ",
+   "cell": "D1-F1/development",
+   "filers": "single filer",
+   "n": 20878
+  },
+  {
+   "after": "READ",
+   "before": "VENUE_NOT_LISTED",
+   "cell": "D1-F1/development",
+   "filers": "single filer",
+   "n": 489
+  },
+  {
+   "after": "VENUE_NOT_LISTED",
+   "before": "VENUE_NOT_LISTED",
+   "cell": "D1-F1/development",
+   "filers": "single filer",
+   "n": 415
+  },
+  {
+   "after": "VENUE_UNKNOWN",
+   "before": "VENUE_NOT_LISTED",
+   "cell": "D1-F1/development",
+   "filers": "single filer",
+   "n": 52
+  },
+  {
+   "after": "READ",
+   "before": "VENUE_UNKNOWN",
+   "cell": "D1-F1/development",
+   "filers": "single filer",
+   "n": 2
+  },
+  {
+   "after": "VENUE_UNKNOWN",
+   "before": "VENUE_UNKNOWN",
+   "cell": "D1-F1/development",
+   "filers": "single filer",
+   "n": 1328
+  },
+  {
+   "after": "READ -> READ",
+   "before": "READ",
+   "cell": "D1-F2/development",
+   "filers": "co-registrant (every filer CIK)",
+   "n": 298
+  },
+  {
+   "after": "VENUE_NOT_LISTED -> VENUE_NOT_LISTED",
+   "before": "READ",
+   "cell": "D1-F2/development",
+   "filers": "co-registrant (every filer CIK)",
+   "n": 213
+  },
+  {
+   "after": "VENUE_UNKNOWN -> VENUE_UNKNOWN",
+   "before": "READ",
+   "cell": "D1-F2/development",
+   "filers": "co-registrant (every filer CIK)",
+   "n": 81
+  },
+  {
+   "after": "VENUE_NOT_LISTED -> VENUE_NOT_LISTED",
+   "before": "VENUE_NOT_LISTED",
+   "cell": "D1-F2/development",
+   "filers": "co-registrant (every filer CIK)",
+   "n": 8
+  },
+  {
+   "after": "VENUE_NOT_LISTED -> VENUE_UNKNOWN",
+   "before": "VENUE_NOT_LISTED",
+   "cell": "D1-F2/development",
+   "filers": "co-registrant (every filer CIK)",
+   "n": 4
+  },
+  {
+   "after": "VENUE_UNKNOWN -> VENUE_UNKNOWN",
+   "before": "VENUE_UNKNOWN",
+   "cell": "D1-F2/development",
+   "filers": "co-registrant (every filer CIK)",
+   "n": 45
+  },
+  {
+   "after": "READ",
+   "before": "READ",
+   "cell": "D1-F2/development",
+   "filers": "single filer",
+   "n": 8580
+  },
+  {
+   "after": "READ",
+   "before": "VENUE_NOT_LISTED",
+   "cell": "D1-F2/development",
+   "filers": "single filer",
+   "n": 322
+  },
+  {
+   "after": "VENUE_NOT_LISTED",
+   "before": "VENUE_NOT_LISTED",
+   "cell": "D1-F2/development",
+   "filers": "single filer",
+   "n": 208
+  },
+  {
+   "after": "VENUE_UNKNOWN",
+   "before": "VENUE_NOT_LISTED",
+   "cell": "D1-F2/development",
+   "filers": "single filer",
+   "n": 15
+  },
+  {
+   "after": "READ",
+   "before": "VENUE_UNKNOWN",
+   "cell": "D1-F2/development",
+   "filers": "single filer",
+   "n": 1
+  },
+  {
+   "after": "VENUE_UNKNOWN",
+   "before": "VENUE_UNKNOWN",
+   "cell": "D1-F2/development",
+   "filers": "single filer",
+   "n": 618
+  }
+ ],
+ "reads": "two venue_evidence files (EDGAR filings only), G2 acceptance instants, the pinned calendar, and the sealed G3 run 2's development classes (class and reason only). No price, volume, universe or outcome",
+ "receipt": "g15_venue_units_g3_effect",
+ "rule": "d1-g15-venue-rule-v1"
+}

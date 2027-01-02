@@ -443,10 +443,14 @@ def test_form25_class_written_after_its_label_is_read():
 def test_cover_reasons_separate_proof_from_a_misread():
     none = V.parse_8k_cover(T0, _COVER.format(rows="None"))
     otc = V.parse_8k_cover(T0, _COVER.format(rows="Common Stock ACME OTC Markets"))
-    misread = V.parse_8k_cover(T0, _COVER.format(rows="Shares of Beneficial Interest ACME New York Stock Exchange"))
+    misread = V.parse_8k_cover(T0, _COVER.format(rows="Common Stock and associated Preferred Stock Purchase Rights ACME "
+                                                      "New York Stock Exchange"))
     assert (none.kind, none.reason) == ("COVER", V.COVER_NONE)
     assert (otc.kind, otc.reason) == ("COVER", V.COVER_OTC_ONLY)
     assert misread.kind == "COVER" and misread.reason not in V.PROOF_REASONS and not misread.exchanges
+    # once a misread too (the review of #1674): a trust's shares of beneficial interest are its common equity
+    trust = V.parse_8k_cover(T0, _COVER.format(rows="Shares of Beneficial Interest ACME New York Stock Exchange"))
+    assert (trust.kind, trust.exchanges) == ("COVER", frozenset({"NYSE"}))
 
 
 def _at(day: str) -> datetime:
@@ -766,3 +770,130 @@ def test_10k_one_exchange_rule_does_not_count_a_spac_class_included_in_the_units
     own_row = ("Units, each consisting of one share of Class A common stock and one-third of one warrant MBAC.U New York "
                "Stock Exchange Class A Common Stock, par value $0.0001 per share MBAC New York Stock Exchange")
     assert V.parse_10k_cover(T0, _K.format(rows=own_row)).exchanges == frozenset({"NYSE"})
+
+
+# ---------------------------------------------------------------------------------------------- the review of #1674
+# The G3 refusal receipt's sample of members refused as not listed (2012-2018) was nearly all listed companies. Two
+# reader defects, measured on the pinned evidence: equity titles read as another class (a partnership's common units, a
+# trust's shares of beneficial interest, a Swiss company's "Shares"), and the rest of an exchange's name ("LLC",
+# ", Inc.") read as a row of its own. A 10-K whose 12(b) table says "None" while the common sits under 12(g) (Nasdaq
+# companies that kept their pre-2006 cover) is read as written: the rule text makes such a cover not listed.
+
+
+@pytest.mark.parametrize("title, expect", [
+    ("Common Units representing limited partner interests", True),
+    ("Common Units Representing Limited Partnership Interests", True),
+    ("Class A Common Units", True),
+    ("Common Limited Partner Units", True),
+    ("Limited partner units representing limited partnership interests", True),
+    ("Limited Partnership Units", True),
+    ("Depositary Units Representing Limited Partner Interests", True),
+    ("Depositary Units Representing Class A Limited Partners’ Interests", True),
+    ("Common Units Representing Limited Partner Interests Evidenced by Depositary Receipts", True),
+    ("units representing assignments of beneficial ownership of limited partnership interests", True),
+    ("Shares representing limited liability company interests", True),
+    ("Class A Shares Representing Limited Partner Interests", True),
+    ("Limited Liability Company Interests of Acme Infrastructure Company LLC", True),
+    ("Shares of Beneficial Interest, $3.00 Par Value", True),
+    ("Units of Beneficial Interest", True),
+    ("Trustees’ Certificates of Beneficial Interest", True),
+    ("Shares, par value CHF 15.00 per share", True),
+    ("Class A Shares", True),
+    ("Listed Shares, No Par Value", True),
+    ("Capital Stock, par value $.0375", True),
+    ("Class A Stock, par value $1.00 per share", True),
+    # still another class
+    ("9.00% Series A Fixed-to-Floating Rate Cumulative Redeemable Perpetual Preferred Units", False),
+    ("Preferred Units Representing Limited Partner Interests", False),
+    ("Series ES operating partnership units", False),
+    ("Units", False),
+    ("Units, each consisting of one Class A ordinary share", False),
+    ("Class A ordinary shares included as part of the units", False),
+    ("American Depositary Shares, each representing one Ordinary Share", False),
+    ("Depositary Receipts (Units)", False),
+    ("Exchangeable Shares", False),
+    ("Trust Preferred Shares", False),
+    ("Preferred Capital Stock", False),
+    ("Beneficial interests", False),
+    # found by the hand check of the changed readings
+    ("Subordinated Units representing limited partnership interests", False),
+    ("$.01 par value per share, of First Trust CBOE S&P 500 VIX Tail Hedge Fund", False),
+])
+def test_classify_title_reads_other_names_of_common_equity(title, expect):
+    assert V.classify_title(title) is expect
+
+
+def test_names_common_class_reads_common_capital_stock_and_common_units():
+    assert V.names_common_class("$0.625 Par Value Common Capital Stock Depositary Shares, each representing a 1/4,000th "
+                                "interest in a share of Non-Cumulative Perpetual Preferred Stock, Series A")
+    assert V.names_common_class("Common Units representing limited partner interests Senior Notes 7.25%, due 2012")
+    assert not V.names_common_class("Preferred Units convertible into common units")
+
+
+def test_partnership_units_are_registered_removed_and_listed_like_common_stock():
+    mlp = "Common Units representing limited partner interests New York Stock Exchange"
+    assert (V.parse_8a12b(T0, _8a(mlp)).kind, V.parse_8a12b(T0, _8a(mlp)).exchanges) == ("REG", frozenset({"NYSE"}))
+    rem = V.parse_form25(T0, _25NSE.format(x="New York Stock Exchange LLC",
+                                           c="Common Units representing limited partner interests"))
+    assert (rem.kind, rem.exchanges) == ("REM", frozenset({"NYSE"}))
+    for form in (V.parse_10k_cover, V.parse_8k_cover):
+        page = _K.format(rows=mlp) if form is V.parse_10k_cover else _COVER.format(rows=mlp)
+        assert (form(T0, page).kind, form(T0, page).exchanges) == ("COVER", frozenset({"NYSE"}))
+    # with its notes laid out row by row, the common units are still the listed class
+    rows = ("Common Units representing limited partnership interests New York Stock Exchange Senior Notes 7.25%, due "
+            "February 15, 2012 New York Stock Exchange")
+    assert V.parse_10k_cover(T0, _K.format(rows=rows)).exchanges == frozenset({"NYSE"})
+    # one class on two exchanges is not a table laid out by column
+    two = V.parse_8k_cover(T0, _COVER.format(rows="Common Units ACME New York Stock Exchange NYSE Chicago"))
+    assert (two.kind, two.exchanges) == ("COVER", frozenset({"NYSE", "NYSE Chicago"}))
+
+
+def test_partnership_units_over_the_counter_only_read_as_the_8k_proof_reading():
+    ev = V.parse_8k_cover(T0, _COVER.format(rows="Common Units ACME OTC Pink 7.875% Series A Cumulative Redeemable "
+                                                 "Perpetual Preferred Units ACMEP OTC Pink"))
+    assert (ev.kind, ev.exchanges, ev.reason) == ("COVER", frozenset(), V.COVER_OTC_ONLY)
+
+
+def test_the_rest_of_an_exchange_name_is_not_a_row_of_its_own():
+    # FHN's 2013 10-K: two titles, then the same exchange twice, each "New York Stock Exchange, Inc."
+    fhn = ("$0.625 Par Value Common Capital Stock Depositary Shares, each representing a 1/4,000 th interest in a share "
+           "of Non-Cumulative Perpetual Preferred Stock, Series A New York Stock Exchange, Inc. New York Stock Exchange, "
+           "Inc.")
+    ev = V.parse_10k_cover(T0, _K.format(rows=fhn))
+    assert (ev.kind, ev.exchanges) == ("COVER", frozenset({"NYSE"}))
+    assert V.parse_8k_cover(T0, _COVER.format(rows=fhn)).kind == "NONE"  # the 8-K reader keeps its own rule
+    # common stock and notes by column on two exchanges: which is where cannot be read (a break, not "not listed")
+    col = ("Common Stock, $0.00001 par value per share 1.000% Notes due 2022 The NASDAQ Stock Market LLC New York Stock "
+           "Exchange LLC")
+    assert V.parse_10k_cover(T0, _K.format(rows=col)).kind == "BREAK"
+    rows = V.table_rows("Common Stock ACME The Nasdaq Stock Market LLC 5.25% Notes due 2030 ACME30 The Nasdaq Global "
+                        "Select Market Warrants NYSE Arca, Inc. ( ) ( )")
+    assert [(r.title, r.common, r.exchange) for r in rows] == [
+        ("Common Stock ACME The", True, "Nasdaq"), ("5.25% Notes due 2030 ACME30 The", False, "Nasdaq"),
+        ("Warrants", False, "NYSE Arca")]
+
+
+def test_a_10k_saying_none_under_12b_with_the_common_under_12g_is_read_as_written():
+    nasdaq_legacy = ("Securities registered pursuant to Section 12(b) of the Act: Title of each class Name of each "
+                     "exchange on which registered None Not applicable Securities registered pursuant to Section 12(g) "
+                     "of the Act: Common Stock, par value $.01 per share (Title of class) Indicate by check mark if the "
+                     "registrant is a well-known seasoned issuer")
+    ev = V.parse_10k_cover(T0, nasdaq_legacy)
+    assert (ev.kind, ev.exchanges, ev.reason) == ("COVER", frozenset(), "10-K: cover says none")
+    assert ev.reason not in V.PROOF_REASONS  # it never proves kind (b)
+
+
+def test_a_rights_row_after_the_exchange_is_still_not_read_as_a_wrapped_title():
+    # FRED's 2019 8-K: the rights trade with the common and name no exchange of their own
+    ev = V.parse_8k_cover(T0, _COVER.format(rows="Class A Common Stock, no par value FRED The NASDAQ Global Select Market "
+                                                 "Share Purchase Rights"))
+    assert (ev.kind, ev.exchanges) == ("COVER", frozenset({"Nasdaq"}))
+
+
+def test_a_fund_name_after_a_par_value_is_not_a_second_listed_class():
+    ev = V.parse_8a12b(T0, _8a("Common Shares of Beneficial Interest, NYSE Arca $.01 par value per share, of First Trust "
+                               "CBOE S&P 500 VIX Tail Hedge Fund"))
+    assert (ev.kind, ev.exchanges) == ("REG", frozenset({"NYSE Arca"}))
+    sub = V.parse_form25(T0, _25NSE.format(x="NEW YORK STOCK EXCHANGE INC",
+                                           c="Subordinated Units representing limited partnership interests"))
+    assert sub.kind == "NONE"  # the common units stay listed when the subordinated units convert

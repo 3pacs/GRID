@@ -199,588 +199,588 @@
    "single_filer": [
     {
      "family": "D1-F1",
-     "n": 13307,
+     "n": 13823,
      "status": "LISTED",
      "window": "development",
      "year": 2012
     },
     {
      "family": "D1-F1",
-     "n": 3104,
+     "n": 2627,
      "status": "NOT_LISTED",
      "window": "development",
      "year": 2012
     },
     {
      "family": "D1-F1",
-     "n": 1761,
+     "n": 1722,
      "status": "UNKNOWN",
      "window": "development",
      "year": 2012
     },
     {
      "family": "D1-F1",
-     "n": 13339,
+     "n": 13969,
      "status": "LISTED",
      "window": "development",
      "year": 2013
     },
     {
      "family": "D1-F1",
-     "n": 3001,
+     "n": 2413,
      "status": "NOT_LISTED",
      "window": "development",
      "year": 2013
     },
     {
      "family": "D1-F1",
-     "n": 1475,
+     "n": 1433,
      "status": "UNKNOWN",
      "window": "development",
      "year": 2013
     },
     {
      "family": "D1-F1",
-     "n": 13635,
+     "n": 14320,
      "status": "LISTED",
      "window": "development",
      "year": 2014
     },
     {
      "family": "D1-F1",
-     "n": 3046,
+     "n": 2390,
      "status": "NOT_LISTED",
      "window": "development",
      "year": 2014
+    },
+    {
+     "family": "D1-F1",
+     "n": 1513,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2014
+    },
+    {
+     "family": "D1-F1",
+     "n": 14594,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2015
+    },
+    {
+     "family": "D1-F1",
+     "n": 2255,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2015
+    },
+    {
+     "family": "D1-F1",
+     "n": 1479,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2015
+    },
+    {
+     "family": "D1-F1",
+     "n": 14190,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2016
+    },
+    {
+     "family": "D1-F1",
+     "n": 2120,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2016
+    },
+    {
+     "family": "D1-F1",
+     "n": 1391,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2016
+    },
+    {
+     "family": "D1-F1",
+     "n": 14012,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2017
+    },
+    {
+     "family": "D1-F1",
+     "n": 1943,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2017
+    },
+    {
+     "family": "D1-F1",
+     "n": 1320,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2017
+    },
+    {
+     "family": "D1-F1",
+     "n": 13902,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2018
+    },
+    {
+     "family": "D1-F1",
+     "n": 1758,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2018
+    },
+    {
+     "family": "D1-F1",
+     "n": 1371,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2018
+    },
+    {
+     "family": "D1-F2",
+     "n": 6378,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2012
+    },
+    {
+     "family": "D1-F2",
+     "n": 4314,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2012
+    },
+    {
+     "family": "D1-F2",
+     "n": 1796,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2012
+    },
+    {
+     "family": "D1-F2",
+     "n": 6329,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2013
+    },
+    {
+     "family": "D1-F2",
+     "n": 4360,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2013
+    },
+    {
+     "family": "D1-F2",
+     "n": 1786,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2013
+    },
+    {
+     "family": "D1-F2",
+     "n": 6647,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2014
+    },
+    {
+     "family": "D1-F2",
+     "n": 4365,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2014
+    },
+    {
+     "family": "D1-F2",
+     "n": 1842,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2014
+    },
+    {
+     "family": "D1-F2",
+     "n": 6820,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2015
+    },
+    {
+     "family": "D1-F2",
+     "n": 3995,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2015
+    },
+    {
+     "family": "D1-F2",
+     "n": 1681,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2015
+    },
+    {
+     "family": "D1-F2",
+     "n": 6563,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2016
+    },
+    {
+     "family": "D1-F2",
+     "n": 3563,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2016
+    },
+    {
+     "family": "D1-F2",
+     "n": 1457,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2016
+    },
+    {
+     "family": "D1-F2",
+     "n": 6610,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2017
+    },
+    {
+     "family": "D1-F2",
+     "n": 3396,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2017
+    },
+    {
+     "family": "D1-F2",
+     "n": 1521,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2017
+    },
+    {
+     "family": "D1-F2",
+     "n": 6404,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2018
+    },
+    {
+     "family": "D1-F2",
+     "n": 3036,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2018
+    },
+    {
+     "family": "D1-F2",
+     "n": 1514,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2018
+    },
+    {
+     "family": "D1-F1",
+     "n": 14008,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2019
     },
     {
      "family": "D1-F1",
      "n": 1542,
-     "status": "UNKNOWN",
-     "window": "development",
-     "year": 2014
-    },
-    {
-     "family": "D1-F1",
-     "n": 13899,
-     "status": "LISTED",
-     "window": "development",
-     "year": 2015
-    },
-    {
-     "family": "D1-F1",
-     "n": 2921,
-     "status": "NOT_LISTED",
-     "window": "development",
-     "year": 2015
-    },
-    {
-     "family": "D1-F1",
-     "n": 1508,
-     "status": "UNKNOWN",
-     "window": "development",
-     "year": 2015
-    },
-    {
-     "family": "D1-F1",
-     "n": 13521,
-     "status": "LISTED",
-     "window": "development",
-     "year": 2016
-    },
-    {
-     "family": "D1-F1",
-     "n": 2787,
-     "status": "NOT_LISTED",
-     "window": "development",
-     "year": 2016
-    },
-    {
-     "family": "D1-F1",
-     "n": 1393,
-     "status": "UNKNOWN",
-     "window": "development",
-     "year": 2016
-    },
-    {
-     "family": "D1-F1",
-     "n": 13389,
-     "status": "LISTED",
-     "window": "development",
-     "year": 2017
-    },
-    {
-     "family": "D1-F1",
-     "n": 2585,
-     "status": "NOT_LISTED",
-     "window": "development",
-     "year": 2017
-    },
-    {
-     "family": "D1-F1",
-     "n": 1301,
-     "status": "UNKNOWN",
-     "window": "development",
-     "year": 2017
-    },
-    {
-     "family": "D1-F1",
-     "n": 13326,
-     "status": "LISTED",
-     "window": "development",
-     "year": 2018
-    },
-    {
-     "family": "D1-F1",
-     "n": 2352,
-     "status": "NOT_LISTED",
-     "window": "development",
-     "year": 2018
-    },
-    {
-     "family": "D1-F1",
-     "n": 1353,
-     "status": "UNKNOWN",
-     "window": "development",
-     "year": 2018
-    },
-    {
-     "family": "D1-F2",
-     "n": 6014,
-     "status": "LISTED",
-     "window": "development",
-     "year": 2012
-    },
-    {
-     "family": "D1-F2",
-     "n": 4667,
-     "status": "NOT_LISTED",
-     "window": "development",
-     "year": 2012
-    },
-    {
-     "family": "D1-F2",
-     "n": 1807,
-     "status": "UNKNOWN",
-     "window": "development",
-     "year": 2012
-    },
-    {
-     "family": "D1-F2",
-     "n": 5933,
-     "status": "LISTED",
-     "window": "development",
-     "year": 2013
-    },
-    {
-     "family": "D1-F2",
-     "n": 4745,
-     "status": "NOT_LISTED",
-     "window": "development",
-     "year": 2013
-    },
-    {
-     "family": "D1-F2",
-     "n": 1797,
-     "status": "UNKNOWN",
-     "window": "development",
-     "year": 2013
-    },
-    {
-     "family": "D1-F2",
-     "n": 6215,
-     "status": "LISTED",
-     "window": "development",
-     "year": 2014
-    },
-    {
-     "family": "D1-F2",
-     "n": 4790,
-     "status": "NOT_LISTED",
-     "window": "development",
-     "year": 2014
-    },
-    {
-     "family": "D1-F2",
-     "n": 1849,
-     "status": "UNKNOWN",
-     "window": "development",
-     "year": 2014
-    },
-    {
-     "family": "D1-F2",
-     "n": 6396,
-     "status": "LISTED",
-     "window": "development",
-     "year": 2015
-    },
-    {
-     "family": "D1-F2",
-     "n": 4403,
-     "status": "NOT_LISTED",
-     "window": "development",
-     "year": 2015
-    },
-    {
-     "family": "D1-F2",
-     "n": 1697,
-     "status": "UNKNOWN",
-     "window": "development",
-     "year": 2015
-    },
-    {
-     "family": "D1-F2",
-     "n": 6191,
-     "status": "LISTED",
-     "window": "development",
-     "year": 2016
-    },
-    {
-     "family": "D1-F2",
-     "n": 3932,
-     "status": "NOT_LISTED",
-     "window": "development",
-     "year": 2016
-    },
-    {
-     "family": "D1-F2",
-     "n": 1460,
-     "status": "UNKNOWN",
-     "window": "development",
-     "year": 2016
-    },
-    {
-     "family": "D1-F2",
-     "n": 6282,
-     "status": "LISTED",
-     "window": "development",
-     "year": 2017
-    },
-    {
-     "family": "D1-F2",
-     "n": 3735,
-     "status": "NOT_LISTED",
-     "window": "development",
-     "year": 2017
-    },
-    {
-     "family": "D1-F2",
-     "n": 1510,
-     "status": "UNKNOWN",
-     "window": "development",
-     "year": 2017
-    },
-    {
-     "family": "D1-F2",
-     "n": 6120,
-     "status": "LISTED",
-     "window": "development",
-     "year": 2018
-    },
-    {
-     "family": "D1-F2",
-     "n": 3329,
-     "status": "NOT_LISTED",
-     "window": "development",
-     "year": 2018
-    },
-    {
-     "family": "D1-F2",
-     "n": 1505,
-     "status": "UNKNOWN",
-     "window": "development",
-     "year": 2018
-    },
-    {
-     "family": "D1-F1",
-     "n": 13527,
-     "status": "LISTED",
-     "window": "holdout",
-     "year": 2019
-    },
-    {
-     "family": "D1-F1",
-     "n": 2057,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2019
     },
     {
      "family": "D1-F1",
-     "n": 1094,
+     "n": 1128,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2019
     },
     {
      "family": "D1-F1",
-     "n": 14606,
+     "n": 15030,
      "status": "LISTED",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F1",
-     "n": 1854,
+     "n": 1390,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F1",
-     "n": 752,
+     "n": 792,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F1",
-     "n": 15215,
+     "n": 15589,
      "status": "LISTED",
      "window": "holdout",
      "year": 2021
     },
     {
      "family": "D1-F1",
-     "n": 1773,
+     "n": 1369,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2021
     },
     {
      "family": "D1-F1",
-     "n": 991,
+     "n": 1021,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2021
     },
     {
      "family": "D1-F1",
-     "n": 16225,
+     "n": 16548,
      "status": "LISTED",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F1",
-     "n": 1551,
+     "n": 1201,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F1",
-     "n": 668,
+     "n": 695,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F1",
-     "n": 15823,
+     "n": 16108,
      "status": "LISTED",
      "window": "holdout",
      "year": 2023
     },
     {
      "family": "D1-F1",
-     "n": 1456,
+     "n": 1145,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2023
     },
     {
      "family": "D1-F1",
-     "n": 650,
+     "n": 676,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2023
     },
     {
      "family": "D1-F1",
-     "n": 15184,
+     "n": 15431,
      "status": "LISTED",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F1",
-     "n": 1354,
+     "n": 1091,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F1",
-     "n": 642,
+     "n": 658,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F1",
-     "n": 14665,
+     "n": 14896,
      "status": "LISTED",
      "window": "holdout",
      "year": 2025
     },
     {
      "family": "D1-F1",
-     "n": 1306,
+     "n": 1058,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2025
     },
     {
      "family": "D1-F1",
-     "n": 621,
+     "n": 638,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2025
     },
     {
      "family": "D1-F2",
-     "n": 6090,
+     "n": 6314,
      "status": "LISTED",
      "window": "holdout",
      "year": 2019
     },
     {
      "family": "D1-F2",
-     "n": 3062,
+     "n": 2817,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2019
     },
     {
      "family": "D1-F2",
-     "n": 1270,
+     "n": 1291,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2019
     },
     {
      "family": "D1-F2",
-     "n": 7357,
+     "n": 7552,
      "status": "LISTED",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F2",
-     "n": 2827,
+     "n": 2602,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F2",
-     "n": 1087,
+     "n": 1117,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F2",
-     "n": 7856,
+     "n": 8016,
      "status": "LISTED",
      "window": "holdout",
      "year": 2021
     },
     {
      "family": "D1-F2",
-     "n": 3445,
+     "n": 3260,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2021
     },
     {
      "family": "D1-F2",
-     "n": 1697,
+     "n": 1722,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2021
     },
     {
      "family": "D1-F2",
-     "n": 6927,
+     "n": 7046,
      "status": "LISTED",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F2",
-     "n": 2521,
+     "n": 2375,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F2",
-     "n": 845,
+     "n": 872,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F2",
-     "n": 7692,
+     "n": 7797,
      "status": "LISTED",
      "window": "holdout",
      "year": 2023
     },
     {
      "family": "D1-F2",
-     "n": 2418,
+     "n": 2294,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2023
     },
     {
      "family": "D1-F2",
-     "n": 749,
+     "n": 768,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2023
     },
     {
      "family": "D1-F2",
-     "n": 7923,
+     "n": 8038,
      "status": "LISTED",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F2",
-     "n": 2227,
+     "n": 2096,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F2",
-     "n": 773,
+     "n": 789,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F2",
-     "n": 7936,
+     "n": 8052,
      "status": "LISTED",
      "window": "holdout",
      "year": 2025
     },
     {
      "family": "D1-F2",
-     "n": 2138,
+     "n": 2011,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2025
     },
     {
      "family": "D1-F2",
-     "n": 875,
+     "n": 886,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2025
@@ -790,41 +790,41 @@
     {
      "all": "all_listed",
      "any": "any_listed",
-     "n": 1850,
+     "n": 1980,
      "window": "development"
     },
     {
      "all": "not_all_listed",
      "any": "any_listed",
-     "n": 1269,
+     "n": 1304,
      "window": "development"
     },
     {
      "all": "not_all_listed",
      "any": "none_listed",
-     "n": 1846,
+     "n": 1681,
      "window": "development"
     },
     {
      "all": "all_listed",
      "any": "any_listed",
-     "n": 1987,
+     "n": 2005,
      "window": "holdout"
     },
     {
      "all": "not_all_listed",
      "any": "any_listed",
-     "n": 796,
+     "n": 864,
      "window": "holdout"
     },
     {
      "all": "not_all_listed",
      "any": "none_listed",
-     "n": 1471,
+     "n": 1385,
      "window": "holdout"
     }
    ],
-   "venue_evidence_sha256": "33f0ee858fee94c808e9cb9a82f3fd371fa46251fe839755b7e6922f69706066",
+   "venue_evidence_sha256": "ca7e110d797e394b3eb1201b3878590ce382a25015e771d93f053eac86b8bb06",
    "validation_handcheck": {
     "AGREE": 63,
     "CONSERVATIVE": 15,
@@ -842,13 +842,39 @@
     "WRONG": 1,
     "file": "g15_venue_annual_validation.handcheck.json",
     "documents": 96
+   },
+   "units_fix": {
+    "receipt": "g15_venue_units_fix.result.json",
+    "g3_effect": "g15_venue_units_g3_effect.result.json",
+    "note": "the second review of #1674: equity titles read as another class, and exchange-name tails read as rows",
+    "audit_handcheck": {
+     "AGREE": 38,
+     "CONSERVATIVE": 17,
+     "WRONG": 2,
+     "file": "g15_venue_units_audit.handcheck.json",
+     "documents": 57
+    },
+    "validation_handcheck": {
+     "AGREE": 39,
+     "CONSERVATIVE": 14,
+     "WRONG": 0,
+     "file": "g15_venue_units_validation.handcheck.json",
+     "documents": 53
+    },
+    "reread_handcheck": {
+     "AGREE": 19,
+     "CONSERVATIVE": 3,
+     "WRONG": 0,
+     "file": "g15_venue_units_reread.handcheck.json",
+     "documents": 22
+    }
    }
   }
  },
  "retained_evidence": [
   {
    "path": "docs/research/d0-g15-price-exception-v0.md",
-   "sha256": "c747e334bd7510ce53108345e529debd2fcf38d7826455cef02bd478ff2ef784"
+   "sha256": "6e515d99586f4c53ffc25b1bd586e118a276dee204b4c6faf2133ea14cf96097"
   },
   {
    "path": "analysis/d1_price_snapshot.py",
@@ -964,11 +990,11 @@
   },
   {
    "path": "analysis/d1_listing_venue.py",
-   "sha256": "340bda789998dbaedb68d016c67692d0c0aa099cbfcfe63591c2f3efd7916597"
+   "sha256": "130346677b88131f5e20ef65ccc8f18b4b047e5f0ae442af9ebdd36995b3a973"
   },
   {
    "path": "tests/test_d1_listing_venue.py",
-   "sha256": "3c0e544d1b3dc2fe3a02f764dbabf9856f6fbadaa1d74fa81a64f70f98a9e176"
+   "sha256": "d88ee950a80d9a8071ec966f835b026933055e66cf8d0915f56dcb4063a92040"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_filings.py",
@@ -980,11 +1006,11 @@
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_receipt.py",
-   "sha256": "c33773c06fab413427ed8f01611c144f6b5a219f3d0f3461eaf15ed8c86a0e4a"
+   "sha256": "0cef4d3d36dac5ea251ee3cd24d86efc7efafb397a33be5bbabfc630a4aab432"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue.result.json",
-   "sha256": "56627473cade5de8f60d7d6ce5d44386043d99ef40e39999af5d85f227f106ac"
+   "sha256": "5115d2ce8310b321ade41332eca12e73abd1f9c52c23d82c3d6e72fc6cd7e7ef"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_validation.handcheck.json",
@@ -1017,6 +1043,34 @@
   {
    "path": "docs/research/d0-receipts/g15_venue_annual_validation.handcheck.json",
    "sha256": "92e66ac5b6b70b22f41ce1b28599ab7c26f458ac57f7974c18488b75f3d52a66"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_units_fix.py",
+   "sha256": "608594e1aaa1aa7f504a531fb997d1074f95e0c1c17f2c948364a80cae4a878a"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_units_fix.result.json",
+   "sha256": "164dcc3048a4587fd6d5640889121add34f93a9112d09a102de566dadc607d29"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_units_g3_effect.py",
+   "sha256": "0ffec0862f58b6ba00eb450ceaf4754db9e95ea96f77e4646365fc61b5588c97"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_units_g3_effect.result.json",
+   "sha256": "463069f6883979a53af41b7722749d9c5afc87617ba2bae225fb0227c29d22f1"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_units_audit.handcheck.json",
+   "sha256": "80d0bf78c9d1c2bf879a604edbd2a11cd86c16e53c3a5c00748444d6a7399772"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_units_validation.handcheck.json",
+   "sha256": "adc5c423a37a33fd60b2ebde427a8969f7a4c1577fa54fa282b918facfc3a329"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_units_reread.handcheck.json",
+   "sha256": "072c89ffd30a91719822518f9fba2b243d708f0a472e457f5dfccf10e4a3eb39"
   }
  ],
  "qualified": false,

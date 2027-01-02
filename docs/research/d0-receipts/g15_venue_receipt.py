@@ -21,7 +21,11 @@ reason), the input of the G3 refusal and identity measurement (``analysis/d1_uni
 the result.
 
 Usage, from the repository root:
-    python -B docs/research/d0-receipts/g15_venue_receipt.py OUT_DIR ACCEPTANCE_8K.jsonl > g15_venue.result.json
+    python -B docs/research/d0-receipts/g15_venue_receipt.py OUT_DIR ACCEPTANCE_8K.jsonl [PREVIOUS_RESULT] \
+        > g15_venue.result.json
+
+With PREVIOUS_RESULT (the result before a parser fix), the seeded samples are not re-drawn: each keeps the documents
+it was drawn and hand-checked with, now with their current readings (the review of #1674's units fix).
 """
 
 from __future__ import annotations
@@ -134,7 +138,7 @@ def evidence_by_cik(out: Path) -> tuple[dict[int, list[V.Evidence]], dict, list[
     return by, summary, parsed
 
 
-def main(out: Path, acceptance: Path) -> dict:
+def main(out: Path, acceptance: Path, frozen: dict | None = None) -> dict:
     if _sha(acceptance) != G2_ACCEPTANCE_SHA256:
         raise SystemExit("acceptance_8k.jsonl is not the registered G2 file")
     by, ev_summary, parsed = evidence_by_cik(out)
@@ -235,7 +239,20 @@ def main(out: Path, acceptance: Path) -> dict:
                                                           key=lambda p: (p["cik"], p["accession"]))}
 
     samples, seen = {}, set()
+    now = {(p["cik"], p["accession"]): p for p in parsed}
     for name, seed, n, by_cover in SAMPLES:
+        if frozen is not None:
+            # The samples were drawn and hand-checked once; a parser fix would re-draw every one of them (the pools
+            # change, and one seed serves a whole sample). They keep their documents, under the group they were
+            # drawn in, with each document's reading now; ``reading_changed`` marks the ones a fix moved.
+            docs_ = {g: [{**now[(d["cik"], d["accession"])],
+                          "reading_changed": any(now[(d["cik"], d["accession"])][k] != d[k]
+                                                 for k in ("kind", "exchanges", "reason"))}
+                         for d in v] for g, v in frozen[name]["documents"].items()}
+            samples[name] = {**{k: v for k, v in frozen[name].items() if k != "documents"},
+                             "frozen": "documents as first drawn (g15_venue.result.json before #1129's units fix)",
+                             "documents": docs_}
+            continue
         docs_ = (sample_after_removal(seed, n, seen) if name == "after_removal_sample" else
                  sample(seed, n, seen, by_cover, name == "proof_sample", annual=name in ANNUAL_SAMPLES))
         seen |= {(p["cik"], p["accession"]) for v in docs_.values() for p in v}
@@ -285,4 +302,5 @@ def main(out: Path, acceptance: Path) -> dict:
 
 
 if __name__ == "__main__":
-    print(json.dumps(main(Path(sys.argv[1]), Path(sys.argv[2])), indent=1, sort_keys=True))
+    prev = json.loads(Path(sys.argv[3]).read_text()) if len(sys.argv) > 3 else None
+    print(json.dumps(main(Path(sys.argv[1]), Path(sys.argv[2]), prev), indent=1, sort_keys=True))
