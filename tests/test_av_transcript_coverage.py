@@ -354,6 +354,8 @@ COMPARED = " Sales rose from the third quarter of 2025, and we lapped Q3 2025."
     "Welcome to the Q3 FY25 call.",
     "Welcome to the 3Q25 webcast.",
     "Welcome to the Q3 \u201925 call.",
+    "Welcome to the Third\u00a0Quarter\u00a02025 Earnings Call.",                          # odd spaces
+    "Welcome to the Second Quarter 2027 Earnings Call.",
     "Welcome to the Third Quarter 2025 Earnings Call. We expect fiscal 2026 to be better.",
 ])
 def test_a_title_that_names_another_quarter(opening):
@@ -381,6 +383,13 @@ def test_a_title_that_names_another_quarter(opening):
     "the Third Quarter Earnings and 2027 Guidance Conference Call", "the third quarter and 2027 strategy call",
     "the third quarter earnings and fiscal 2027 outlook call", "the third quarter results and full year 2027 forecast call",
     "the calendar second quarter 2026 call",
+    # The same quarter one year later: that call is still to come, so this is an outlook
+    "the Third Quarter 2027 Earnings Call", "our third quarter and full year 2027 strategy call",
+    "the third quarter and fiscal 2027 priorities call",
+    # Each of these words alone keeps the call
+    "the call since our second quarter 2026 call", "the call following our second quarter 2026 call",
+    "the second quarter 2026 guidance call", "the second quarter 2026 target call",
+    "the second quarter 2026 targets call", "the second quarter 2026 preview call",
 ])
 @pytest.mark.parametrize("after", ["", COMPARED])
 def test_an_opening_that_proves_nothing_is_kept(title, after):
@@ -398,6 +407,7 @@ def test_an_opening_that_proves_nothing_is_kept(title, after):
     "Welcome to the fir\u017ft quarter 2025 call.",                                      # an old letter: no error
     "Besides our 10-K for fiscal 2025, third quarter results are in today's release.",
     "Welcome to the Third Quarter 2025 Earnings Call. Today we discuss the third quarter of 2026.",  # conflicting
+    "Welcome to the Third Quarter 2025 Earnings Call. Today: the third\u00a0quarter of\u00a02026.",      # odd spaces
     "Thank you all for joining. " * 60 + "Welcome to the Third Quarter 2025 Earnings Call.",         # far in
 ])
 def test_an_opening_without_a_clear_title_is_kept(opening):

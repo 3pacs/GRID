@@ -58,17 +58,19 @@ def names_another_quarter(quarter: str, full_text: str) -> bool:
     Home Depot's "Third Quarter 2025" call for 2026Q3. A right call refused here is refused each time
     it is asked for, so only a plain title counts: the first "welcome to ... call" sentence that names
     a quarter, in the first 1,500 characters. It must name one quarter and one fiscal year, without a
-    comparison or an outlook, and the opening must not name ``quarter`` as well. Anything less proves
-    nothing: False.
+    comparison or an outlook, and the opening must not name ``quarter`` as well. The same quarter one
+    year later is an outlook ("fourth quarter and full year 2026 strategy"), because that call is still
+    to come while ``quarter`` is asked for. Anything less than a plain title proves nothing: False.
     """
-    opening = full_text[:1500].replace("\u2019", "'").replace("\u2013", "-")
+    opening = " ".join(full_text[:1500].split()).replace("\u2019", "'").replace("\u2013", "-")
     for title in _TITLE.finditer(opening):
         named = list(_NAMED_QUARTER.finditer(title[0]))
         if not named:
             continue
         years = {next(filter(None, y.groups())) for y in _YEAR.finditer(title[0])}
         label = _label(named[0])
-        return (len(named) == 1 and len(years) == 1 and label is not None and label != quarter
+        return (len(named) == 1 and len(years) == 1 and label is not None
+                and quarter not in (label, f"{int(label[:4]) - 1}{label[4:]}")
                 and re.search(r"\b(?:call|webcast)\b", title[0][named[0].end():], re.I) is not None
                 and not _COMPARES.search(title[0])
                 and all(_label(n) != quarter for n in _NAMED_QUARTER.finditer(opening)))

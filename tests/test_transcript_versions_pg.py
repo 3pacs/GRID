@@ -17,6 +17,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 
+from ingestion import av_transcript_plan as plan
 from ingestion.av_transcript_plan import TranscriptPeriod
 from ingestion.earnings_events_puller import EarningsEventsPuller
 from ingestion.transcript_versions import sha256_text
@@ -394,3 +395,57 @@ def test_a_stored_call_from_last_year_is_asked_for_again_and_replaced(engine, pu
     [now] = analyses(engine)
     assert now["transcript_version"] == 2
     assert analyses(engine, as_of=OLD + timedelta(hours=1)) == []
+
+
+HD_WRONG = "263462e84bea3073b76b2224970a0d629c1ec3d2de3a226d7061cd6f3b11d0ef"
+AMSC_WRONG = "367c1c7b2a39666524481f3a3d9858c5517e80b7ce2ac53e8f43051285ffdd4a"
+
+
+@pytest.mark.parametrize(("ticker", "quarter", "known"), [("HD", "2026Q3", HD_WRONG), ("AMSC", "2026Q2", AMSC_WRONG)])
+def test_the_two_known_wrong_calls_are_named_by_their_exact_text(engine, monkeypatch, ticker, quarter, known):
+    """The wrong text is not in the repository, so a synthetic one stands in for it by its own hash."""
+    from gem_hunter import cross_class, gem_rules
+    wrong = "Welcome to the Third Quarter 2025 \u2014 caf\u00e9 \u2014 Earnings Call. " * 10
+    assert plan.AV_TRANSCRIPT_DATED_SQL.count(known) == 1
+    rule = plan.AV_TRANSCRIPT_DATED_SQL.replace(known, sha256_text(wrong))
+    monkeypatch.setattr(cross_class, "AV_TRANSCRIPT_DATED_SQL", rule)
+    monkeypatch.setattr(gem_rules, "AV_TRANSCRIPT_DATED_SQL", rule)
+    verified = json.dumps({"filing_date_basis": "matched_sec_filing_not_call_date"})
+    today = datetime.now(timezone.utc)
+
+    def readers(symbol, label, body, event_type="EARNINGS_CALL", source="ALPHAVANTAGE"):
+        """(rows counted by cross_class, whether gem_rules has a filing to join) for one stored row."""
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM earnings_events"))
+            conn.execute(text(
+                "INSERT INTO earnings_events (ticker, event_type, filing_date, fiscal_quarter, full_text, "
+                "raw_payload, source) VALUES (:t, :e, CURRENT_DATE, :q, :b, CAST(:p AS jsonb), :s)"),
+                {"t": symbol, "e": event_type, "q": label, "b": body, "p": verified, "s": source})
+        raw = engine.raw_connection()
+        try:
+            cur = raw.cursor()
+            _, found = cross_class._score_filings(cur, symbol, today - timedelta(days=3), today + timedelta(days=3),
+                                                  today + timedelta(days=1))
+            sent = []
+
+            class Recent:                                # run only the rule's own recent_filings step
+                def execute(self, sql, params=()):
+                    sent.append(sql)
+
+                def fetchall(self):
+                    return []
+
+            gem_rules.earnings_proximity_gems(Recent())
+            cur.execute(sent[0].split("insider_window AS (")[0].rstrip().rstrip(",") + " SELECT ticker FROM recent_filings")
+            return found["n"], len(cur.fetchall())
+        finally:
+            raw.close()
+
+    other = {"HD": "AMSC", "AMSC": "HD"}[ticker]
+    assert readers(ticker, quarter, wrong) == (0, 0)
+    assert readers(ticker, quarter, wrong + ".") == (1, 1)              # the right call, once it arrives
+    assert readers(ticker, quarter, None) == (1, 1)
+    assert readers(ticker, "2026Q4", wrong) == (1, 1)
+    assert readers(ticker, None, wrong) == (1, 1)
+    assert readers(other, quarter, wrong) == (1, 1)
+    assert readers(ticker, quarter, wrong, "10-Q", "SEC_EDGAR") == (1, 1)

@@ -8,12 +8,13 @@ The SQL runs for real on SQLite (>= 3.38 has ``->>``), with JSON text payloads.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 
 from ingestion import av_transcript_plan as plan
 from scripts import reconcile_av_transcripts as recon
@@ -67,9 +68,17 @@ ROWS = [
 ]
 
 
+def _postgres_functions(connection, _record):
+    """The PostgreSQL functions the reader filter uses."""
+    connection.create_function("convert_to", 2, lambda s, _: None if s is None else s.encode("utf-8"))
+    connection.create_function("sha256", 1, lambda b: None if b is None else hashlib.sha256(b).digest())
+    connection.create_function("encode", 2, lambda b, _: None if b is None else b.hex())
+
+
 @pytest.fixture
 def engine():
     eng = create_engine("sqlite://")
+    event.listen(eng, "connect", _postgres_functions)
     with eng.begin() as conn:
         conn.execute(text(DDL))
         for r in ROWS:
@@ -88,7 +97,7 @@ def _snapshot(eng):
 
 
 def test_fragments_are_fixed_sql_text():
-    for frag in (plan.AV_VERIFIED_PROVENANCE_SQL, plan.AV_LEGACY_ROW_SQL, plan.AV_TWIN_JOIN_SQL,
+    for frag in (plan.AV_VERIFIED_PROVENANCE_SQL, plan.AV_LEGACY_ROW_SQL, plan.AV_TWIN_JOIN_SQL, plan.AV_KNOWN_WRONG_CALL_SQL,
                  plan.AV_TRANSCRIPT_DATED_SQL, plan.EARNINGS_CALENDAR_REAL_ROW_SQL):
         assert "%" not in frag and "{" not in frag and ":" not in frag   # safe in psycopg %s and text() queries
 

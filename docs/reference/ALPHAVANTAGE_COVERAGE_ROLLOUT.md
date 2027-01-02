@@ -354,5 +354,9 @@ so no reader may use it as a date, with or without a verified twin.
   made is never an upcoming earnings date.
 - `EARNINGS_CALENDAR_REAL_ROW_SQL` drops the copies that the old mirror left in
   `earnings_calendar` (reported, no figure, no provider answer). The stored rows are unchanged.
+- `AV_TRANSCRIPT_DATED_SQL` also drops the two stored answers known to be another year's call
+  (HD 2026Q3, AMSC 2026Q2), by ticker, quarter and exact text (2027-01-02). The right call counts
+  as soon as it replaces the wrong text. New wrong answers are refused on arrival
+  (`transcript_versions.names_another_quarter`), so the list should not grow.
 - The cross-class filings score takes a receipt cutoff, `known_at`: `asof_ts` by default, now
   for the live gate.

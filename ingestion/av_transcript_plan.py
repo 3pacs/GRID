@@ -175,8 +175,24 @@ AV_TWIN_JOIN_SQL = (
     + AV_VERIFIED_PROVENANCE_SQL
 )
 
-#: Append to a reader's WHERE clause (it already has one): drops calls whose date is a guess.
-AV_TRANSCRIPT_DATED_SQL = " AND NOT (" + AV_LEGACY_ROW_SQL + ") "
+#: The two stored answers known to be another year's call under the label asked for (#1960, finding 3;
+#: found 2026-12-30). Each is named by ticker, quarter and exact text, so the right call for the same
+#: quarter counts as soon as it replaces the wrong one. New ones are refused when they arrive
+#: (transcript_versions.names_another_quarter); this is not a list to keep adding to.
+AV_KNOWN_WRONG_CALL_SQL = (
+    "e.event_type = 'EARNINGS_CALL' AND e.source = 'ALPHAVANTAGE' "
+    "AND encode(sha256(convert_to(e.full_text, 'UTF8')), 'hex') = CASE "
+    "WHEN e.ticker = 'HD' AND e.fiscal_quarter = '2026Q3' "
+    "THEN '263462e84bea3073b76b2224970a0d629c1ec3d2de3a226d7061cd6f3b11d0ef' "
+    "WHEN e.ticker = 'AMSC' AND e.fiscal_quarter = '2026Q2' "
+    "THEN '367c1c7b2a39666524481f3a3d9858c5517e80b7ce2ac53e8f43051285ffdd4a' END"
+)
+
+#: Append to a reader's WHERE clause (it already has one): drops calls whose date is a guess, and the
+#: two known wrong calls. IS NOT TRUE, because the comparison is NULL for every other row.
+AV_TRANSCRIPT_DATED_SQL = (
+    " AND NOT (" + AV_LEGACY_ROW_SQL + ") AND (" + AV_KNOWN_WRONG_CALL_SQL + ") IS NOT TRUE "
+)
 
 # ── placeholder rows in earnings_calendar ────────────────────────────────────────────────
 #
