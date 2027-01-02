@@ -521,6 +521,13 @@ Two files hold the member list (`sp500-membership/1`: a start set plus dated cha
   snapshot says who is in, not since when). The names on each side are in the JSON line. The usual cause is one
   source ahead of the other by a day or two; the next run that finds them equal confirms. Both are kept by hand
   and can be late together, so agreement is corroboration, not S&P's word: `view: current` still applies.
+- **Corrections by hand.** The history names a company by one ticker. Where the source listed one company under
+  two, the committed file is corrected in a reviewed merge and a test pins it. One so far (2027-01-02): Michael
+  Kors Holdings, which took the ticker `CPRI` on 2019-01-02, was listed as both `KORS` and `CPRI` from the start
+  set to 2018-09-18, with the same stored close under each on all 433 shared days, so breadth counted it twice
+  (506 members where there were 505). It is now `CPRI` alone. A `--rebuild` would bring the double listing back,
+  and `tests/test_sp500_membership.py` fails on it. Other 2019 to 2024 change dates have not been checked against
+  a second source.
 - **A hand run is not corroborated.** The default mode, which writes the committed file for a reviewed merge,
   still confirms from the history alone; its `checked` note has no `current_list`, which is how a reader tells the
   two apart.
