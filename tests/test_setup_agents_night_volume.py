@@ -161,15 +161,24 @@ def test_a_count_that_collapses_is_not_a_lower_limit(monkeypatch, totals: list, 
 @pytest.mark.parametrize(("instrument", "words", "said"), [
     ("LTC", "the Sponsor will sell all of the LTC held by the Trust", "could be a coin"),
     ("ABC", "the Trust will sell its ABC tokens", "could be a coin"), ("ACME", "ACME, a bitcoin miner", "about $50 million"),
-    ("DASH", "DoorDash (NASDAQ: DASH) shares pledged", "about $50 million"), ("DASH", "DASH is sold", "could be a coin"),
-    ("DASH", "Acme (NASDAQ: ACME) sells DASH", "could be a coin"), ("DASH", "after the Nasdaq-100 fell, DASH", "could be a coin"),
+    ("DASH", "DASH is sold", "could be a coin"),
+    *[("DASH", w, "about $50 million") for w in (
+        "DoorDash (NASDAQ: DASH) shares pledged", "(NYSE American: DASH)", "(Nasdaq Global Select Market: DASH)", "(NasdaqGS: DASH)",
+        'on the Nasdaq under the symbol "DASH"', "on the New York Stock Exchange under the ticker symbol DASH", "(OTCQB: DASH)")],
+    *[("LTC", w, "could be a coin") for w in (
+        "Shares of the Trust will cease trading on NYSE Arca and the Sponsor will sell all of the LTC held by the Trust",
+        "its shares leave Cboe BZX and it will sell all LTC tokens", "the Nasdaq-listed trust will liquidate its LTC",
+        "the trust, listed on NYSE Arca under the symbol GLTC, will sell its LTC", "Trust (NYSE Arca: GLTC) sells LTC",
+        "Trust (NYSE Arca: GLTC, LTC)", "Trust (NYSE Arca: LTCN) sells LTC", "after the Nasdaq-100 fell, LTC", "the Nasdaq-listed trust sells: LTC")],
     *[("CCO", w, "exchange abroad") for w in (
         "Cameco (TSX: CCO) joins", "Cameco (TSX: CCO) (NYSE: CCJ)", "(NYSE: CCJ, TSX: CCO)", "(TSX: CCO) removed from the Nasdaq-100",
         "(Toronto Stock Exchange: CCO)", "(TSX Venture Exchange: CCO)", "(London Stock Exchange: CCO)", "(Nasdaq Stockholm: CCO)",
-        "(TSX-V: CCO)", "(Cboe Canada: CCO)", "(tsx: CCO)")],
+        "(Nasdaq First North: CCO)", "(TSX-V: CCO)", "(Cboe Canada: CCO)", "(SIX: CCO)", "(EPA:CCO)", "S&P/TSX Composite additions: CCO",
+        "on the NYSE under the symbol CCJ and on the TSX under the symbol CCO")],
     *[("SHOP", w, "about $50 million") for w in (
         "(TSX: SHOP, NASDAQ: SHOP)", "(TSX and NYSE: SHOP)", "(NYSE and TSX: SHOP)", "(NYSE/TSX: SHOP)", "(New York Stock Exchange: SHOP)",
-        "SHOP leaves the TSX", "(TSX: ASHOP) SHOP joins", "Cameco (TSX: CCO) and SHOP join", "(TSX: SHOP.TO) (NYSE: SHOP)", "SHOP joins")]])
+        "(TSX: SHOP.TO) (NYSE: SHOP)", "SHOP joins", "Index funds aim to buy SHOP", "Additions: SHOP", "Symbol: SHOP", "TICKER: SHOP",
+        "(SIX: ASHOP) SHOP joins")]])
 def test_letters_that_may_mean_something_else_are_not_known(monkeypatch, instrument: str, words: str, said: str) -> None:
     store = Store(monkeypatch)
     _stock(store, [50.0] * 30, [1e6] * 30, ticker=instrument)

@@ -42,13 +42,16 @@ COIN_NAMES = {"bitcoin": "BTC", "ether": "ETH", "ethereum": "ETH", "solana": "SO
 COIN_SYMBOLS = frozenset(HL_COINS) | frozenset("""ADA ALGO ATOM BAT BCH BNB BONK DASH DOT ENA ETC FIL GRT HBAR HYPE ICP LDO LTC
 MANA MATIC NEAR PEPE POL SHIB STX TAO TON TRX UNI USDC USDT WLD XLM XMR XTZ ZEC""".split())
 _COIN_WORDS = re.compile(r"(?i)\b(?:coins?|tokens?|crypto\w*|blockchain|digital assets?)\b")
-_ABROAD = (r"(?:Nasdaq (?:Stockholm|Helsinki|Copenhagen|Iceland|Nordic|Baltic|Dubai)|Cboe (?:Canada|Europe|Australia)|TSX(?:[ .-]?V)?|CSE|"
-           r"NEO|LSE|AIM|ASX|HKEX|SEHK|NSE|BSE|SGX|JSE|KRX|TSE|TYO|Euronext|Xetra|(?:Toronto|London|Canadian|Australian|Tokyo|Korea|"
-           r"Hong Kong|Singapore|Johannesburg|Frankfurt|Swiss|Bombay|TSX Venture)(?: Stock| Securities)? Exchange)")
-_US = r"(?:NYSE|New York Stock Exchange|Nasdaq(?![- ]?(?:100|Composite))|Cboe)"
-#: One exchange, or several that share what follows: "TSX and NYSE".
-_EXCHANGES = re.compile(rf"(?i)\b(?:{_ABROAD}|{_US})\b(?:\s?(?:,|/|&|and)\s?(?:the )?(?:{_ABROAD}|{_US})\b)*")
-_ABROAD_ONLY = re.compile(rf"(?i)\b{_ABROAD}\b")
+#: Markets abroad by name. A name that is not here is still seen when it stands right before the ticker: "(SIX: ROG)".
+_ABROAD = re.compile(
+    r"\b(?:(?i:Nasdaq) (?:Stockholm|Helsinki|Copenhagen|Iceland|Nordic|Baltic|Dubai|First North)|(?i:Cboe) (?:Canada|Europe|Australia)|TSX|TSXV|"
+    r"CSE|LSE|AIM|ASX|HKEX|SEHK|NSE|BSE|SGX|JSE|KRX|TSE|Euronext|Xetra|(?:Toronto|London|Canadian|Australian|Tokyo|Korea|Hong Kong|"
+    r"Singapore|Johannesburg|Frankfurt|Swiss|Bombay|TSX Venture)(?: Stock| Securities)? Exchange)\b")
+_US = r"(?i:\b(?:NYSE|New York Stock Exchange|Nasdaq|Cboe|AMEX|BATS|OTC|US)(?:[ -]?(?:American|Arca|MKT|BZX|GS|GM|CM|QB|QX|Pink|Global|Select|Capital|Stock|Markets?|Exchange))*)"
+_QUOTE = r"\s?[\"'\u201c\u2018]?$"
+#: A US exchange that is attached to the ticker after it: "NYSE: ", "NYSE and TSX: ", "on the NYSE under the symbol ".
+_US_BEFORE = re.compile(rf"{_US}(?:\s?(?:,|/|&|and)\s?(?:the )?[A-Z]{{2,5}})*\s?:{_QUOTE}|{_US},? (?:under|with) the (?:ticker )?(?:symbol|ticker):?{_QUOTE}")
+_OTHER_BEFORE = re.compile(rf"\b(?!SYMBOL|TICKER)[A-Z]{{2,6}}\s?:{_QUOTE}")
 #: A day, or the last three, this far below the middle day is what a reverse split does to a count of shares.
 DROP = 2.5
 
@@ -89,15 +92,13 @@ def look(conn: Any, instrument: str, *, ticker: bool, coin: bool, cutoff: dateti
 def _listed(instrument: str, words: str) -> str:
     """Where the source says this ticker trades: "us", "abroad", or nothing when it does not say.
 
-    A company can have one ticker at home and another in New York, so only the exchange right before this ticker counts.
+    Only an exchange attached to the ticker makes it American: a company can have another ticker at home, and a closing
+    trust names the exchange its own shares leave.
     """
-    places = set()
-    for m in re.finditer(rf"(?<![\w.]){re.escape(instrument)}(?!\w)", words):
-        before = words[max(0, m.start() - 60):m.start()]
-        named = list(_EXCHANGES.finditer(before))
-        if named and not re.search(r"[().;]", before[named[-1].end():]):  # a bracket or a full stop ends what it speaks of
-            places.add("us" if re.search(rf"(?i){_US}", _ABROAD_ONLY.sub("", named[-1][0])) else "abroad")
-    return "us" if "us" in places else "abroad" if places else ""
+    before = [words[max(0, m.start() - 80):m.start()] for m in re.finditer(re.escape(instrument) + r"(?!\w)", words)]
+    if any(_US_BEFORE.search(b) for b in before):
+        return "us"
+    return "abroad" if _ABROAD.search(words) or any(_OTHER_BEFORE.search(b) for b in before) else ""
 
 
 def _days(conn: Any, series_id: str, source: str, cutoff: datetime, whole_from: timedelta) -> dict[date, observations.Observation]:
