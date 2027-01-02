@@ -76,6 +76,8 @@ class Source:
 
 
 _HIDDEN = re.compile(r"<(script|style|ix:header)\b", re.I)
+#: Tags that a browser draws inside a line: no space where one stands.
+_INLINE = re.compile(r"</?(?:a|abbr|b|big|em|font|i|ins|s|small|span|strong|sub|sup|u|ix:(?:nonnumeric|nonfraction|continuation))\b", re.I)
 _CLOSES = {t: re.compile(rf"</{t}\s*>", re.I) for t in ("script", "style", "ix:header")}
 
 
@@ -94,6 +96,8 @@ def plain_text(raw: bytes) -> str:
             pos = a
             break
         pos = b + 1
+        if not _INLINE.match(t, a):
+            out.append(" ")
         tag = _HIDDEN.match(t, a)
         name = tag.group(1).lower() if tag else None
         if name and name not in unclosed:
@@ -103,7 +107,19 @@ def plain_text(raw: bytes) -> str:
             else:
                 unclosed.add(name)
     out.append(t[pos:])
-    return re.sub(r"\s+", " ", html.unescape(" ".join(out))).strip()
+    return _words("".join(out))
+
+
+_PLAIN = {ord(c): None for c in "\u00ad\u200b\u200c\u200d\u2060\ufeff\u00ae\u2122\u2120"} | {0x2010: "-", 0x2011: "-"}
+
+
+def _words(t: str) -> str:
+    """Entities read, invisible and trade-mark characters out, one kind of hyphen, whitespace folded.
+
+    An entity with an absurdly long number, which Python refuses, is dropped.
+    """
+    t = html.unescape(re.sub(r"&#[xX]?[0-9a-fA-F]{9,};?", " ", t)).translate(_PLAIN)
+    return re.sub(r"\s+", " ", t).strip()
 
 
 def safe_url(url: Any) -> str:
@@ -188,15 +204,17 @@ def filings(rows: Iterable[Any], raw_dir: Path, seen: Container[str] = ()) -> tu
         if r.body_sha256 not in {hashlib.sha256(header + x + doc).hexdigest() for x in (b"", sgml)}:
             counts["hash_mismatch"] += 1
             continue
-        body = plain_text(doc)
-        found = kinds_in(body)
+        try:
+            body = plain_text(doc)
+            found = kinds_in(body)
+            words = excerpt(body, found) if found else ""
+        except Exception:  # noqa: BLE001 - one odd document must not hide the others
+            counts["no_text"] += 1
+            continue
         if not found:
             counts["no_match"] += 1
             continue
-        out.append(Source(
-            ref=ref, kind="8-K", known_at=r.stored_at, url=safe_url(r.source_url),
-            text=excerpt(body, found), flags=found,
-        ))
+        out.append(Source(ref=ref, kind="8-K", known_at=r.stored_at, url=safe_url(r.source_url), text=words, flags=found))
     return out, counts
 
 
@@ -220,24 +238,23 @@ _NEWS = text(
 
 def news(conn: Any, since: datetime, cutoff: datetime) -> tuple[list[Source], dict[str, int]]:
     """Headlines about index changes, buybacks, tenders, margin selling and spin-offs, newest first."""
-    out: list[Source] = []
     counts = {"headlines": 0}
-    seen: set[str] = set()
+    first: dict[str, Source] = {}
     for r in conn.execute(_NEWS, {"since": since, "cutoff": cutoff}):
         if r.created_at > cutoff:
             continue
         counts["headlines"] += 1
         title = re.sub(r"\s+", " ", r.title or "").strip()
         found = kinds_in(title, NEWS_KINDS)
-        if not found or title.lower() in seen:
+        if not found:
             continue
-        seen.add(title.lower())
         body = f"{title}. {re.sub(r'<[^>]{0,2000}>', ' ', r.summary or '')}"
-        body = re.sub(r"\s+", " ", html.unescape(body)).strip()[:MAX_EXCERPT]
-        digest = hashlib.sha256(body.encode()).hexdigest()
-        out.append(Source(ref=f"news_articles:{r.id}:{digest}", kind="news", known_at=r.created_at, url=safe_url(r.url),
-                          text=body, flags=found))
-    return out, counts
+        body = _words(body)[:MAX_EXCERPT]
+        digest = hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()
+        # Rows come newest first, so the copy that stays is the one GRID had first, whatever is printed later.
+        first[title.lower()] = Source(ref=f"news_articles:{r.id}:{digest}", kind="news", known_at=r.created_at,
+                                      url=safe_url(r.url), text=body, flags=found)
+    return list(first.values()), counts
 
 
 def crypto(conn: Any, coins: Iterable[str], cutoff: datetime) -> tuple[list[Source], dict[str, int]]:

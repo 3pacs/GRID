@@ -39,6 +39,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -71,20 +72,22 @@ MAX_TRIES = 3
 PAUSE_AFTER = 20
 DUPLICATE_DAYS = 30
 PENDING_DAYS = 7
+#: Tickers that are also words, which a filing may print in capitals in a heading.
+TICKER_WORDS = frozenset("""a all an and any are be by can co for go has he it its key new no now of on one or our out so the to
+up we well you""".split())
 MAX_EVENTS = 3
 #: Calls without an answer after which a run stops asking that model.
 MAX_BROKEN = 2
 MAX_ANSWER = 400_000
 #: Words that name no instrument on their own.
-GENERIC = frozenset("""a an and any b c class common company convertible corporation debentures depositary etf fund its notes of
-ordinary outstanding par preferred security securities senior series share shares stock the trust units value warrants
-""".split())
+GENERIC = frozenset("""a all an and any b c certain class common company convertible corporation debentures depositary each etf fund
+issuer its no notes of ordinary our outstanding par parent per preferred registrant s security securities senior series
+share shares stock such the trust units value voting warrants""".split())
 #: A finding that closes its trade: it was tested and did not hold.
 CLOSED_VERDICTS = frozenset({"NOT_CONFIRMED", "FAILED_BAR"})
 #: UTC weekday hours in which Opus is left to the trader and the afternoon pick, which share its call limit. No call
-#: starts within OPUS_LEAD of them: a call that times out holds every caller back for a while afterwards.
+#: starts that could still hold them back then, if it timed out: see :func:`opus_is_busy`.
 OPUS_BUSY = ((13, 0), (21, 45))
-OPUS_LEAD = timedelta(minutes=45)
 
 LEVER_KEYS = ("forced_party", "forced_incentive", "other_side", "other_incentive", "state_effect")
 
@@ -100,6 +103,7 @@ class Ledger:
 
     path: Path
     rows: list[dict[str, Any]] = field(default_factory=list)
+    _held: list[str] | None = None
 
     @classmethod
     def open(cls, path: Path) -> Ledger:
@@ -120,25 +124,39 @@ class Ledger:
 
     def add(self, type_: str, at: datetime, **row: Any) -> dict[str, Any]:
         full = {"schema": SCHEMA, "type": type_, "at": at.astimezone(UTC).isoformat(), **row}
-        with open(self.path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(full, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
+        line = json.dumps(full, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
         self.rows.append(full)
+        if self._held is None:
+            self._write(line)
+        else:
+            self._held.append(line)
         return full
+
+    def _write(self, text: str) -> None:
+        with open(self.path, "ab", buffering=0) as fh:
+            fh.write(text.encode("utf-8"))
+            os.fsync(fh.fileno())
+
+    @contextlib.contextmanager
+    def together(self) -> Iterator[None]:
+        """Rows that belong to one answer go to disk in one write, so that a stop leaves all of them or none."""
+        self._held = []
+        try:
+            yield
+            self._write("".join(self._held))
+        finally:
+            self._held = None
 
     def of(self, type_: str) -> list[dict[str, Any]]:
         return [r for r in self.rows if r["type"] == type_]
 
     def done_refs(self) -> set[str]:
-        """Sources that were read, or that were answered uselessly too often to try again."""
-        fails = Counter(r["ref"] for r in self.of("source") if r["result"] == "failed")
-        return {r["ref"] for r in self.of("source") if r["result"] == "read"} | {
-            ref for ref, n in fails.items() if n >= MAX_TRIES}
+        """Sources that were read, or given up."""
+        return {r["ref"] for r in self.of("source")}
 
-    def troubled_refs(self) -> set[str]:
-        """Sources that were in a call that went wrong, for whatever reason."""
-        return {r["ref"] for r in self.of("source") if r["result"] != "read"}
+    def unanswered(self, stage: str) -> Counter[str]:
+        """How often each source or idea was in a call that got no answer."""
+        return Counter(x for r in self.of("no_answer") if r["stage"] == stage for x in r["items"])
 
     def verdicts(self) -> dict[str, dict[str, Any]]:
         return {r["event_id"]: r for r in self.of("verdict")}
@@ -177,23 +195,52 @@ class Ledger:
 
 
 def _fold(s: str) -> str:
-    for a, b in (("\u2018", "'"), ("\u2019", "'"), ("\u201c", '"'), ("\u201d", '"'), ("\u2013", "-"), ("\u2014", "-"),
+    for a, b in (("\u2010", "-"), ("\u2011", "-"), ("\u200b", ""), ("\u00ad", ""), ("\u00ae", ""), ("\u2122", ""), ("\u2018", "'"), ("\u2019", "'"), ("\u201c", '"'), ("\u201d", '"'), ("\u2013", "-"), ("\u2014", "-"),
                  ("\u00a0", " ")):
         s = s.replace(a, b)
     return re.sub(r"\s+", " ", s).strip().casefold()
 
 
-_SCALE = r"(?:thousand|million|billion|trillion|percent|%)"
+_UNITS = {"k": 3, "thousand": 3, "m": 6, "mm": 6, "mn": 6, "million": 6, "b": 9, "bn": 9, "billion": 9, "tn": 12, "trillion": 12}
+_SCALE = r"(?:thousand|million|billion|trillion|mm|mn|bn|tn|[kmb]|percent|per cent|%)(?!\w)"
+_MONTH = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 
 
 def _numbers(s: str) -> set[str]:
-    """Every figure with the word that scales it: $250 million and $250 billion are not the same number."""
-    return {f"{n.replace(',', '')} {unit.replace('%', 'percent')}".strip()
-            for n, unit in re.findall(rf"(\d[\d,]*(?:\.\d+)?)\s*({_SCALE})?", _fold(s))}
+    """Every figure by its value, and every day of a month: $1.0 billion is $1,000,000,000 and not $1.0 million."""
+    s, out = _fold(s), set()
+    for n, unit in re.findall(rf"(\d[\d,]*(?:\.\d+)?)(?:[\s-]*({_SCALE}))?", s):
+        value = Decimal(n.replace(",", "")).scaleb(_UNITS.get(unit, 0)).normalize()
+        out.add(f"{value:f}{'%' if unit in ('%', 'percent', 'per cent') else ''}")
+    for month, day in re.findall(rf"\b{_MONTH}\s+(\d{{1,2}})(?!\d)", s):
+        out.add(f"{month} {int(day)}")
+    for day, month in re.findall(rf"(?<!\d)(\d{{1,2}})\s+{_MONTH}(?!\w)", s):
+        out.add(f"{month} {int(day)}")
+    return out
+
+
+def _whole(text_: str) -> str:
+    """The text without the two words on each side of a cut: half a figure or date there is not one the source gives."""
+    return re.sub(r"(?:\S+\s+){0,2}\[\.\.\.\](?:\s+\S+){0,2}", " | ", text_)
+
+
+def _is_ticker(value: str) -> bool:
+    return re.fullmatch(r"[A-Z]{1,5}(?:[.-][A-Z])?", value) is not None
 
 
 def _names_it(value: str) -> bool:
-    return any(w not in GENERIC for w in re.findall(r"\w+", value.casefold()))
+    return any(w not in GENERIC and not w.isdigit() for w in re.findall(r"\w+", value.casefold()))
+
+
+def _in_text(instrument: str, text_: str) -> bool:
+    """A name is there in any case. A ticker must be there in capitals, and one that is also a word, or a letter as in
+    "Class C", must stand where tickers stand."""
+    if not _is_ticker(instrument):
+        return re.search(rf"(?<!\w){re.escape(_fold(instrument))}(?!\w)", _fold(text_)) is not None
+    there = [m.start() for m in re.finditer(rf"(?<!\w){re.escape(instrument)}(?!\w)", text_)]
+    if len(instrument) > 1 and instrument.casefold() not in TICKER_WORDS:
+        return bool(there)
+    return any(re.search(r"(?i)nyse|nasdaq|cboe|symbol|ticker", text_[max(0, i - 120):i]) for i in there)
 
 
 def _unprintable(s: str) -> bool:
@@ -256,11 +303,11 @@ def event_problem(e: Any, source: src.Source) -> str:
     # Word-for-word, within one passage: a quote that runs over a cut is two quotes.
     if len(e["quote"].strip()) < 20 or _fold(e["quote"]) not in body or "[...]" in e["quote"]:
         return "the quote is not in the text"
-    if not re.search(rf"(?<!\w){re.escape(_fold(e['instrument']))}(?!\w)", body):
+    if not _in_text(e["instrument"], _whole(source.text)):
         return "the instrument is not in the text"
-    if not _names_it(e["instrument"]):
+    if not _is_ticker(e["instrument"]) and not _names_it(e["instrument"]):
         return "the instrument names no security"
-    if _numbers(e["what"]) - _numbers(source.text):
+    if _numbers(e["what"]) - _numbers(_whole(source.text)):
         return "a number in what is not in the text"
     return ""
 
@@ -273,8 +320,8 @@ def as_written(value: str | None, source: src.Source) -> str | None:
     v = _fold(value or "")
     if not v or _unprintable(value or ""):
         return None
-    whole = rf"(?<![\w.,]){re.escape(v)}(?!\w|[.,]\d{f'|[ ]?{_SCALE}' if v[-1].isdigit() else ''})"
-    return value if re.search(whole, _fold(source.text)) else None
+    whole = rf"(?<![\w.,]){re.escape(v)}(?!\w|[.,]\d{f'|[ -]*{_SCALE}' if v[-1].isdigit() else ''})"
+    return value if re.search(whole, _fold(_whole(source.text))) else None
 
 
 # ---------------------------------------------------------------- prompts
@@ -387,6 +434,17 @@ and, only when keep is true:
 # ---------------------------------------------------------------- the run
 
 
+def in_batches(items: list[Any], key: Callable[[Any], str], troubles: Counter[str], size: int) -> list[list[Any]]:
+    """``size`` at a time, in order. What was in a call without an answer goes later, and in ever smaller groups,
+    so that one bad item soon stands alone and the others get through."""
+    out = []
+    for t in sorted({troubles[key(x)] for x in items}):
+        same = [x for x in items if troubles[key(x)] == t]
+        n = max(1, min(size, len(same)) >> t)
+        out += [same[i:i + n] for i in range(0, len(same), n)]
+    return out
+
+
 def _trade(e: dict[str, Any]) -> tuple[str, str, str]:
     return _fold(e["instrument"]), e["side"], e["kind"]
 
@@ -400,38 +458,57 @@ class Night:
     run_id: str
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     notes: list[str] = field(default_factory=list)
+    _answered: set[str] = field(default_factory=set)
+    _broken: Counter[str] = field(default_factory=Counter)
+
+    def _call(self, stage: str, agent: str, role: str, prompt: str, items: list[str],
+              parse: Callable[[dict[str, Any]], Any]) -> tuple[Any, str, bool]:
+        """One call: what ``parse`` made of the answer or None, why there is nothing, and whether to stop for tonight.
+
+        No answer says nothing about the items: the model may be down. Only when the same model answered this call, if
+        uselessly, or another one in this run is the row ``blamed``, and :meth:`_given_up` counts those of an item that
+        was sent alone.
+        """
+        res = self.ask(agent, prompt, task=f"night-{stage}", role=role)
+        why = res.reason or res.status
+        if res.status == "ok":
+            self._answered.add(agent)
+            got = json_object(res.text)
+            parsed = parse(got) if got else None
+            if parsed is not None:
+                return parsed, "", False
+            why = "no usable answer"
+        elif res.status in ("skipped", "limited"):
+            return None, why, True
+        self._broken[agent] += 1
+        self.ledger.add("no_answer", self.clock(), run=self.run_id, stage=stage, items=items, reason=why,
+                        blamed=agent in self._answered)
+        return None, why, res.status == "timeout" or self._broken[agent] >= MAX_BROKEN
+
+    def _given_up(self, stage: str, item: str) -> bool:
+        return sum(r["blamed"] and r["items"] == [item] for r in self.ledger.of("no_answer") if r["stage"] == stage) >= MAX_TRIES
 
     def read(self, sources: list[src.Source]) -> None:
-        for s in (s for s in sources if s.event is not None):
-            self._event(s, s.event or {})
-            self._source(s, "read", 1)
-        # A source that was in a call that went wrong goes last and alone, so that it cannot take others with it.
-        alone = self.ledger.troubled_refs()
-        todo = [s for s in sources if s.event is None and s.ref not in alone]
-        batches = [todo[i:i + BATCH] for i in range(0, len(todo), BATCH)]
-        batches += [[s] for s in sources if s.event is None and s.ref in alone]
-        broken = 0
+        with self.ledger.together():
+            for s in (s for s in sources if s.event is not None):
+                self._event(s, s.event or {})
+                self._source(s, "read", 1)
+        batches = in_batches([s for s in sources if s.event is None], lambda s: s.ref, self.ledger.unanswered("read"), BATCH)
         for i, batch in enumerate(batches):
-            res = self.ask("gemini", read_prompt(batch), task="night-read", role=runner.RUNNER)
-            if res.status != "ok" and res.status != "skipped":  # no answer: nothing is known about these sources
-                broken += 1
-                for s in batch:
-                    self._source(s, "no_answer", 0, reason=res.reason)
-            if res.status in ("skipped", "limited", "timeout") or broken >= MAX_BROKEN:
-                left = sum(len(b) for b in batches[i:])
-                self.notes.append(f"{left} sources were not read: Gemini, {res.reason or res.status}")
-                return
-            if res.status != "ok":
-                self.notes.append(f"{len(batch)} sources got no answer: Gemini, {res.reason or res.status}")
+            events, why, stop = self._call(
+                "read", "gemini", runner.RUNNER, read_prompt(batch), [s.ref for s in batch],
+                lambda got: got["events"] if isinstance(got.get("events"), list) else None)
+            if events is not None:
+                with self.ledger.together():
+                    self._read_answer(batch, events)
                 continue
-            self._read_answer(batch, json_object(res.text))
+            if self._given_up("read", batch[0].ref):
+                self._source(batch[0], "given_up", 0, reason=why)
+            self.notes.append(f"{sum(map(len, batches[i:])) if stop else len(batch)} sources were not read: Gemini, {why}")
+            if stop:
+                return
 
-    def _read_answer(self, batch: list[src.Source], got: dict[str, Any] | None) -> None:
-        events = got.get("events") if got else None
-        if not isinstance(events, list):
-            for s in batch:
-                self._source(s, "failed", 0, reason="no usable answer")
-            return
+    def _read_answer(self, batch: list[src.Source], events: list[Any]) -> None:
         room = MAX_EVENTS * len(batch)
         if len(events) > room:
             self._dropped(f"{len(events) - room} events over the limit", len(events) - room)
@@ -469,45 +546,56 @@ class Night:
         self.ledger.add("event", self.clock(), run=self.run_id, event_id=event_id, ref=s.ref, url=s.url,
                         source_kind=s.kind, known_at=s.known_at.astimezone(UTC).isoformat(), **keep)
 
-    def settle(self) -> None:
+    def settle(self) -> list[dict[str, Any]]:
         """Close what code can close: ideas that waited too long, repeats, and trades that were tested and failed.
 
-        It reads only the ledger, so a run that stopped between two rows is put right by the next one.
+        Returns what is ready for the next step. A repeat of an idea that is still open waits for it, because that one
+        may never be judged. It reads only the ledger, so a run that stopped between two rows is put right by the next.
         """
         now, looked = self.clock(), {r["event_id"]: r for r in self.ledger.of("lookup")}
         for e in self.ledger.pending():
             if datetime.fromisoformat(e["at"]) <= now - timedelta(days=PENDING_DAYS):
                 self._verdict(e["event_id"], "expired", f"no lookup or verdict came within {PENDING_DAYS} days")
-        done, events = self.ledger.verdicts(), self.ledger.of("event")
-        for e in self.ledger.pending():
-            first = next((r for r in events[:events.index(e)] if _trade(r) == _trade(e)
-                          and datetime.fromisoformat(r["at"]) > now - timedelta(days=DUPLICATE_DAYS)
-                          and done.get(r["event_id"], {}).get("result") not in ("duplicate", "invalid", "expired")), None)
-            failed = looked.get(e["event_id"], {}).get("failed")
-            if first:
-                self._verdict(e["event_id"], "duplicate", f"same trade as {first['event_id']}")
-            elif failed:
+        ready, done = [], self.ledger.verdicts()
+        before: dict[tuple[str, str, str], dict[str, Any]] = {}  # the idea that stands for a trade
+        for e in self.ledger.of("event"):
+            mine, first = done.get(e["event_id"], {}).get("result"), before.get(_trade(e))
+            if first and datetime.fromisoformat(first["at"]) <= datetime.fromisoformat(e["at"]) - timedelta(days=DUPLICATE_DAYS):
+                first = None
+            if mine is None and first is None and (failed := looked.get(e["event_id"], {}).get("failed")):
                 self._verdict(e["event_id"], "tested", f"tested before and failed: {failed}")
+                done, mine = self.ledger.verdicts(), "tested"
+            if mine is None and first and first["event_id"] in done:
+                self._verdict(e["event_id"], "duplicate", f"same trade as {first['event_id']}")
+            elif mine is None and first is None:
+                ready.append(e)
+            if first is None and mine not in ("duplicate", "invalid", "expired"):
+                before[_trade(e)] = e
+        return ready
 
     def _verdict(self, event_id: str, result: str, reason: str, **more: Any) -> None:
         self.ledger.add("verdict", self.clock(), run=self.run_id, event_id=event_id, result=result, reason=reason[:600],
                         **more)
 
     def look_up(self, findings: list[dict[str, Any]]) -> None:
-        self.settle()
         looked = {r["event_id"] for r in self.ledger.of("lookup")}
-        todo = [e for e in self.ledger.pending() if e["event_id"] not in looked]
+        todo = [e for e in self.settle() if e["event_id"] not in looked]
         if todo and not findings:
             self.notes.append("nothing was looked up: the findings list could not be read")
             return
         by_id = {str(f["finding_id"]): f for f in findings}
-        for i in range(0, len(todo), LOOKUP_BATCH):
-            batch = todo[i:i + LOOKUP_BATCH]
-            res = self.ask("haiku", lookup_prompt(batch, findings), task="night-lookup", role=runner.RUNNER)
-            if res.status != "ok":
-                self.notes.append(f"{len(todo) - i} ideas were not looked up: Haiku, {res.reason or res.status}")
-                break
-            said = by_number((json_object(res.text) or {}).get("ideas"), "idea", lambda x: isinstance(x.get("same"), list))
+        batches = in_batches(todo, lambda e: e["event_id"], self.ledger.unanswered("lookup"), LOOKUP_BATCH)
+        for i, batch in enumerate(batches):
+            said, why, stop = self._call(
+                "lookup", "haiku", runner.RUNNER, lookup_prompt(batch, findings), [e["event_id"] for e in batch],
+                lambda got: by_number(got.get("ideas"), "idea", lambda x: isinstance(x.get("same"), list)) or None)
+            if said is None:
+                if self._given_up("lookup", batch[0]["event_id"]):
+                    self._verdict(batch[0]["event_id"], "invalid", "three calls about this idea alone got no answer")
+                self.notes.append(f"{sum(map(len, batches[i:])) if stop else len(batch)} ideas were not looked up: Haiku, {why}")
+                if stop:
+                    break
+                continue
             for n, e in enumerate(batch, 1):
                 ids = list(dict.fromkeys(str(x) for x in said[n]["same"])) if n in said else []
                 found = [by_id[x] for x in ids if x in by_id]
@@ -529,20 +617,23 @@ class Night:
     def judge(self) -> None:
         looked = {r["event_id"]: r for r in self.ledger.of("lookup")}
         missed = self.ledger.misses("judge")
-        todo = [e for e in self.ledger.pending() if e["event_id"] in looked]
+        todo = [e for e in self.settle() if e["event_id"] in looked]
         todo.sort(key=lambda e: e["known_at"], reverse=True)
         todo.sort(key=lambda e: missed[e["event_id"]])
         tried = Counter(r["kind"] for r in self.ledger.of("event"))
-        for call in range(MAX_JUDGE_CALLS):
-            batch = todo[call * JUDGE_BATCH:(call + 1) * JUDGE_BATCH]
-            if not batch:
-                return
-            res = self.ask("opus", judge_prompt(batch, looked, tried, self.clock()), task="night-judge",
-                           role=runner.REASONER)
-            if res.status != "ok":
-                self.notes.append(f"{len(todo) - call * JUDGE_BATCH} ideas were not judged: Opus, {res.reason or res.status}")
-                return
-            said = by_number((json_object(res.text) or {}).get("verdicts"), "idea", lambda x: isinstance(x.get("keep"), bool))
+        batches = in_batches(todo, lambda e: e["event_id"], self.ledger.unanswered("judge"), JUDGE_BATCH)
+        for i, batch in enumerate(batches[:MAX_JUDGE_CALLS]):
+            said, why, stop = self._call(
+                "judge", "opus", runner.REASONER, judge_prompt(batch, looked, tried, self.clock()),
+                [e["event_id"] for e in batch],
+                lambda got: by_number(got.get("verdicts"), "idea", lambda x: isinstance(x.get("keep"), bool)) or None)
+            if said is None:
+                if self._given_up("judge", batch[0]["event_id"]):
+                    self._verdict(batch[0]["event_id"], "invalid", "three calls about this idea alone got no answer")
+                self.notes.append(f"{sum(map(len, batches[i:])) if stop else len(batch)} ideas were not judged: Opus, {why}")
+                if stop:
+                    break
+                continue
             for n, e in enumerate(batch, 1):
                 if n in said:
                     self._judged(e, said[n], tried)
@@ -550,6 +641,7 @@ class Night:
                 self.ledger.add("missed", self.clock(), run=self.run_id, stage="judge", event_id=e["event_id"])
                 if self.ledger.misses("judge")[e["event_id"]] >= MAX_TRIES:
                     self._verdict(e["event_id"], "invalid", "no verdict after three tries")
+        self.settle()  # repeats of what was just judged
 
     def _judged(self, e: dict[str, Any], v: dict[str, Any], tried: Counter[str]) -> None:
         # Only the texts that were asked for are taken, so nothing else in an answer can reach the ledger.
@@ -616,6 +708,8 @@ def report(ledger: Ledger, run_id: str) -> str:
                 "price was checked and nothing was traded.", ""]
     elif n["rejected"] or n["tested"]:
         out += ["No idea was worth keeping.", ""]
+    elif verdicts:
+        out += ["No idea was kept. None was turned down on its merits either: see below.", ""]
     elif not start.get("paused"):
         out += ["No idea was judged." if waiting else "No new idea turned up in what was read." if sources["read"]
                 else "Nothing was read.", ""]
@@ -624,7 +718,7 @@ def report(ledger: Ledger, run_id: str) -> str:
     for i, r in enumerate(kept, 1):
         e, c = events[r["event_id"]], r["candidate"]
         out += [f"## {i}. {_clean(c['instrument'], 60)}: {c['direction']}, {_clean(c['horizon'], 120)}", "",
-                _clean(c["thesis"], 900), ""]
+                f"- The idea, in Opus's words: {_clean(c['thesis'], 900)}"]
         if _fold(c["instrument"]) != _fold(e["instrument"]):
             out += [f"- Check the instrument: the source says \"{_clean(e['instrument'], 60)}\", Opus says "
                     f"\"{_clean(c['instrument'], 60)}\""]
@@ -649,14 +743,24 @@ def report(ledger: Ledger, run_id: str) -> str:
     c = next((r["counts"] for r in mine if r["type"] == "gathered"), {})
     out += ["## Counts", "",
             f"- Looked at: {c.get('filings', 0)} filings, {c.get('headlines', 0)} headlines, {c.get('coins', 0)} coins.",
-            f"- Read: {sources['read']} sources; {sources['failed']} came back unusable; "
-            f"{sum(r['n'] for r in mine if r['type'] == 'dropped')} extracted trades dropped because the text did not "
-            "back them.",
+            f"- Read: {sources['read']} sources; "
+            f"{sum(r['n'] for r in mine if r['type'] == 'dropped')} extracted trades dropped because they failed "
+            "the check against the text.",
             f"- Ideas: {n['kept']} kept, {n['rejected']} rejected, {n['tested']} tested before, {n['duplicate']} repeats, "
             f"{n['invalid']} incomplete, {n['expired']} never judged in time."]
-    if len(runs) > 1:
-        out.append(f"- Ideas from {len(runs) - 1} earlier run{'s' if len(runs) > 2 else ''} are included, because that "
-                   "report was not delivered.")
+    for run in runs:
+        theirs = [r for r in ledger.rows if r.get("run") == run] if run != run_id else []
+        ideas = sum(r["type"] == "verdict" for r in theirs)
+        ended = next((r for r in theirs if r["type"] == "end"), None)
+        quiet = ended and not ended.get("broke") and not ended.get("notes") and not ideas
+        if theirs and not quiet:
+            broke = "" if ended and not ended.get("broke") else " That run did not finish."
+            above = f" Its {ideas} closed idea{'s are' if ideas > 1 else ' is'} included above." if ideas else ""
+            out.append(f"- The report of the run of {theirs[0]['at'][:16]} UTC may not have arrived."
+                       f"{above}{broke}")
+            out += [f"- From that run: {_clean(x, 300)}" for x in (ended or {}).get("notes") or []]
+    if sources["given_up"]:
+        out.append(f"- Given up: {sources['given_up']} sources that got no answer three times while others did.")
     for key, why in (("no_text", "have no readable text"), ("too_big", "are too big to read"),
                      ("hash_mismatch", "do not match their record")):
         if c.get(key):
@@ -670,10 +774,23 @@ def report(ledger: Ledger, run_id: str) -> str:
 # ---------------------------------------------------------------- command line
 
 
-def opus_is_busy(now: datetime) -> bool:
-    """Market hours, or so close before them that a slow call could still be in the way."""
-    return any(t.weekday() < 5 and OPUS_BUSY[0] <= (t.hour, t.minute) < OPUS_BUSY[1]
-               for t in (now.astimezone(UTC), now.astimezone(UTC) + OPUS_LEAD))
+def opus_is_busy(start: datetime, end: datetime | None = None) -> bool:
+    """Whether any moment from ``start`` to ``end`` is in market hours."""
+    a, b = start.astimezone(UTC), (end or start).astimezone(UTC)
+    for i in range((b.date() - a.date()).days + 1):
+        day = datetime.combine(a.date() + timedelta(days=i), datetime.min.time(), UTC)
+        opens, closes = (day + timedelta(hours=h, minutes=m) for h, m in OPUS_BUSY)
+        if day.weekday() < 5 and a < closes and b >= opens:
+            return True
+    return False
+
+
+def opus_free_at(data_dir: Path, now: float) -> float:
+    """When others could call Opus again if a call made now timed out, by the runner's own pacing rule."""
+    spec = runner.DEFAULT_SPECS["opus"]
+    end = now + spec.timeout_s
+    rows = runner.read_ledger(data_dir) + [{"agent": "opus", "status": "timeout", "ts": end, "call_id": "what-if"}]
+    return end + runner.pacing_wait(spec, rows, end)[0]
 
 
 def asker(data_dir: Path, *, stop_at: float, any_hour: bool = False, call: Ask = runner.run,
@@ -681,13 +798,15 @@ def asker(data_dir: Path, *, stop_at: float, any_hour: bool = False, call: Ask =
     """``runner.run`` that waits out a short pause between calls, and leaves Opus alone in market hours."""
     def ask(agent: str, prompt: str, *, task: str, role: str) -> runner.RunResult:
         while True:
-            if agent == "opus" and not any_hour and opus_is_busy(datetime.fromtimestamp(clock(), UTC)):
-                return runner.RunResult(agent, "skipped", "market hours belong to the trader and the afternoon pick")
+            if agent == "opus" and not any_hour and opus_is_busy(
+                    datetime.fromtimestamp(clock(), UTC), datetime.fromtimestamp(opus_free_at(data_dir, clock()), UTC)):
+                return runner.RunResult(agent, "skipped", "too close to market hours, which belong to the trader and "
+                                                          "the afternoon pick")
             if clock() >= stop_at:
                 return runner.RunResult(agent, "skipped", "the run is out of time")
             try:
                 res = call(agent, prompt, task=task, data_dir=data_dir, role=role)
-            except Exception as exc:  # noqa: BLE001 - counted as a failed call, so a bad prompt is retired, not repeated
+            except Exception as exc:  # noqa: BLE001 - a failed call like any other
                 return runner.RunResult(agent, "failed", f"call error {type(exc).__name__}")
             busy = res.reason.startswith("another process")
             if res.status != "skipped" or not (busy or res.reason.startswith("paced: min interval")):
@@ -769,9 +888,12 @@ def run_night(engine: Any, home: Path, raw_dir: Path, *, ask: Ask, days: float, 
     ledger = Ledger.open(home / "ledger.jsonl")
     cutoff = clock()
     run_id = cutoff.strftime("%Y%m%dT%H%M%SZ")
-    if ledger.paused():
+    if ledger.paused() or ledger.dry_streak() >= PAUSE_AFTER:  # the second: a run that stopped before it could pause
+        if not ledger.paused():
+            ledger.add("pause", cutoff, run=run_id, streak=ledger.dry_streak())
         why = f"{ledger.dry_streak()} ideas in a row were rejected or already tested. Restart it with the resume command."
         ledger.add("start", cutoff, run=run_id, cutoff=cutoff.isoformat(), paused=why)
+        Night(ledger, ask, run_id, clock).settle()
         ledger.add("end", clock(), run=run_id, notes=[], left=_left(ledger))
         return ledger, run_id
     ledger.add("start", cutoff, run=run_id, cutoff=cutoff.isoformat())
@@ -841,7 +963,7 @@ def main(argv: list[str] | None = None) -> int:
         runner.install_stop_handlers()
         ask = asker(a.data_dir, stop_at=time.time() + a.max_minutes * 60, any_hour=a.any_hour)
         ledger, run_id = run_night(get_engine(), home, a.raw_dir, ask=ask, days=a.days, max_sources=a.max_sources)
-        runs = ledger.unreported(run_id)
+        runs = ledger.unreported(run_id) if a.post else [run_id]  # a page on disk is not a report that arrived
         path = home / f"{run_id}.md"
         path.write_text(report(ledger, run_id), encoding="utf-8")
         print(path)

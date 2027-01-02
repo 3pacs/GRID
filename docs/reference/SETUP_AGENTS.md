@@ -168,22 +168,26 @@ python -m intelligence.setup_agents.night resume --data-dir <dir>     # after a 
 | step | who | what it may do | what code checks |
 |---|---|---|---|
 | sources | code | picks 8-Ks by keyword, index and buyback headlines, and coins whose funding is extreme against their own 90 days | GRID had the version by the cutoff; a filing's text hashes to its `body_sha256` |
-| read | Gemini | who trades, which side, what, how much, when, with a quote | the quote and the instrument are in the text word for word; every figure in Gemini's sentence is in the text with its million, billion or percent; a party, size or date that is not there word for word counts as not stated |
+| read | Gemini | who trades, which side, what, how much, when, with a quote | the quote and the instrument are in the text word for word; every figure and day of a month in Gemini's sentence is in the text, by value ("$1 billion" is "$1.0 billion", not "$1 million"), and half a figure at a cut does not count; a party, size or date that is not there word for word counts as not stated |
 | look up | Haiku | names recorded findings that tested the same trade | a closed `NOT_CONFIRMED` or `FAILED_BAR` stops the idea; an id that is not on the list counts as no answer, never as "nothing recorded" |
 | judge | Opus | is somebody forced, and is the trade still ahead | a kept idea must be a valid `setup-candidate/1` with all five lever fields; a ticker that is not the source's is pointed out |
 | report | code | short list, what was not kept and why, what was not read | |
 
 - **Ledger:** `<dir>/night/ledger.jsonl`, schema `setup-night/1`, append-only. Every source, event, lookup and verdict
-  is written as it happens. What code can decide (repeats, tested before, too old) it decides from the ledger alone, so
-  a run that stopped anywhere is put right by the next one. Reports sit beside it, one file per run.
-- **Nothing is lost quietly.** A model that does not answer costs no source and no idea a try; a useless answer does,
-  and three end it. A source that was in a call that went wrong is read last and alone. An idea waits up to 7 days and
-  is then closed in the report as never judged. Ideas from a run whose report was not delivered are in the next report.
-  A dead feed, a skipped agent, unread filings and anything left over are named.
+  is written as it happens. The rows of one answer go to disk together. What code can decide (repeats, tested before,
+  too old) it decides from the ledger alone, so a run that stopped anywhere is put right by the next one. Reports sit
+  beside it, one file per run.
+- **Nothing is lost quietly.** A model that is down costs no source and no idea a try; a useless answer does, and three
+  end it. What was in a call without an answer is sent again later in ever smaller groups, so a bad item soon stands
+  alone, and it is given up after three calls of its own on nights when the same model answered others. An idea waits
+  up to 7 days and is then closed in the report as never judged. Ideas from a run whose report was not delivered are in
+  the next report. A dead feed, a skipped agent, unread filings and anything left over are named.
 - **Pause:** after 20 ideas rejected or already tested since the last night that kept one, no model is called until
-  `resume`. Repeats do not count. 20 is a starting number.
-- **Opus's limit is shared** with the live trader and the afternoon pick, so no Opus call starts on weekdays from 12:15
-  to 21:45 UTC, and a run makes at most two.
+  `resume`. Repeats do not count. 20 is a starting number. Filings that arrive during a pause longer than `--days` are
+  never read.
+- **Opus's limit is shared** with the live trader and the afternoon pick, so no Opus call starts from 13:00 to 21:45
+  UTC on weekdays, or so close before that a timeout and the wait after it would reach into those hours. A run makes at
+  most two.
 - **Outside text is data.** It goes to a model between random markers, no model has tools, and the report strips links
   and markup from everything a model or a source wrote. A source's own link is shown only if it is a plain web address.
 - **Exit codes:** 0 done, 1 another run is going, 3 the report was not delivered (`--post` files it through

@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import json
 import math
+import re
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -132,7 +133,9 @@ def test_the_night_run_imports_nothing_that_trades_or_texts() -> None:
     ({"kind": "made_up"}, "kind"),
     ({"party": 7}, "party"),
     ({"instrument": "common stock"}, "names no security"),
-    ({"what": "Big Bank buys $250 billion of stock"}, "number in what"),
+    ({"what": "Big Bank buys $250 billion of stock"}, "number in what"), ({"what": "Big Bank buys $250bn"}, "number in what"),
+    ({"what": "Big Bank buys until January 31"}, "number in what"),
+    ({"instrument": "common stock, par value $0.01 per share"}, "instrument"), ({"instrument": "ON"}, "instrument"),
     ({"size": 250}, "size"),
 ])
 def test_an_event_the_text_does_not_back_is_dropped(tmp_path: Path, change: dict, why: str) -> None:
@@ -151,6 +154,45 @@ def test_a_size_or_date_that_is_not_in_the_text_counts_as_not_stated(tmp_path: P
         assert N.as_written(said, _source()) is None, said
     for said in ("$250 million", "March 31, 2027", "250 million", "Big  Bank"):
         assert N.as_written(said, _source()) == said
+
+
+@pytest.mark.parametrize(("text", "said", "ok"), [
+    ("repurchase $1.0 billion of stock", "$1 billion", True), ("repurchase $1.0 billion of stock", "$1.0 million", False),
+    ("repurchase 1,500,000 shares", "1.5 million shares", True), ("approximately 5% of", "5 percent", True),
+    ("approximately 5% of", "5 million", False), ("about $250M of", "$250 million", True), ("about $250M of", "$250B", False),
+    ("about $300-million of", "$300", False), ("about $300-million of", "$300 million", True),
+    ("on January 5, 2027", "January 5, 2027", True), ("on January 5, 2027", "5 January 2027", True),
+    ("on January 5, 2027", "January 2027, 5 May", False), ("on March 31, 2027", "March 3", False),
+])
+def test_figures_are_compared_by_value(text: str, said: str, ok: bool) -> None:
+    assert (N._numbers(said) <= N._numbers(text)) is ok
+
+
+@pytest.mark.parametrize(("text", "said", "ok"), [
+    ("Common Stock ON The Nasdaq Stock Market. We rely on it.", "ON", False), ("ON Semiconductor (Nasdaq: ON) said", "ON", True),
+    ("Class C common stock", "C", False), ("Citigroup (NYSE: C) will", "C", True), ("Ford (NYSE: F) will", "F", True),
+    ("Trading Symbol BRK.B New York", "BRK.B", True), ("we depend on it and IT spending", "IT", False),
+    ("NRG Energy, Inc. said", "NRG", True), ("the energy firm nrg", "NRG", False), ("Flex Ltd. said", "flex ltd.", True),
+])
+def test_a_ticker_must_stand_in_the_text_as_a_ticker(text: str, said: str, ok: bool) -> None:
+    assert N._in_text(said, text) is ok
+
+
+def test_words_that_every_filing_uses_name_no_security() -> None:
+    for said in ("the Company\u2019s common stock", "common stock, par value $0.01 per share", "Class A Ordinary Shares"):
+        assert not N._names_it(said), said
+    assert N._names_it("Acme common stock") and N._names_it("3M")
+
+
+def test_half_a_figure_at_a_cut_is_not_a_fact_of_the_source() -> None:
+    src = _source(text="ACME pays [...] 250 million to ACME and Big Bank for it all, until the date of March 3 [...] and then ACME ends [...]")
+    assert N.as_written("250 million", src) is None and N.as_written("March 3", src) is None
+    assert "number" in N.event_problem(_event(quote="Big Bank for it all, until", what="pays 250 million"), src)
+
+
+@pytest.mark.parametrize("said", ["5 million", "250", "million", "250,00"])
+def test_part_of_a_figure_is_not_as_written(said: str) -> None:
+    assert N.as_written(said, _source(text="ACME buys back 1.5 million shares for $250,000 or 2,250 notes")) in (None, "million")
 
 
 def test_a_party_the_text_does_not_name_is_not_named(tmp_path: Path) -> None:
@@ -245,7 +287,7 @@ def test_half_a_character_from_a_model_cannot_poison_later_runs(tmp_path: Path) 
 def test_a_junk_answer_is_an_unusable_answer(tmp_path: Path, answer: str) -> None:
     night = _night(tmp_path, Models(gemini=[answer]))
     night.read([_source()])
-    assert [r["result"] for r in night.ledger.of("source")] == ["failed"]
+    assert night.ledger.of("source") == [] and night.ledger.of("no_answer")[0]["reason"] == "no usable answer"
 
 
 def test_an_idea_answered_twice_or_by_true_is_not_answered() -> None:
@@ -268,13 +310,12 @@ def test_a_call_that_raises_is_a_failed_call(tmp_path: Path) -> None:
 # ---------------------------------------------------------------- nothing gets lost
 
 
-def test_a_useless_answer_is_tried_again_and_given_up_after_three(tmp_path: Path) -> None:
+def test_a_source_that_only_gets_useless_answers_is_given_up_after_three_of_its_own(tmp_path: Path) -> None:
     night = _night(tmp_path, Models(gemini=["sorry, no"]))
     for n in range(1, 4):
-        assert (_source().ref in night.ledger.done_refs()) is False
+        assert night.ledger.done_refs() == set()
         night.read([_source()])
-        assert len(night.ledger.of("source")) == n
-    assert _source().ref in night.ledger.done_refs()
+    assert [r["result"] for r in night.ledger.of("source")] == ["given_up"]
 
 
 @pytest.mark.parametrize("status", ["failed", "limited", "timeout"])
@@ -283,7 +324,7 @@ def test_an_outage_never_uses_up_a_source_or_an_idea(tmp_path: Path, status: str
     night = _night(tmp_path, Models(gemini=down, haiku=down, opus=down))
     for _ in range(5):
         night.read([_source(ref=str(i)) for i in range(30)])
-    assert night.ledger.done_refs() == set() and len(night.ask.calls) <= 10
+    assert night.ledger.done_refs() == set() and len(night.ask.calls) <= 10 and night.ledger.of("source") == []
     night.ask.answers["gemini"] = [json.dumps({"events": [_event()]})]
     night.read([_source()])
     for _ in range(5):
@@ -296,12 +337,54 @@ def test_an_outage_never_uses_up_a_source_or_an_idea(tmp_path: Path, status: str
     assert _results(night) == [] and any("not judged: Opus, down" in n for n in night.notes)
 
 
-def test_a_source_that_breaks_a_call_goes_last_and_alone(tmp_path: Path) -> None:
-    night = _night(tmp_path, Models(gemini=[R.RunResult("gemini", "timeout", "timeout"), {"events": []}]))
-    night.read([_source(ref=str(i)) for i in range(3)])
-    night.ask.calls.clear()
-    night.read([_source(ref=str(i)) for i in range(6)])
-    assert [p.count("\nSOURCE ") + p.startswith("SOURCE ") for _, _, p in night.ask.calls] == [3, 1, 1, 1]
+@pytest.mark.parametrize(("status", "calls"), [("limited", 1), ("timeout", 1), ("skipped", 1), ("failed", 2)])
+def test_it_stops_asking_a_model_that_is_down(tmp_path: Path, status: str, calls: int) -> None:
+    night = _night(tmp_path, Models(gemini=[R.RunResult("gemini", status, "down")]))
+    night.read([_source(ref=str(i)) for i in range(30)])
+    assert len(night.ask.calls) == calls
+
+
+class Poison(Models):
+    """Every call that holds the word ``poison`` gets no answer; the others are answered item by item."""
+
+    def __init__(self, status: str) -> None:
+        super().__init__()
+        self.status = status
+
+    def __call__(self, agent, prompt, *, task, role):
+        self.calls.append((agent, role, prompt))
+        if "poison" in prompt:
+            return R.RunResult(agent, "ok", "", "junk") if self.status == "junk" else R.RunResult(agent, self.status, "no answer")
+        n = len(re.findall(r"^(?:SOURCE|IDEA) \d+$", prompt, re.M))
+        said = {"gemini": {"events": []}, "haiku": {"ideas": [{"idea": i + 1, "same": []} for i in range(n)]},
+                "opus": {"verdicts": [{"idea": i + 1, "keep": False, "reason": "no"} for i in range(n)]}}[agent]
+        return R.RunResult(agent, "ok", "", json.dumps(said))
+
+
+@pytest.mark.parametrize("status", ["failed", "timeout", "junk"])
+def test_one_bad_source_ends_up_alone_and_is_given_up_while_the_others_are_read(tmp_path: Path, status: str) -> None:
+    night = _night(tmp_path, Poison(status))
+    sources = [_source(ref=str(i), text=BODY + (" poison" if i == 1 else "")) for i in range(8)]
+    for day in range(12):
+        night = N.Night(night.ledger, night.ask, f"d{day}", lambda: NOW)
+        fresh = [_source(ref=f"new{day}")]  # something else to read, so an outage can be told from a bad source
+        night.read([s for s in sources + fresh if s.ref not in night.ledger.done_refs()])
+        if day == 3:
+            assert {str(i) for i in range(8)} - night.ledger.done_refs() == {"1"}
+    assert [r["ref"] for r in night.ledger.of("source") if r["result"] == "given_up"] == ["1"]
+
+
+@pytest.mark.parametrize("status", ["failed", "timeout", "junk"])
+def test_one_bad_idea_does_not_hold_up_the_others(tmp_path: Path, status: str) -> None:
+    night = _night(tmp_path, Poison(status))
+    for i in range(12):
+        night.ledger.add("event", NOW, run="r1", event_id=str(i), known_at=NOW.isoformat(), source_kind="8-K",
+                         **{**_event(instrument=f"T{i}", what="poison" if i == 1 else "x"), "source": None})
+    for day in range(5):
+        night = N.Night(night.ledger, night.ask, f"d{day}", lambda d=day: NOW + timedelta(days=d))
+        night.look_up(FINDINGS)
+        night.judge()
+    assert {r["event_id"] for r in night.ledger.of("verdict")} >= {str(i) for i in range(12)} - {"1"}
 
 
 def test_a_call_that_was_never_made_is_not_a_failed_read(tmp_path: Path) -> None:
@@ -380,6 +463,36 @@ def test_the_same_trade_from_a_second_filing_is_a_repeat(tmp_path: Path) -> None
     assert _results(night) == ["kept", "duplicate"]
 
 
+def test_a_repeat_waits_for_the_first_and_takes_its_place_if_nobody_judges_it(tmp_path: Path) -> None:
+    night = _full(tmp_path, opus=[R.RunResult("opus", "limited", "cap"), {"verdicts": [_keep()]}])
+    night.clock = lambda: NOW + timedelta(days=3)
+    night.read([_source(ref="d1_edgar_filings:b:2")])
+    night.look_up(FINDINGS)
+    assert _results(night) == [] and len(night.ledger.pending()) == 2 and len(night.ledger.of("lookup")) == 1
+    night.clock = lambda: NOW + timedelta(days=N.PENDING_DAYS)
+    night.look_up(FINDINGS)
+    night.judge()
+    assert _results(night) == ["expired", "kept"]
+
+
+def test_a_repeat_of_an_idea_judged_the_same_night_is_closed_that_night(tmp_path: Path) -> None:
+    night = _night(tmp_path, Models(gemini=[{"events": [_event(), _event(source=2)]}], haiku=[{"ideas": [{"idea": 1, "same": []}]}],
+                                    opus=[{"verdicts": [_keep()]}]))
+    night.read([_source(), _source(ref="other")])
+    night.look_up(FINDINGS)
+    night.judge()
+    assert _results(night) == ["kept", "duplicate"] and night.ledger.pending() == []
+
+
+@pytest.mark.parametrize("closed", ["invalid", "expired", "duplicate"])
+def test_an_idea_closed_without_a_judgement_does_not_block_the_next(tmp_path: Path, closed: str) -> None:
+    night = _night(tmp_path, Models(gemini=[{"events": [_event()]}]))
+    night.read([_source()])
+    night._verdict(night.ledger.of("event")[0]["event_id"], closed, "x")
+    night.read([_source(ref="d1_edgar_filings:b:2")])
+    assert len(night.settle()) == 1
+
+
 def test_a_repeat_after_a_month_is_a_new_idea(tmp_path: Path) -> None:
     night = _full(tmp_path)
     night.clock = lambda: NOW + timedelta(days=31)
@@ -448,9 +561,10 @@ def test_it_pauses_after_twenty_dry_ideas_and_starts_again_on_resume(tmp_path: P
     models = Models(gemini=["{}"])
     led, _ = _run(tmp_path, monkeypatch, models)
     assert not led.paused()
-    _dry(led, 1, "tested")
-    led, run = _run(tmp_path, monkeypatch, models, now=NOW + timedelta(days=1))
+    models = Models(gemini=[{"events": [_event()]}], haiku=[{"ideas": [{"idea": 1, "same": ["f-closed"]}]}])
+    led, run = _run(tmp_path, monkeypatch, models, [_source()], now=NOW + timedelta(days=1))
     assert led.paused() and "Paused from now on: 20 ideas" in led.of("end")[-1]["notes"][0]
+    models = Models(gemini=["{}"])
     monkeypatch.undo()
     monkeypatch.setattr(N, "gather", lambda *a, **k: pytest.fail("a paused run read its sources"))
     led, run = N.run_night(None, tmp_path, tmp_path, ask=models, days=7, max_sources=9, clock=lambda: NOW + timedelta(days=2))
@@ -477,10 +591,10 @@ def test_an_idea_kept_by_a_run_that_was_never_reported_is_in_the_next_report(tmp
     led = _full(tmp_path).ledger
     led, run = _run(tmp_path, monkeypatch, Models(gemini=["{}"]), now=NOW + timedelta(days=1))
     page = N.report(led, run)
-    assert "1 idea kept" in page and "1 earlier run are included" in page
+    assert "1 idea kept" in page and "Its 1 closed idea is included above." in page
     led.add("reported", NOW, run=run, runs=led.unreported(run))
     led, run = _run(tmp_path, monkeypatch, Models(gemini=["{}"]), now=NOW + timedelta(days=2))
-    assert "kept. These" not in N.report(led, run) and "earlier run" not in N.report(led, run)
+    assert "kept. These" not in N.report(led, run) and "may not have arrived" not in N.report(led, run)
 
 
 @pytest.mark.parametrize(("answers", "says"), [
@@ -508,6 +622,80 @@ def test_a_run_that_breaks_off_still_reports_what_it_kept(tmp_path: Path, monkey
     monkeypatch.setattr(N.runner, "install_stop_handlers", lambda: None)
     monkeypatch.setattr(N, "asker", lambda *a, **k: Models(gemini=["{}"]))
     assert N.main(["run", "--data-dir", str(tmp_path / "x"), "--raw-dir", str(tmp_path)]) == 4
+
+
+def test_a_quiet_run_that_was_never_reported_is_not_mentioned(tmp_path: Path, monkeypatch) -> None:
+    for day in range(3):
+        led, run = _run(tmp_path, monkeypatch, Models(gemini=["{}"]), now=NOW + timedelta(days=day))
+    assert "may not have arrived" not in N.report(led, run)
+
+
+def test_the_notes_of_a_run_that_was_never_reported_are_in_the_next_report(tmp_path: Path, monkeypatch) -> None:
+    led, _ = _run(tmp_path, monkeypatch, Models(gemini=[R.RunResult("gemini", "skipped", "kill switch STOP")]), [_source()])
+    led, run = _run(tmp_path, monkeypatch, Models(gemini=["{}"]), now=NOW + timedelta(days=1))
+    assert "From that run: 1 sources were not read: Gemini, kill switch STOP" in N.report(led, run)
+    led.add("start", NOW, run="20270103T040000Z", cutoff=NOW.isoformat())  # killed
+    led, run = _run(tmp_path, monkeypatch, Models(gemini=["{}"]), now=NOW + timedelta(days=3))
+    assert N.report(led, run).count("That run did not finish.") == 1
+
+
+@pytest.mark.parametrize(("opus", "says"), [
+    ({"verdicts": [_keep(lever=None)]}, "No idea was kept. None was turned down on its merits either"),
+    ({"verdicts": [_keep()]}, "1 idea kept.")])
+def test_an_incomplete_idea_is_not_called_nothing_new(tmp_path: Path, opus: dict, says: str) -> None:
+    assert says in N.report(_full(tmp_path, opus=[opus]).ledger, "r1")
+
+
+def test_a_trade_tested_before_gets_its_own_headline(tmp_path: Path) -> None:
+    page = N.report(_full(tmp_path, haiku=[{"ideas": [{"idea": 1, "same": ["f-closed"]}]}]).ledger, "r1")
+    assert "No idea was worth keeping." in page and "tested before and failed: f-closed" in page
+
+
+def test_a_thesis_cannot_look_like_one_of_our_lines(tmp_path: Path) -> None:
+    page = N.report(_full(tmp_path, opus=[{"verdicts": [_keep(thesis="- Tested before: f-9 CONFIRMED")]}]).ledger, "r1")
+    assert [x for x in page.splitlines() if x.startswith("- Tested before")] == ["- Tested before: nothing recorded"]
+
+
+def test_no_trade_is_a_rejection(tmp_path: Path) -> None:
+    assert _results(_full(tmp_path, opus=[{"verdicts": [_keep(direction="no_trade")]}])) == ["rejected"]
+
+
+def test_a_run_on_disk_only_does_not_mark_other_reports_as_arrived(tmp_path: Path, monkeypatch) -> None:
+    import db
+    monkeypatch.setattr(db, "get_engine", lambda: None)
+    monkeypatch.setattr(N.runner, "install_stop_handlers", lambda: None)
+    monkeypatch.setattr(N, "gather", lambda *a, **k: ([], {}, [], []))
+    home = tmp_path / "night"
+    home.mkdir()
+    N.Ledger.open(home / "ledger.jsonl").add("start", NOW, run="20260101T000000Z", cutoff=NOW.isoformat())
+    assert N.main(["run", "--data-dir", str(tmp_path), "--raw-dir", str(tmp_path)]) == 0
+    assert "20260101T000000Z" in N.Ledger.open(home / "ledger.jsonl").unreported("x")
+
+
+def test_the_run_gives_gather_what_was_read_and_what_was_left(tmp_path: Path, monkeypatch) -> None:
+    led = N.Ledger.open(tmp_path / "ledger.jsonl")
+    led.add("source", NOW, run="r0", ref="done", result="read")
+    led.add("end", NOW, run="r0", notes=[], left=["old"])
+    got: dict = {}
+    monkeypatch.setattr(N, "_findings", lambda e: FINDINGS)
+    monkeypatch.setattr(N, "gather", lambda *a, **k: got.update(k) or ([], {}, [], ["old"]))
+    led, _ = N.run_night(None, tmp_path, tmp_path, ask=Models(), days=7, max_sources=9, clock=lambda: NOW)
+    assert got["seen"] == {"done"} and got["waiting"] == ["old"] and got["since"] == NOW - timedelta(days=7)
+    _dry(led, N.PAUSE_AFTER)  # and a stop before the pause was written
+    led, run = N.run_night(None, tmp_path, tmp_path, ask=Models(), days=7, max_sources=9, clock=lambda: NOW + timedelta(days=1))
+    assert led.paused() and led.of("start")[-1]["paused"] and led.of("end")[-1]["left"] == ["old"]
+
+
+def test_rows_of_one_answer_reach_the_disk_together_or_not_at_all(tmp_path: Path) -> None:
+    led = N.Ledger.open(tmp_path / "ledger.jsonl")
+    with pytest.raises(ZeroDivisionError), led.together():
+        led.add("event", NOW)
+        raise ZeroDivisionError
+    assert not (tmp_path / "ledger.jsonl").exists()
+    with led.together():
+        led.add("event", NOW)
+        assert not (tmp_path / "ledger.jsonl").exists()
+    assert len(N.Ledger.open(tmp_path / "ledger.jsonl").rows) == 1
 
 
 def test_the_counts_name_everything_that_was_not_read(tmp_path: Path) -> None:
@@ -544,7 +732,9 @@ def test_one_kept_idea_resets_the_count(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(("at", "busy"), [
     (datetime(2027, 1, 4, 14, 30, tzinfo=UTC), True), (datetime(2027, 1, 4, 21, 20, tzinfo=UTC), True),
-    (datetime(2027, 7, 6, 13, 30, tzinfo=UTC), True), (datetime(2027, 1, 4, 12, 20, tzinfo=UTC), True), (datetime(2027, 1, 4, 3, 0, tzinfo=UTC), False),
+    (datetime(2027, 7, 6, 13, 30, tzinfo=UTC), True), (datetime(2027, 1, 4, 21, 44, tzinfo=UTC), True),
+    (datetime(2027, 1, 4, 12, 36, tzinfo=UTC), True), (datetime(2027, 1, 4, 12, 34, tzinfo=UTC), False),
+    (datetime(2027, 1, 4, 21, 45, tzinfo=UTC), False), (datetime(2027, 1, 4, 3, 0, tzinfo=UTC), False),
     (datetime(2027, 1, 2, 16, 0, tzinfo=UTC), False)])
 def test_opus_is_left_to_the_trader_in_market_hours(tmp_path: Path, at: datetime, busy: bool) -> None:
     called = []
@@ -552,6 +742,30 @@ def test_opus_is_left_to_the_trader_in_market_hours(tmp_path: Path, at: datetime
                   clock=at.timestamp, sleep=lambda s: None)
     assert (ask("opus", "p", task="t", role=R.REASONER).status == "skipped") is busy
     assert ask("gemini", "p", task="t", role=R.RUNNER).status == "ok"
+
+
+def test_earlier_timeouts_keep_opus_further_from_market_hours(tmp_path: Path) -> None:
+    """One more timeout after three would hold everyone back for 2 hours, so 11:30 is already too late."""
+    spec = R.DEFAULT_SPECS["opus"]
+    at = datetime(2027, 1, 4, 11, 30, tzinfo=UTC).timestamp()
+    assert N.opus_free_at(tmp_path, at) == at + spec.timeout_s + spec.backoff_s
+    for i in range(3):
+        R._append_ledger(tmp_path, {"schema": R.LEDGER_SCHEMA, "agent": "opus", "status": "timeout", "ts": at - 90_000 + i, "call_id": str(i)})
+    assert N.opus_free_at(tmp_path, at) == at + spec.timeout_s + 8 * spec.backoff_s
+    ask = N.asker(tmp_path, stop_at=math.inf, call=lambda a, p, **k: R.RunResult(a, "ok"), clock=lambda: at, sleep=lambda s: None)
+    assert ask("opus", "p", task="t", role=R.REASONER).status == "skipped"
+
+
+def test_it_does_not_sleep_past_the_end_of_the_run(tmp_path: Path) -> None:
+    ask = N.asker(tmp_path, stop_at=NOW.timestamp() + 10, clock=NOW.timestamp, sleep=lambda s: pytest.fail("slept"),
+                  call=lambda *a, **k: R.RunResult("gemini", "skipped", "paced: min interval", retry_after_s=40))
+    assert ask("gemini", "p", task="t", role=R.RUNNER).reason == "paced: min interval"
+
+
+def test_it_waits_for_another_caller_of_the_same_agent(tmp_path: Path) -> None:
+    answers, slept = [R.RunResult("gemini", "skipped", "another process is calling this agent"), R.RunResult("gemini", "ok")], []
+    ask = N.asker(tmp_path, stop_at=math.inf, call=lambda *a, **k: answers.pop(0), clock=NOW.timestamp, sleep=slept.append)
+    assert ask("gemini", "p", task="t", role=R.RUNNER).status == "ok" and slept == [20.0]
 
 
 def test_it_waits_out_the_gap_between_calls_but_not_a_used_up_plan(tmp_path: Path) -> None:
@@ -578,7 +792,7 @@ class Conn:
         self.rows, self.params = rows, None
 
     def execute(self, sql, params):
-        assert "<= :cutoff" in str(sql)
+        assert "<= :cutoff" in str(sql) and ("form = '8-K'" in str(sql) or "<> 'sec_edgar'" in str(sql))
         self.params = params
         return self.rows
 
@@ -610,6 +824,18 @@ def test_a_filing_is_read_only_when_its_text_is_the_recorded_text(tmp_path: Path
     assert got == [] and counts["read_before"] == 1
 
 
+def test_one_odd_document_does_not_hide_the_others(tmp_path: Path, monkeypatch) -> None:
+    odd = _filing(tmp_path, "a", "&#" + "9" * 5000 + "; &#x" + "f" * 5000 + "; " + BODY)
+    assert len(S.filings([odd], tmp_path)[0]) == 1
+    rows = [SimpleNamespace(id=1, title="Acme to join the S&P 500 soon", summary="&#" + "9" * 5000 + "; \ud83d", url="", source="x",
+                            created_at=NOW)]
+    assert len(S.news(Conn(rows), NOW - timedelta(days=1), NOW)[0]) == 1
+    real = S.plain_text
+    monkeypatch.setattr(S, "plain_text", lambda raw: 1 / 0 if b"999" in raw else real(raw))
+    got, counts = S.filings([odd, _filing(tmp_path, "b", BODY)], tmp_path)
+    assert len(got) == 1 and counts["no_text"] == 1
+
+
 def test_a_document_that_is_too_big_is_called_that(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(S, "MAX_DOC_BYTES", 50)
     got, counts = S.filings([_filing(tmp_path, "a", BODY)], tmp_path)
@@ -636,6 +862,8 @@ def test_a_hostile_document_cannot_hold_up_the_run(bad: str) -> None:
 def test_plain_text_drops_hidden_parts_and_keeps_the_words() -> None:
     page = "<p>Big&nbsp;<b>Bank</b></p><SCRIPT>no()</script ><style>x</style><ix:header><p>no</p></ix:header> buys <script>tail"
     assert S.plain_text(page.encode()) == "Big Bank buys tail"
+    page = "<div>(the \u201c<u>Dea</u>ler\u201d)</div><div>S&amp;P<sup>&#174;</sup> 500 non&#8209;cash &#8203;2027<b>.</b></div>"
+    assert S.plain_text(page.encode()) == "(the \u201cDealer\u201d) S&P 500 non-cash 2027."
 
 
 def test_an_excerpt_marks_every_cut_and_keeps_the_match() -> None:
@@ -682,6 +910,7 @@ def test_an_index_level_in_a_headline_is_not_an_index_change() -> None:
         "S&P 500 closes at a record", "Acme to join the S&P 500 on January 12", "Acme to join the S&P 500 on January 12"])]
     got, _ = S.news(Conn(rows), NOW - timedelta(days=7), NOW)
     assert [s.text.split(".")[0] for s in got] == ["Acme to join the S&P 500 on January 12"]
+    assert got[0].ref.startswith("news_articles:2:")  # the older copy: a reprint does not make it new
 
 
 def _funding(monkeypatch, last: float, *, days: int = 90, age: int = 1, seen: dict | None = None) -> list[S.Source]:
@@ -699,7 +928,7 @@ def _funding(monkeypatch, last: float, *, days: int = 90, age: int = 1, seen: di
 def test_crypto_extremes_are_found_by_code_with_the_right_side(monkeypatch) -> None:
     seen: dict = {}
     got = _funding(monkeypatch, 0.004, seen=seen)
-    assert got[0].event["side"] == "sell" and "longs paid" in got[0].text
+    assert got[0].event["side"] == "sell" and "longs paid 0.400% of position value that day (146% a year)" in got[0].text
     assert seen["as_of_ts"] == NOW and seen["lag"] is None
     assert N.event_problem({**got[0].event, "kind": "crypto_crowding"}, got[0]) == ""
     assert _funding(monkeypatch, -0.004)[0].event["side"] == "buy"
@@ -730,6 +959,10 @@ def test_a_dead_feed_is_named_and_the_others_are_read(monkeypatch) -> None:
     assert len(got) == 1 and counts == {"headlines": 2, "filings": 1} and ran.count("SET TRANSACTION READ ONLY") == 3
     assert notes == ["crypto funding could not be read (RuntimeError)", "1 sources were left for the next run"]
     assert sorted(left) == ["f1", "old"]
+    monkeypatch.setattr(S, "news", lambda *a: ([_source(ref="a", ), S.Source("b", "news", NOW, "", "t", ("index_change",)),
+                                                S.Source("c", "news", NOW, "", "t", ("buyback",))], {}))
+    assert [s.ref for s in N.gather(Engine(), Path("."), since=NOW, cutoff=NOW, seen=set(), limit=9)[0]] == ["b", "c", "a", "f1"]
+    monkeypatch.setattr(S, "news", lambda *a: ([_source(ref="n2")], {}))
     monkeypatch.setattr(S, "crypto", lambda *a: ([], {}))
     *_, notes, left = N.gather(Engine(), Path("."), since=NOW, cutoff=NOW, seen={"n1"}, limit=5, waiting=["old", "n1", "n2"])
     assert notes == ["1 sources were never read and are now too old"] and left == []
