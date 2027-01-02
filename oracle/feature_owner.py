@@ -44,16 +44,18 @@ _PER_TICKER = re.compile(
     r"profit_margin|roe|fcf|current_ratio|short_pct|debt_to_equity|pe_ratio|forward_pe|pb_ratio|ev_ebitda|"
     r"market_cap|beta|dividend_yield|avg_volume|fifty_day_avg|two_hundred_avg|fifty_two_high|fifty_two_low|"
     r"inst_ownership)$")
+#: Company price features that no mapping names a feed for.
+_UNMAPPED_PRICES = {"ci_full": "CI", "rxt_full": "RXT"}
 _PRICE_FEED = re.compile(r"^YF:([A-Z.\-]+):adj_close$")
 
 
 @lru_cache(maxsize=1)
 def _company_prices() -> dict[str, str]:
     """``{ticker}_full`` price features of single companies, from the mapping that feeds them."""
-    from normalization.entity_map import NEW_MAPPINGS_V2
+    from normalization.entity_map import NEW_MAPPINGS_V2, SEED_MAPPINGS
 
-    found = {}
-    for series, feature in NEW_MAPPINGS_V2.items():
+    found = dict(_UNMAPPED_PRICES)
+    for series, feature in (*SEED_MAPPINGS.items(), *NEW_MAPPINGS_V2.items()):
         match = _PRICE_FEED.match(series)
         if match and feature.endswith("_full") and match[1].lower() not in MARKET_PREFIXES:
             found[feature] = match[1]

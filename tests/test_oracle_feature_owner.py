@@ -14,6 +14,7 @@ from tests.test_oracle_gather_signals_pit import _engine_with, _oracle
 
 @pytest.mark.parametrize("name,company", [
     ("dvn_analyst_buy", "DVN"), ("klra_pcr", "KLRA"), ("a_max_pain", "A"), ("aapl_full", "AAPL"),
+    ("tsm_full", "TSM"), ("ci_full", "CI"), ("rxt_full", "RXT"),
     ("es_term_slope", "ES"), ("cl_opt_vol", "CL"), ("brk_b_pcr", "BRK-B"), ("DVN_ANALYST_BUY", "DVN"),
     ("spy_pcr", None), ("iwm_term_slope", None), ("qqq_full", None), ("xlk_full", None), ("hyg_full", None),
     ("kre_full", None), ("gold_full", None), ("sp500_full", None), ("btc_usd_full", None), ("btc_total_volume", None),
