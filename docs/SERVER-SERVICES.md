@@ -51,6 +51,8 @@ migration (the restarted services read and write as usual). It:
    service that died in the first try is listed in the second, and has to be started by hand or
    accepted as down.
 
+The smoke job then runs against the older release, as after a deploy.
+
 It can go to the release before the live one, and forward again to the release it left (same
 dispatch, with that commit), without a rebuild.
 
@@ -58,7 +60,15 @@ dispatch, with that commit), without a rebuild.
 revert first. A normal deploy of the abandoned commit itself can also refuse (exit 5) while a
 service is pinned to its directory; use `rollback_to` to go forward to it.
 
+Every normal deploy deletes old releases that nothing uses, so only the release before the live one is
+sure to be there. A merge between going back and going forward can delete the release that was left.
+
 Run by itself, `deploy_release_rollback.sh` only moves the link and restarts nothing.
+
+Done live once, on 2027-01-02: `54c57c3d` to `b450d628`
+([run](https://github.com/3pacs/GRID/actions/runs/53328668987)) and forward again
+([run](https://github.com/3pacs/GRID/actions/runs/53329271016)). Each took under a minute, with the API
+down for about 10 seconds. The two releases had no database or package difference.
 
 After every deploy the workflow also warns about services set to the live path that still run an
 older release. Nothing restarts those: that is a restart by hand.

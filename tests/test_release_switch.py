@@ -493,3 +493,12 @@ def test_workflow_builds_nothing_when_going_back() -> None:
         name = step.get("name", "")
         if name.startswith("Verify") and "activate_" not in step.get("if", ""):
             assert '"$RELEASE_SHA"' in step["run"], name
+
+
+def test_the_smoke_job_runs_although_going_back_skips_verify() -> None:
+    """GitHub adds success() to an ``if`` without a status function, and success() is false once any
+    earlier job was skipped. Going back skips verify, so the smoke job was skipped in the live test."""
+    condition = WORKFLOW["jobs"]["dad-smoke"]["if"]
+    assert "!cancelled()" in condition
+    assert "needs.deploy.result == 'success'" in condition
+    assert "inputs.do_restart == true" in condition
