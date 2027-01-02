@@ -157,6 +157,7 @@ class OptionsSignalRead:
 from oracle.entry_price_policy import (
     ABSTENTION_KIND_KEY, ABSTENTION_NO_QUALIFIED_QUOTE, NULL_WRITE_POLICY,
 )
+from oracle.feature_owner import applies_to
 from store.journal_qualification import DECISION_JOURNAL, non_provisional_journal_select
 
 from oracle.model_factory import signal_registry_enabled as _signal_registry_enabled
@@ -1306,6 +1307,8 @@ class OracleEngine:
                 WHERE family = ANY(:fams)
                 AND model_eligible = TRUE
             """), {"fams": families}).fetchall()
+        # Another company's features are no evidence about this ticker.
+        feat_rows = [r for r in feat_rows if applies_to(str(r[1]), ticker)]
 
         # Add options signals if available: the row the caller tagged from.
         if options_read is None:

@@ -11,6 +11,7 @@ from loguru import logger as log
 
 from intelligence.adapters.base import BaseAdapter, clamp, sid
 from intelligence.signal_registry import RegisteredSignal, SignalType
+from oracle.feature_owner import feature_company
 
 _SOURCE_MODULE_BASE = "feature"
 _VALID_HOURS = 1.0
@@ -96,7 +97,7 @@ class FeatureAdapter(BaseAdapter):
             signals.append(RegisteredSignal(
                 signal_id=sid(sm, fname, str(now.date())),
                 source_module=sm, signal_type=SignalType.DIRECTIONAL,
-                ticker=None, direction=d, value=round(f["vals"][0], 6), z_score=z,
+                ticker=feature_company(fname), direction=d, value=round(f["vals"][0], 6), z_score=z,
                 confidence=round(conf, 4), valid_from=now, valid_until=vu,
                 freshness_hours=0.0,
                 metadata={"feature_id": f["id"], "feature_name": fname, "family": f["family"], "obs_count": len(f["vals"])},
