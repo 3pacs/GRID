@@ -217,6 +217,7 @@ def _graded_calls_sql() -> str:
            AND verdict IN ('hit', 'miss', 'partial')
            AND direction IN """ + GRADEABLE_DIRECTION_SQL + """
            AND dedup_keep = TRUE
+           AND COALESCE(recording_policy, 'legacy') <> 'oracle_breadth_v1'
            AND model_name IS NOT NULL
            AND expiry IS NOT NULL
            AND scored_at IS NOT NULL

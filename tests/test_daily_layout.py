@@ -400,6 +400,36 @@ def test_private_scoring_date_is_one_labelled_line_and_moves_no_public_figure(en
     assert after.status == "stale" and "public cohort's newest scored outcome" in after.problems[-1]
 
 
+def test_a_scored_company_forecast_moves_no_shared_figure(engine):
+    """A public breadth row beside public rows: only its own cohort line may count it."""
+    from oracle import scoreboard as sb
+
+    with engine.begin() as c:
+        c.execute(text("CREATE TABLE oracle_models (name TEXT, weight REAL, sharpe REAL, description TEXT)"))
+        c.execute(text("INSERT INTO oracle_models VALUES ('momentum', 1.0, 0, '')"))
+    _scored(engine, "CALL", "hit", 1.0, days=20)
+    _scored(engine, "PUT", "miss", -1.0, days=20, policy=None)
+
+    def figures():
+        record = L.oracle_track_record(engine, AS_OF)
+        board = sb.build_oracle_scoreboard(engine)
+        cohorts = board.pop("recording_cohorts")
+        board.pop("calibration")                                  # its own filter: tests/test_oracle_breadth.py
+        return (record.lines, record.facts, record.status, record.source_clock, board), cohorts
+
+    before, cohorts = figures()
+    assert before[4]["overall"]["scored"] == 2 and before[2] == "stale"
+    assert cohorts["oracle_breadth_v1"]["scored"] == 0
+    _scored(engine, "CALL", "hit", 7.0, ticker="AAPL", policy="oracle_breadth_v1")
+    _scored(engine, "CALL", "hit", 7.0, ticker="AAPL", policy="oracle_breadth_v1", private=True)
+    after, cohorts = figures()
+    assert after == before
+    assert cohorts["oracle_breadth_v1"]["scored"] == 1 and cohorts["oracle_breadth_v1"]["mean_signed_return_pct"] == 7.0
+    assert after[4]["separate_cohorts"] == ["oracle_breadth_v1"]
+    # A named list of tickers (AstroGrid's rollup; ANY() needs PostgreSQL) uses the same rule.
+    assert all(sb._NOT_BREADTH in sb._ticker_filter_sql(t)[0] for t in (None, ["AAPL"]))
+
+
 def test_a_failed_private_read_costs_the_public_record_nothing(engine, monkeypatch):
     _scored(engine, "CALL", "hit", 1.0)
     before = L.oracle_track_record(engine, AS_OF, scoreboard_reader=lambda e: _board())

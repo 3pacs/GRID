@@ -156,6 +156,51 @@ def test_an_error_is_retried_up_to_the_cap_and_a_decision_is_not(pg) -> None:
     assert _rows(pg) == []
 
 
+def test_an_unread_registry_is_retried_and_an_empty_one_is_a_decision(pg) -> None:
+    _signals(pg, "AAPL", "bullish")
+    pg.quotes.update(AAPL=3, MSFT=4)
+    with pg.begin() as conn:
+        conn.execute(text("ALTER TABLE signal_registry RENAME TO signal_registry_away"))
+    assert _run(pg)["outcomes"] == {"failed": 2}        # the query itself failed, for both
+    assert _rows(pg) == []
+    with pg.begin() as conn:
+        conn.execute(text("ALTER TABLE signal_registry_away RENAME TO signal_registry"))
+    _Now.at = NOW + timedelta(minutes=30)
+    result = _run(pg)
+    assert result["status"] == "completed" and result["outcomes"] == {"forecast": 1, "no_vote": 1}
+    assert [(r.ticker, r.direction) for r in _rows(pg)] == [("AAPL", "CALL")]
+    assert _run(pg)["reason"] == "no_fresh_quote"       # only KO is left: MSFT's empty registry was its answer
+
+
+def test_one_failed_model_does_not_cost_another_models_forecast(pg, monkeypatch) -> None:
+    """``broken`` is in the roster without a model row, so its registry read raises."""
+    monkeypatch.setattr(oe.OracleEngine, "_load_models", lambda self: [
+        oe.OracleModel("broken", "1.0", "t", []), oe.OracleModel("m", "1.0", "t", [])])
+    _signals(pg, "AAPL", "bullish")
+    pg.quotes.update(AAPL=3, MSFT=4)
+    assert _run(pg)["outcomes"] == {"forecast": 1, "failed": 1}     # MSFT: one model empty, one unread
+    assert [(r.ticker, r.direction) for r in _rows(pg)] == [("AAPL", "CALL")]
+    with pg.connect() as conn:
+        assert breadth.pending_tickers(conn, NOW) == ["MSFT", "KO"]
+
+
+def test_the_normal_scope_still_reads_a_failed_registry_as_empty(pg) -> None:
+    with pg.begin() as conn:
+        conn.execute(text("ALTER TABLE signal_registry RENAME TO signal_registry_away"))
+    oracle, model = oe.OracleEngine(db_engine=pg), oe.OracleModel("m", "1.0", "t", [])
+    assert oracle._gather_signals_from_registry("SPY", model) == []
+    with pytest.raises(Exception, match="signal_registry"):
+        oracle._gather_signals_from_registry("SPY", model, own_only=True)
+
+
+def test_the_price_series_model_sits_out(pg, monkeypatch) -> None:
+    monkeypatch.setattr(oe.OracleEngine, "_load_models", lambda self: [
+        oe.OracleModel("timeseries_enhanced", "1.0", "t", ["equity"])])
+    monkeypatch.setattr(oe.OracleEngine, "_get_timesfm_forecast", lambda *a: pytest.fail("TimesFM was read"))
+    pg.quotes["AAPL"] = 3
+    assert _run(pg)["outcomes"] == {"no_vote": 1}
+
+
 def test_a_stopped_pass_keeps_what_it_committed_and_the_rest_stays_due(pg) -> None:
     for t in ("AAPL", "MSFT", "KO"):
         _signals(pg, t, "bullish")

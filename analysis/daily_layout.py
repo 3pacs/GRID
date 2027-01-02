@@ -470,15 +470,15 @@ def _forward_health(conn: Any, now: datetime) -> dict:
 _RECENT_SQL = text(
     "SELECT verdict, COUNT(*), AVG(pnl_pct) FROM " + VISIBLE_ORACLE_PREDICTIONS + " oracle_predictions"
     " WHERE dedup_keep = TRUE AND verdict IN ('hit','miss','partial') AND scored_at > :since AND scored_at <= :as_of"
-    " GROUP BY verdict")
+    + _NOT_BREADTH + " GROUP BY verdict")
 _NEWEST_SCORED_SQL = text(
     "SELECT MAX(scored_at) FROM " + VISIBLE_ORACLE_PREDICTIONS + " oracle_predictions"
-    " WHERE dedup_keep = TRUE AND verdict IN ('hit','miss','partial') AND scored_at <= :as_of")
+    " WHERE dedup_keep = TRUE AND verdict IN ('hit','miss','partial') AND scored_at <= :as_of" + _NOT_BREADTH)
 # The owner's view only, and one clock only: the private cohort's outcomes stay out of every public figure.
 _NEWEST_PRIVATE_SCORED_SQL = text(
     "SELECT MAX(scored_at) FROM " + _SRC_ADMIN + " oracle_predictions"
     " WHERE dedup_keep = TRUE AND verdict IN ('hit','miss','partial') AND scored_at <= :as_of"
-    " AND flow_context ->> :pk = :pv")
+    " AND flow_context ->> :pk = :pv" + _NOT_BREADTH)
 _ALPHA_SQL = text(
     "SELECT as_of, source, horizon_days, n_trades, mean_alpha, hit_rate, computed_at FROM realized_alpha_daily"
     " WHERE computed_at <= :as_of ORDER BY as_of DESC, computed_at DESC LIMIT 40")

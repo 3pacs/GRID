@@ -710,6 +710,8 @@ class AnomalyHunter:
             FROM """ + VISIBLE_ORACLE_PREDICTIONS + """ oracle_predictions
             WHERE created_at >= (NOW() - :window * INTERVAL '1 day')
               AND verdict = 'pending'
+              -- Its models repeat one answer per company: not independent sources.
+              AND COALESCE(recording_policy, 'legacy') <> 'oracle_breadth_v1'
             GROUP BY ticker, direction
             HAVING COUNT(DISTINCT model_name) >= :min_src
             ORDER BY COUNT(DISTINCT model_name) DESC

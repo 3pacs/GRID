@@ -364,6 +364,7 @@ _ORACLE_CELLS_SQL = """
            AVG(p.expiry - CAST((p.created_at AT TIME ZONE 'UTC') AS DATE)) AS horizon
       FROM """ + VISIBLE_ORACLE_PREDICTIONS + """ p
      WHERE p.dedup_keep
+       AND COALESCE(p.recording_policy, 'legacy') <> 'oracle_breadth_v1'
        AND p.verdict IN ('hit', 'partial', 'miss')
        AND p.direction IN """ + GRADEABLE_DIRECTION_SQL + """
      GROUP BY 1, 2, 3
@@ -380,6 +381,7 @@ _ORACLE_RESCORE_CELLS_SQL = """
       FROM oracle_prediction_rescores r
       JOIN """ + VISIBLE_ORACLE_PREDICTIONS + """ p ON p.id = r.prediction_id
      WHERE p.dedup_keep
+       AND COALESCE(p.recording_policy, 'legacy') <> 'oracle_breadth_v1'
        AND r.verdict IN ('hit', 'partial', 'miss')
      GROUP BY 1, 2
 """

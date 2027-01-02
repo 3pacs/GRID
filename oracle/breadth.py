@@ -5,8 +5,13 @@ gives a direction on two tickers that move together, so its record proves
 little per session. This cohort adds the companies of
 ``ingestion.options.EQUITY_TICKERS`` (the index funds are left out).
 
-What keeps it from being 38 copies of one market call: each model reads only
-registry rows published about that company (``EVIDENCE_OWN_TICKER``). A replay
+What keeps it from being 38 copies of one market call (``EVIDENCE_OWN_TICKER``):
+each model reads only registry rows published about that company, never the
+market-wide rows or its feature families, and the price-series model (TimesFM),
+which reads no registry row, is left out. Evidence stored under the company's
+own ticker still counts as in any forecast: named actors' trades can add votes,
+and agreeing sources, supply-shock and regulatory warnings and the journal
+shape or veto a call. A replay
 of 2026-12-30 and 12-31 with the normal evidence gave the same market-wide vote
 on all 41 core names: a model without registry rows falls back to every
 eligible feature of its families (``OracleEngine._gather_signals``), whichever
@@ -22,15 +27,17 @@ What keeps it apart from the SPY/QQQ record:
 * rows are stored under ``oracle_breadth_v1``, which that record, its health
   check and its retry plan do not read;
 * outcomes are graded by the same rule but teach the models nothing
-  (``oracle.dedup_index.MEASUREMENT_ONLY_POLICIES``);
+  (``oracle.dedup_index.MEASUREMENT_ONLY_POLICIES``), and the shared track
+  record (scoreboard, evidence, realized alpha, daily layout) counts them only
+  under the cohort's own name;
 * it runs after that pass in the cycle, with its own lock, and never starts in
   the last 90 minutes of a session.
 
 It asks no provider for anything: a company is forecast in the first cycle
 that finds a stored quote young enough (the scheduled option captures store
 them several times a day). One decision per company per New York day, whatever
-it is. Only a company that ended without a usable quote or with an error is
-tried again, at most ``MAX_TRIES`` times.
+it is. Only a company that ended without a usable quote, or without a call
+after an error, is tried again, at most ``MAX_TRIES`` times.
 
 These forecasts are a measurement. No registered record judges them yet.
 """
@@ -135,7 +142,7 @@ def quoted_tickers(oracle: Any, tickers: list[str], now: datetime) -> list[str]:
 
 def run_breadth_pass(engine: Engine, *, should_continue: Callable[[], bool]) -> dict[str, Any]:
     """Forecast every company that is due and has a fresh quote; record how each ended."""
-    from oracle.engine import _USE_SIGNAL_REGISTRY, EVIDENCE_OWN_TICKER, OracleEngine
+    from oracle.engine import _USE_SIGNAL_REGISTRY, EVIDENCE_OWN_TICKER, NO_VOTE_MODEL_ERROR, OracleEngine
     from oracle.forward_health import pass_outcome
 
     policy = {"cohort": BREADTH_RECORDING_POLICY, "horizon_days": HORIZON_DAYS}
@@ -163,7 +170,13 @@ def run_breadth_pass(engine: Engine, *, should_continue: Callable[[], bool]) -> 
             except TimeoutError:
                 stopped = True  # Committed batches stand; the rest waits for the next cycle.
             processed = list(oracle._last_processed_tickers)
-            outcomes = dict(pass_outcome(processed, oracle._last_forward_detail)["ticker_outcomes"])
+            ended = pass_outcome(processed, oracle._last_forward_detail)
+            # "No vote" is a decision only when every model could be asked. With
+            # a model that failed (a registry read, say) the company stays due.
+            outcomes = {
+                ticker: FAILED if outcome == "no_vote"
+                and ended["no_vote_reasons"].get(ticker, {}).get(NO_VOTE_MODEL_ERROR) else outcome
+                for ticker, outcome in ended["ticker_outcomes"].items()}
             outcomes.update(dict.fromkeys(oracle._last_failed_tickers, FAILED))
             if outcomes:
                 with engine.begin() as conn:

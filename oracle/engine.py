@@ -240,6 +240,8 @@ NO_VOTE_MODEL_ERROR = "model_error"
 NO_VOTE_TIMESFM_NO_FORECAST = "timesfm_no_forecast"
 NO_VOTE_TIMESFM_HORIZON = "timesfm_horizon_mismatch"
 NO_VOTE_TIMESFM_NO_CALL = "timesfm_no_call"
+#: The price-series model reads no registry row, so own-ticker evidence leaves it out.
+NO_VOTE_TIMESFM_OUT_OF_SCOPE = "timesfm_out_of_scope"
 #: Added by ``generate_predictions`` after the model loop.
 NO_VOTE_GUARD_REJECTED = "guard_rejected"
 NO_VOTE_NOT_ADMITTED = "not_admitted"
@@ -1404,7 +1406,9 @@ class OracleEngine:
     ) -> list[Signal]:
         """Gather signals from the signal_registry for a model's subscriptions.
 
-        ``own_only`` reads only rows published about ``ticker`` itself.
+        ``own_only`` reads only rows published about ``ticker`` itself, and
+        raises when the read fails: that caller has no fallback, and an unread
+        registry must not pass for an empty one.
 
         Returns signals in the same Signal format as _gather_signals() so
         downstream code (direction scoring, anti-signal, etc.) works unchanged.
@@ -1432,6 +1436,8 @@ class OracleEngine:
                 signals.append(Signal(name, family, z, z, sig_dir, conf, 0))
             return signals
         except Exception as exc:
+            if own_only:
+                raise
             log.debug("_gather_signals_from_registry failed for {m}: {e}", m=model.name, e=str(exc))
             return []
 
@@ -1957,7 +1963,10 @@ class OracleEngine:
         ``evidence_scope`` is ``EVIDENCE_TICKER_AND_MARKET`` (registry rows
         about the ticker plus market-wide rows, with the family fallback) or
         ``EVIDENCE_OWN_TICKER``: registry rows about this ticker only and no
-        family fallback, whose features are the same for every ticker.
+        family fallback, whose features are the same for every ticker; the
+        TimesFM model, which reads no registry row, sits out. Evidence stored
+        under the ticker (actors, convergence, anti-signals, journal) applies
+        in both scopes.
 
         ``exit_counts`` (optional, one dict per ticker) receives how each model
         left this ticker: ``NO_VOTE_*`` reasons for the exits that produce no
@@ -2066,6 +2075,9 @@ class OracleEngine:
             try:
                 # ── TimesFM model: use forecaster_adapter ──────────
                 if model.name == "timeseries_enhanced":
+                    if own_only:
+                        _exit(NO_VOTE_TIMESFM_OUT_OF_SCOPE)
+                        continue
                     try:
                         from oracle.forecaster_adapter import (
                             forecast_to_anti_signals,

@@ -103,6 +103,19 @@ def test_the_learning_readers_leave_the_cohort_out() -> None:
         assert inspect.getsource(module).count(clause) == reads, module.__name__
 
 
+def test_the_shared_track_record_leaves_the_cohort_out() -> None:
+    import inspect
+
+    from alpha_research import realized_alpha
+    from evaluation import edge_report
+    from intelligence import hypothesis_engine, raw_confidence
+    from oracle import evidence
+
+    clause = f"<> '{BREADTH_RECORDING_POLICY}'"
+    for module, reads in ((realized_alpha, 1), (edge_report, 2), (hypothesis_engine, 1), (raw_confidence, 1), (evidence, 1)):
+        assert inspect.getsource(module).count(clause) == reads, module.__name__
+
+
 # ── The Hermes step ──────────────────────────────────────────────────────────
 
 def _step(monkeypatch, *, is_open=True, oracle=None, budget=4000.0, dry_run=False, worker=None):

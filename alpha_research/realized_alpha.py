@@ -589,6 +589,7 @@ def _collect_oracle_predictions(engine: Engine, as_of: date) -> list[TradeRow]:
                   AND entry_price IS NOT NULL AND entry_price > 0
                   AND expiry <= :as_of
                   AND dedup_keep = TRUE
+                  AND COALESCE(recording_policy, 'legacy') <> 'oracle_breadth_v1'
                   AND left(id, 10) <> 'astrogrid:'
                   AND COALESCE(flow_context->>'source', '') <> 'astrogrid'
                 ORDER BY expiry, id
