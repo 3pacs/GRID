@@ -186,7 +186,8 @@ python -m intelligence.setup_agents.night resume --data-dir <dir>     # after a 
   days. Each run has its own page; one that did not arrive is sent again by the next run with `--post`. A dead feed, a
   skipped agent, unread filings and anything left over are named.
 - **The same trade** is the same ticker, side and kind within 30 days; for a name that is not a ticker, also the same
-  filer. A later filing that states a size or date which a rejected one lacked is judged again.
+  filer. After a rejection a new 8-K is judged again, because a plan may be signed now, and so is a headline that
+  brings a new size or date.
 - **Pause:** after 20 ideas rejected or already tested since the last night that kept one, no model is called until
   `resume`. Repeats do not count. 20 is a starting number, and a quiet month will reach it: in two trials on the same
   twelve days, 24 and 12 ideas were rejected and none was kept.

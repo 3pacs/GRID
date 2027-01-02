@@ -493,6 +493,12 @@ def test_the_page_quotes_the_whole_sentence(quote: str, shown: str) -> None:
     assert ("quote" in N.event_problem(_event(quote=quote), src)) is (not shown)
 
 
+def test_a_quoted_sentence_leaves_out_the_form_around_it() -> None:
+    src = _source(text="Check the box if it is an emerging growth company \u2610 Item 7.01 ACME will redeem all of its notes on "
+                  "January 5. 3 Item 2.01. Other")
+    assert N.passage("ACME will redeem all of its notes", src) == "Item 7.01 ACME will redeem all of its notes on January 5."
+
+
 def test_a_very_long_sentence_is_cut_with_a_mark() -> None:
     src = _source(text="ACME " + "word " * 300 + "Big Bank will buy the shares it owes " + "more " * 300)
     got = N.passage("Big Bank will buy the shares it owes", src)
@@ -530,15 +536,18 @@ def test_two_companies_with_the_same_words_are_two_trades(tmp_path: Path) -> Non
     assert len(night.settle()) == 2
 
 
-@pytest.mark.parametrize("first", ["rejected", "kept"])
-def test_a_later_filing_with_the_missing_size_is_judged(tmp_path: Path, first: str) -> None:
-    night = _full(tmp_path, gemini=[{"events": [_event(size=None)]}, {"events": [_event()]}, {"events": [_event(what="again")]}],
+@pytest.mark.parametrize(("first", "kind", "size", "again"), [
+    ("rejected", "8-K", None, True), ("kept", "8-K", "$250 million", False), ("rejected", "news", "$250 million", True),
+    ("rejected", "news", None, False), ("kept", "news", "$250 million", False)])
+def test_what_could_change_a_rejection_is_judged_again(tmp_path: Path, first: str, kind: str, size: str | None, again: bool) -> None:
+    """A plan that was turned down may be signed in the next filing. The same news printed again changes nothing."""
+    night = _full(tmp_path, gemini=[{"events": [_event(size=None)]}, {"events": [_event(size=size)]}],
                   opus=[{"verdicts": [_keep(keep=first == "kept")]}])
-    for ref in ("b", "c"):  # b brings the size, c brings nothing new
-        night.read([_source(ref=ref)])
-        night.look_up(FINDINGS)
-        night.judge()
-    assert _results(night) == ([first, first, "duplicate"] if first == "rejected" else [first, "duplicate", "duplicate"])
+    later = _source(ref="b")
+    night.read([S.Source(later.ref, kind, later.known_at, later.url, later.text, later.flags)])
+    night.look_up(FINDINGS)
+    night.judge()
+    assert _results(night) == [first, first if again else "duplicate"]
 
 
 def test_a_repeat_waits_for_the_first_and_takes_its_place_if_nobody_judges_it(tmp_path: Path) -> None:

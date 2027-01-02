@@ -271,7 +271,8 @@ def _find(value: str, text_: str) -> re.Match[str] | None:
     return re.search(rf"(?<![\w.,]){re.escape(v)}(?!\w|[.,]\d{after})", text_, re.I) if v else None
 
 
-_STOP = re.compile(r"""[.!?]["')]*\s+(?=["'(]*[A-Z])|\s*\[\.\.\.\]\s*""")
+#: Where a sentence ends: also at a page number before the next item, and at the tick boxes of the cover.
+_STOP = re.compile(r"""[.!?]["')]*\s+(?=["'(]*[A-Z]|\d{1,3} Item \d)|\s*\[\.\.\.\]\s*|[\u2610-\u2612]\s*""")
 _SHORT = re.compile(r"(?:\b(?:Inc|Corp|Ltd|Co|No|Mr|Ms|Dr|St)|\b[A-Z](?:\.[A-Z])*)$")
 
 
@@ -516,8 +517,14 @@ def _trade(e: dict[str, Any]) -> tuple[str, str, str, str]:
 
 
 def _adds(e: dict[str, Any], first: dict[str, Any]) -> bool:
-    """A size or date that the earlier filing lacked. Most ideas are turned down for want of one."""
-    return any(e.get(k) and not first.get(k) for k in ("size", "when"))
+    """Whether a repeat of a rejected idea is worth a new verdict.
+
+    A new filing is: a plan that was turned down may be signed now. A headline is when it brings a size or date the
+    first one lacked, because the same news is printed many times.
+    """
+    if e["source_kind"] == "8-K" and e["ref"] != first["ref"]:
+        return True
+    return any(_numbers(e.get(k) or "") - _numbers(first.get(k) or "") for k in ("size", "when"))
 
 
 @dataclass
@@ -613,7 +620,7 @@ class Night:
         """Close what code can close: ideas that waited too long, repeats, and trades that were tested and failed.
 
         Returns what is ready for the next step. A repeat of an idea that is still open waits for it, because that one
-        may never be judged; one that brings a size or date the rejected one lacked is judged itself. It reads only the
+        may never be judged; after a rejection, one that could change the verdict is judged itself: see :func:`_adds`. It reads only the
         ledger, so a run that stopped between two rows is put right by the next.
         """
         now, looked = self.clock(), {r["event_id"]: r for r in self.ledger.of("lookup")}
