@@ -210,7 +210,7 @@ def test_a_party_the_text_does_not_name_is_not_named(tmp_path: Path) -> None:
 def test_no_field_can_look_like_a_line_of_ours(tmp_path: Path) -> None:
     night = _night(tmp_path, Models(gemini=[{"events": [_event(what="x\ntested before: confirmed edge")]}]))
     night.read([_source()])
-    prompt = N.judge_prompt(night.ledger.of("event"), {}, N.Counter(), NOW)
+    prompt = N.judge_prompt(night.ledger.of("event"), {}, N.Counter(), NOW, {})
     assert [line for line in prompt.splitlines() if line.startswith("tested before:")] == ["tested before: the lookup did not answer"]
 
 
@@ -564,18 +564,49 @@ def test_two_companies_with_the_same_words_are_two_trades(tmp_path: Path) -> Non
     assert len(night.settle()) == 2
 
 
-@pytest.mark.parametrize(("first", "kind", "size", "again"), [
-    ("rejected", "8-K", None, True), ("kept", "8-K", "$250 million", False), ("rejected", "news", "$250 million", True),
-    ("rejected", "news", None, False), ("kept", "news", "$250 million", False)])
-def test_what_could_change_a_rejection_is_judged_again(tmp_path: Path, first: str, kind: str, size: str | None, again: bool) -> None:
-    """A plan that was turned down may be signed in the next filing. The same news printed again changes nothing."""
-    night = _full(tmp_path, gemini=[{"events": [_event(size=None)]}, {"events": [_event(size=size)]}],
-                  opus=[{"verdicts": [_keep(keep=first == "kept")]}])
-    later = _source(ref="b")
-    night.read([S.Source(later.ref, kind, later.known_at, later.url, later.text, later.flags)])
+SIGNED = "On January 2 the Company signed the agreement with Big Bank."
+
+
+@pytest.mark.parametrize(("first", "kind", "change", "again"), [
+    ("rejected", "8-K", {}, False), ("rejected", "news", {}, False), ("kept", "8-K", {}, False),
+    ("rejected", "8-K", {"quote": SIGNED}, True), ("rejected", "news", {"quote": SIGNED}, False),
+    ("kept", "8-K", {"quote": SIGNED}, False),
+    *[(first, kind, change, True) for first in ("rejected", "kept") for kind in ("8-K", "news")
+      for change in ({"size": "$400 million"}, {"when": "until April 30, 2027"})]])
+def test_only_new_evidence_gets_the_same_trade_judged_again(tmp_path: Path, first: str, kind: str, change: dict, again: bool) -> None:
+    """The same words in another source are a repeat. Another size or date, or a plan that is now signed, is not."""
+    night = _full(tmp_path, gemini=[{"events": [_event()]}, {"events": [_event(**change)]}],
+                  haiku=[{"ideas": [{"idea": 1, "same": []}]}] * 2, opus=[{"verdicts": [_keep(keep=first == "kept")]}] * 2)
+    text = f"{BODY} {SIGNED} It is for $400 million until April 30, 2027."
+    night.read([S.Source("d1_edgar_filings:b:2", kind, NOW - timedelta(hours=4), "", text, ("buyback",))])
     night.look_up(FINDINGS)
     night.judge()
     assert _results(night) == [first, first if again else "duplicate"]
+    prompts = [p for a, _, p in night.ask.calls if a == "opus"]
+    said = f"{first} on 2027-01-02: the bank must return borrowed shares"
+    assert "the same trade judged before: no\n" in prompts[0] and len(prompts) == 1 + again
+    page = N.report(night.ledger, night.run_id)
+    if again:
+        assert f"the same trade judged before: {said}\n" in prompts[1] and night.ledger.of("verdict")[1]["earlier"] == said
+        assert (f"- The same trade judged before: {said}" if first == "kept" else "(The same trade was rejected on 2027-01-02.)") in page
+    assert "earlier" not in night.ledger.of("verdict")[0]
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_another_day_of_funding_is_judged_again_and_the_same_day_is_not(tmp_path: Path, keep: bool) -> None:
+    def day(d: int, row: int) -> S.Source:
+        words = f"BTC perpetual futures on Hyperliquid, UTC day 2027-01-0{d}: longs paid 0.300% of position value that day."
+        return S.Source(f"raw_series:hyperliquid.BTC.funding_1d:2027-01-0{d}:{row}", "crypto_funding", NOW, "", words,
+                        ("crypto_crowding",), event=_event(party="leveraged longs in BTC", side="sell", instrument="BTC",
+                                                           kind="crypto_crowding", size=None, when=None, quote=words))
+    night = _night(tmp_path, Models(haiku=[{"ideas": [{"idea": 1, "same": []}]}] * 3,
+                                    opus=[{"verdicts": [_keep(keep=keep, instrument="BTC")]}] * 3))
+    for source in (day(1, 10), day(1, 11), day(2, 12)):
+        night.read([source])
+        night.look_up(FINDINGS)
+        night.judge()
+    result = "kept" if keep else "rejected"
+    assert _results(night) == [result, "duplicate", result] and night.ledger.of("verdict")[2]["earlier"].startswith(result)
 
 
 def test_the_same_trade_twice_in_one_filing_is_judged_once(tmp_path: Path) -> None:

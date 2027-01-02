@@ -467,11 +467,12 @@ ALREADY TESTED (id | family | question)
 """
 
 
-def judge_prompt(events: list[dict[str, Any]], looked: dict[str, dict[str, Any]], tried: Counter[str], now: datetime) -> str:
+def judge_prompt(events: list[dict[str, Any]], looked: dict[str, dict[str, Any]], tried: Counter[str], now: datetime,
+                 earlier: dict[str, str]) -> str:
     def block(e: dict[str, Any]) -> str:
         past = _past(looked.get(e["event_id"], {}))
         return (f"{_event_lines(e)}\nsource: {e['source_kind']}, known to us {e['known_at'][:16]} UTC\n"
-                f"tested before: {past}\nideas of this kind so far: {tried[e['kind']]}")
+                f"tested before: {past}\nthe same trade judged before: {earlier.get(e['event_id'], 'no')}\nideas of this kind so far: {tried[e['kind']]}")
 
     rule, body = _data([(f"IDEA {i}", block(e)) for i, e in enumerate(events, 1)])
     return f"""You judge trading ideas for a small account that can trade listed US stocks, ETFs, options and major
@@ -485,7 +486,8 @@ Keep an idea only when all of this holds:
 4. It is large enough against normal trading to move the price. If you do not know normal trading, say so in the
    thesis and keep it only if the size plainly matters.
 5. A small account can really trade it. Most sub-$5 shares with wide spreads fail here.
-Use only the facts given. Do not invent a price, a volume or a date. Most ideas should be rejected; keeping none is a
+Where the same trade was judged before, this source brings something new: judge the idea on what is given here, not on
+the earlier verdict. Use only the facts given. Do not invent a price, a volume or a date. Most ideas should be rejected; keeping none is a
 good answer.
 
 Answer with one JSON object and nothing else: {{"verdicts": [...]}}, one for every idea:
@@ -522,15 +524,19 @@ def _trade(e: dict[str, Any]) -> tuple[str, str, str, str]:
     return _fold(e["instrument"]), "" if _is_ticker(e["instrument"]) else e.get("filer") or "", e["side"], e["kind"]
 
 
-def _adds(e: dict[str, Any], first: dict[str, Any]) -> bool:
-    """Whether a repeat of a rejected idea is worth a new verdict.
+def _adds(e: dict[str, Any], first: dict[str, Any], result: str) -> bool:
+    """Whether the same trade comes with new evidence, and is worth a verdict of its own.
 
-    A new filing is: a plan that was turned down may be signed now. A headline is when it brings a size or date the
-    first one lacked, because the same news is printed many times.
+    Another day of funding is, and so is a size or date the first one did not give. After a rejection so is a new filing
+    that says it in other words: a plan that was turned down may be signed now. A headline in other words is not,
+    because the same news is printed many times.
     """
-    if e["source_kind"] == "8-K" and e["ref"] != first["ref"]:
+    if e["source_kind"] == "crypto_funding":  # the reference without the row: a day that is stored again is no new day
+        return e["ref"].rsplit(":", 1)[0] != first["ref"].rsplit(":", 1)[0]
+    if any(_numbers(e.get(k) or "") - _numbers(first.get(k) or "") for k in ("size", "when")):
         return True
-    return any(_numbers(e.get(k) or "") - _numbers(first.get(k) or "") for k in ("size", "when"))
+    return (result == "rejected" and e["source_kind"] == "8-K" and e["ref"] != first["ref"]
+            and _fold(e["quote"]) != _fold(first["quote"]))
 
 
 @dataclass
@@ -542,6 +548,8 @@ class Night:
     run_id: str
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     notes: list[str] = field(default_factory=list)
+    #: For an idea that is judged again on new evidence: what was said about the same trade before.
+    earlier: dict[str, str] = field(default_factory=dict)
     _broken: Counter[str] = field(default_factory=Counter)
 
     def _call(self, stage: str, agent: str, role: str, prompt: str, items: list[str],
@@ -626,8 +634,8 @@ class Night:
         """Close what code can close: ideas that waited too long, repeats, and trades that were tested and failed.
 
         Returns what is ready for the next step. A repeat of an idea that is still open waits for it, because that one
-        may never be judged; after a rejection, one that could change the verdict is judged itself: see :func:`_adds`. It reads only the
-        ledger, so a run that stopped between two rows is put right by the next.
+        may never be judged; one with new evidence is judged itself, with the earlier verdict beside it: see :func:`_adds`.
+        It reads only the ledger, so a run that stopped between two rows is put right by the next.
         """
         now, looked = self.clock(), {r["event_id"]: r for r in self.ledger.of("lookup")}
         for e in self.ledger.pending():
@@ -639,7 +647,8 @@ class Night:
             mine, first = done.get(e["event_id"], {}).get("result"), before.get(_trade(e))
             if first and datetime.fromisoformat(first["at"]) <= datetime.fromisoformat(e["at"]) - timedelta(days=DUPLICATE_DAYS):
                 first = None
-            if first and done.get(first["event_id"], {}).get("result") == "rejected" and _adds(e, first):
+            if first and (was := done.get(first["event_id"])) and _adds(e, first, was["result"]):
+                self.earlier[e["event_id"]] = f"{was['result']} on {was['at'][:10]}: {_clean(was['reason'], 300)}"
                 first = None
             if mine is None and first is None and (failed := looked.get(e["event_id"], {}).get("failed")):
                 self._verdict(e["event_id"], "tested", f"tested before and failed, if Haiku matched it right: {failed}")
@@ -654,6 +663,8 @@ class Night:
         return ready
 
     def _verdict(self, event_id: str, result: str, reason: str, **more: Any) -> None:
+        if event_id in self.earlier:
+            more["earlier"] = self.earlier[event_id]
         self.ledger.add("verdict", self.clock(), run=self.run_id, event_id=event_id, result=result, reason=reason[:600],
                         **more)
 
@@ -700,7 +711,7 @@ class Night:
         batches = in_batches(todo, lambda e: e["event_id"], self.ledger.unanswered("judge"), JUDGE_BATCH)
         for i, batch in enumerate(batches[:MAX_JUDGE_CALLS]):
             said, why, stop = self._call(
-                "judge", "opus", runner.REASONER, judge_prompt(batch, looked, tried, self.clock()),
+                "judge", "opus", runner.REASONER, judge_prompt(batch, looked, tried, self.clock(), self.earlier),
                 [e["event_id"] for e in batch],
                 lambda got: by_number(got.get("verdicts"), "idea", lambda x: isinstance(x.get("keep"), bool)) or None)
             if said is None:
@@ -774,7 +785,8 @@ def _kept_lines(i: int, r: dict[str, Any], e: dict[str, Any], past: dict[str, An
     if new:
         out.append(f"- Check these figures, which Opus gives and the source's sentence does not: {_clean(', '.join(sorted(new)))}")
     return out + [
-        f"- Tested before: {_clean(_past(past), 600)}", f"- Ideas of this kind so far: {c['search_count']['tried']}",
+        f"- Tested before: {_clean(_past(past), 600)}", f"- The same trade judged before: {_clean(r.get('earlier') or 'no')}",
+        f"- Ideas of this kind so far: {c['search_count']['tried']}",
         "- Opus's reasoning, which no code has checked:", f"  - The idea: {_clean(c['thesis'], 900)}",
         f"  - Who is forced: {_clean(lever['forced_party'])} {_clean(lever['forced_incentive'])}",
         f"  - Other side: {_clean(lever['other_side'])} {_clean(lever['other_incentive'])}",
@@ -817,7 +829,8 @@ def report(ledger: Ledger, run_id: str) -> str:
     if rest:
         out += ["## Not kept", ""]
         out += [f"- {_clean(events[r['event_id']]['instrument'], 60)} ({events[r['event_id']]['kind']}), {r['result']}: "
-                f"{_clean(r['reason'], 400)}" for r in rest[:40]]
+                f"{_clean(r['reason'], 400)}{' (The same trade was ' + r['earlier'].split(':')[0] + '.)' if r.get('earlier') else ''}"
+                for r in rest[:40]]
         out += [f"- and {len(rest) - 40} more in the ledger"] if len(rest) > 40 else []
         out += [""]
     c = next((r["counts"] for r in mine if r["type"] == "gathered"), {})
