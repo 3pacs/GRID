@@ -127,7 +127,7 @@ def test_a_coin_is_never_read_from_a_share_with_the_same_letters(monkeypatch) ->
     _stock(store, [120.0] * 30, [8e5] * 30, ticker="SUI")
     store.put("hyperliquid.SUI.open_interest_usd", "hyperliquid", [1.3e7], last=NOW.date(), hour=1)
     got = _look(store, "SUI", coin=True)
-    assert got == V.Normal("not known (no volume on record for the last weeks); positions open on Hyperliquid: $13 million on 2027-01-02")
+    assert got == V.Normal("not known (no volume on record for the last weeks); positions open on Hyperliquid: $13 million on 2027-01-02", coin=True)
     assert not any(sid.startswith("YF:") for sid, _ in store.asked)
     assert _look(store, "SUI") == V.Normal("not known (this could be a coin or a share with the same letters)")
 
@@ -216,7 +216,7 @@ def test_days_count_only_when_whole_and_recent(monkeypatch) -> None:
     for part in ("close", "volume"):
         store.put(f"binance.SOLUSDT.{part}", "binance", [1e3] * 30, hour=23)  # stored before the day ended
     store.put("hyperliquid.SOL.open_interest_usd", "hyperliquid", [2.8e8], last=date(2026, 12, 30), hour=1)
-    assert _look(store, "Solana", ticker=False) == V.Normal("not known (no volume on record for the last weeks)")
+    assert _look(store, "Solana", ticker=False) == V.Normal("not known (no volume on record for the last weeks)", coin=True)
     _stock(store, [50.0] * 30, [1e6] * 30, last=date(2026, 12, 26))
     assert "not known (the last volume on record is from 2026-12-26)" == _look(store).said
     _stock(store, [50.0] * 30, [1e6] * 30, last=date(2026, 12, 27))

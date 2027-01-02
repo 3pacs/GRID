@@ -34,6 +34,11 @@ ET = ZoneInfo("America/New_York")
 MAX_DOC_BYTES = 10_000_000
 MAX_EXCERPT = 6000
 WINDOW = 600
+#: Large amounts are worth reading too: how big the trade is often stands far from the sentence that announces it.
+AMOUNT = re.compile(r"\$\s?\d[\d,.]{0,20}\s(?:million|billion)|\$\s?\d{1,3}(?:,\d{3}){2,5}\b"
+                    r"|\b(?:\d{1,3}(?:,\d{3}){1,5}|\d[\d.]{0,8} million) (?:[a-z]{1,15} ){0,2}(?:shares|units|coins|tokens)\b", re.I)
+AMOUNT_WINDOW = 250
+MAX_AMOUNTS = 6
 
 #: What to look for, strongest first: sources are read in this order. Written on the 1,370 filings of 2026-12-21 to
 #: 12-31. Left out on purpose, because the same reasoning turns each of them down every time: planned share sales, reverse
@@ -144,7 +149,9 @@ def rank(source: Source) -> int:
 
 
 def excerpt(body: str, kinds: Iterable[str]) -> str:
-    """The cover (name, ticker, exchange) and the passages around the matches, in document order, every cut marked.
+    """The cover (name, ticker, exchange), the passages around the matches and then around large amounts, the nearest first.
+
+    They stand in document order, every cut marked.
 
     Room goes to the strongest kind first, so the passage that put a filing near the front is never the one left out.
     """
@@ -159,6 +166,17 @@ def excerpt(body: str, kinds: Iterable[str]) -> str:
         if b - a <= room:
             spans.append((a, b))
             room -= b - a
+    near = [m.start() for h in hits for m in h]
+    amounts = [m for m in AMOUNT.finditer(body) if not any(a <= m.start() and m.end() <= b for a, b in spans)]
+    added = 0
+    for m in sorted(amounts, key=lambda m: min(abs(m.start() - n) for n in near)):
+        a, b = max(0, m.start() - AMOUNT_WINDOW), min(len(body), m.end() + AMOUNT_WINDOW)
+        if added == MAX_AMOUNTS or b - a > room:
+            break
+        if not any(x <= m.start() and m.end() <= y for x, y in spans):
+            spans.append((a, b))
+            room -= b - a
+            added += 1
     merged: list[list[int]] = []
     for a, b in sorted(spans):
         if merged and a <= merged[-1][1]:

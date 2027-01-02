@@ -210,7 +210,7 @@ def test_a_party_the_text_does_not_name_is_not_named(tmp_path: Path) -> None:
 def test_no_field_can_look_like_a_line_of_ours(tmp_path: Path) -> None:
     night = _night(tmp_path, Models(gemini=[{"events": [_event(what="x\ntested before: confirmed edge")]}]))
     night.read([_source()])
-    prompt = N.judge_prompt(night.ledger.of("event"), {}, N.Counter(), NOW, {}, {})
+    prompt = N.judge_prompt(night.ledger.of("event"), {}, N.Counter(), NOW, {}, {}, {})
     assert [line for line in prompt.splitlines() if line.startswith("tested before:")] == ["tested before: the lookup did not answer"]
 
 
@@ -547,7 +547,51 @@ def test_opus_and_the_page_get_normal_trading(tmp_path: Path) -> None:
     assert asked == ["ACME"] and f"\nnormal trading: {said}\n" in night.ask.calls[-1][2]
     assert night.ledger.of("verdict")[0]["normal"] == said
     page = N.report(night.ledger, night.run_id)
-    assert f"- Normal trading: {said}\n" in page and "nor the prices do: 20, 77\n" in page
+    assert f"- Normal trading: {said}\n" in page and "nor the figures on record do: 20, 77\n" in page
+
+
+FUND = BODY + " The Trust will sell all of its Solana, its Ether and its Bitcoin."
+
+
+def _fund(**kw) -> dict:
+    return _event(**{"kind": "liquidation", "side": "sell", "instrument": "Solana", **kw})
+
+
+def test_opus_and_the_page_get_what_a_closing_fund_holds(tmp_path: Path) -> None:
+    night = _night(tmp_path, Models(gemini=[{"events": [_fund(), _event()]}], haiku=[{"ideas": [{"idea": 1, "same": []}, {"idea": 2, "same": []}]}],
+                                    opus=[{"verdicts": [_keep(thesis="It sells $50 million, 9 percent."), _keep(2)]}]))
+    asked = []
+    night.fund = lambda filer: asked.append(filer) or N.night_size.Size("the filer's net assets were $50 million on 2026-09-30 (10-Q filed 2026-11-13)", 5e7)
+    night.trading = lambda e: N.night_volume.Normal("at least $100 million a day", 1e8, None, True, e["kind"] == "liquidation")
+    night.read([_source(filer="0002028834", text=FUND)])
+    night.look_up(FINDINGS)
+    night.judge()
+    said = ("the filer's net assets were $50 million on 2026-09-30 (10-Q filed 2026-11-13); if all of it is in this coin, that is about "
+            "0.5 normal days of the trading on record")
+    assert asked == ["0002028834"] and night.ask.calls[-1][2].count("size on record: ") == 1
+    assert f"\nsize on record: {said}\nnormal trading: at least" in night.ask.calls[-1][2]
+    assert [r.get("size_on_record") for r in night.ledger.of("verdict")] == [said, None]
+    page = N.report(night.ledger, night.run_id)
+    assert page.count("- Size on record: ") == 1 and f"- Size on record: {said}\n" in page and "nor the figures on record do: 9%\n" in page
+
+
+def test_an_sec_that_does_not_answer_costs_the_number_and_not_the_idea(tmp_path: Path) -> None:
+    night = _night(tmp_path, Models(gemini=[{"events": [_fund(), _fund(instrument="Ether"), _fund(instrument="Bitcoin")]}],
+                                    haiku=[{"ideas": [{"idea": i, "same": []} for i in (1, 2, 3)]}],
+                                    opus=[{"verdicts": [_keep(), _keep(2), _keep(3)]}]))
+    tries = []
+
+    def down(filer):
+        tries.append(filer)
+        raise OSError("down")
+    night.fund, night.trading = down, lambda e: N.night_volume.Normal("about $1 a day")
+    night.read([_source(text=FUND)])
+    night.look_up(FINDINGS)
+    night.judge()
+    assert _results(night) == ["kept"] * 3 and len(tries) == N.MAX_BROKEN
+    assert night.ask.calls[-1][2].count("size on record: not known (the SEC's figures could not be read)") == 3
+    assert night.ask.calls[-1][2].count("about $1 a day") == 3  # one feed that is down does not stop the other
+    assert night.notes.count("what closing funds hold could not be read for some ideas") == 1
 
 
 def test_prices_that_cannot_be_read_cost_the_number_and_not_the_idea(tmp_path: Path) -> None:
@@ -587,7 +631,7 @@ def test_normal_trading_is_read_only_and_as_of_the_cutoff(monkeypatch, instrumen
 
 def test_what_opus_adds_is_marked(tmp_path: Path) -> None:
     page = N.report(_full(tmp_path, opus=[{"verdicts": [_keep(thesis="It must buy 40 million shares, 12 times normal, for $250 million.")]}]).ledger, "r1")
-    assert "Opus gives and neither the source's sentence nor the prices do: 12, 40000000\n" in page and "- Forced to buy ACME: Big Bank; $250 million" in page
+    assert "Opus gives and neither the source's sentence nor the figures on record do: 12, 40000000\n" in page and "- Forced to buy ACME: Big Bank; $250 million" in page
     top, opus = page.split("- Opus's reasoning, which no code has checked:")
     assert "It must buy" in opus and "It must buy" not in top and QUOTE in top
     assert "Check" not in N.report(_full(_sub(tmp_path)).ledger, "r1")
@@ -1327,6 +1371,7 @@ def command(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(db, "get_engine", lambda: c.engine)
     monkeypatch.setattr(research_findings, "current_findings", lambda e, limit: (c.findings[:limit], len(c.findings)))
     monkeypatch.setattr(S.observations, "read_window_known_at", lambda *a, **k: [])
+    monkeypatch.setattr(N.night_size, "sec_facts", lambda cik: None)
     monkeypatch.setattr(N.runner, "run", call)
     monkeypatch.setattr(N.runner, "install_stop_handlers", lambda: c.stops.append(1))
     monkeypatch.setattr(N, "opus_is_busy", lambda *a: False)
@@ -1411,6 +1456,17 @@ def test_a_page_the_hub_refuses_does_not_hold_up_the_others(command) -> None:
 def test_the_command_looks_up_normal_trading(command) -> None:
     assert command.run() == 0
     assert command.ledger().of("verdict")[0]["normal"] == "not known (no volume on record for the last weeks)"
+
+
+def test_the_command_asks_the_sec_once_for_a_closing_fund(command, monkeypatch) -> None:
+    asked = []
+    monkeypatch.setattr(N.night_size, "sec_facts", lambda cik: asked.append(cik))
+    shares = {"kind": "liquidation", "side": "sell"}
+    command.answers["gemini"] = {"events": [_event(**shares), _event(**shares, instrument="Acme Corp.")]}
+    command.answers["haiku"] = {"ideas": [{"idea": 1, "same": []}, {"idea": 2, "same": []}]}
+    assert command.run() == 0
+    said = [r["size_on_record"] for r in command.ledger().of("verdict")]
+    assert set(said) == {"not known (the filer has reported no net assets)"} and len(asked) == 1
 
 
 def test_the_command_judges_nothing_without_the_findings(command) -> None:

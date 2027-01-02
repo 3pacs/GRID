@@ -41,12 +41,13 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 from loguru import logger as log
 
-from . import candidate, night_volume, runner
+from . import candidate, night_size, night_volume, runner
 from . import night_sources as src
 
 SCHEMA = "setup-night/1"
@@ -474,12 +475,13 @@ ALREADY TESTED (id | family | question)
 
 
 def judge_prompt(events: list[dict[str, Any]], looked: dict[str, dict[str, Any]], tried: Counter[str], now: datetime,
-                 earlier: dict[str, str], normal: dict[str, str]) -> str:
+                 earlier: dict[str, str], normal: dict[str, str], size: dict[str, str]) -> str:
     def block(e: dict[str, Any]) -> str:
         past = _past(looked.get(e["event_id"], {}))
+        held = f"size on record: {size[e['event_id']]}\n" if e["event_id"] in size else ""
         return (f"{_event_lines(e)}\nsource: {e['source_kind']}, known to us {e['known_at'][:16]} UTC\n"
                 f"tested before: {past}\nthe same trade judged before: {earlier.get(e['event_id'], 'no')}\n"
-                f"normal trading: {normal.get(e['event_id'], 'not known')}\nideas of this kind so far: {tried[e['kind']]}")
+                f"{held}normal trading: {normal.get(e['event_id'], 'not known')}\nideas of this kind so far: {tried[e['kind']]}")
 
     rule, body = _data([(f"IDEA {i}", block(e)) for i, e in enumerate(events, 1)])
     return f"""You judge trading ideas for a small account that can trade listed US stocks, ETFs, options and major
@@ -491,7 +493,8 @@ Keep an idea only when all of this holds:
 2. The forced trading is still ahead, or still going on, at the time above.
 3. You can say who takes the other side and why they get paid for it.
 4. It is large enough against normal trading to move the price. "normal trading" is measured by code from stored
-   prices; "at least" means that only part of the market is on record. A trade spread over months is small each day.
+   prices; "at least" means that only part of the market is on record. "size on record" is what a closing fund last
+   reported to the SEC, for the fund as a whole. A trade spread over months is small each day.
    Where normal trading or the size is not known, say so and keep the idea only if the size plainly matters.
 5. A small account can really trade it. Most sub-$5 shares with wide spreads fail here.
 Where the same trade was judged before, this source brings something new: judge the idea on what is given here, not on
@@ -570,8 +573,11 @@ class Night:
     notes: list[str] = field(default_factory=list)
     #: Normal trading in an event's instrument; None in tests and where no database is at hand.
     trading: Callable[[dict[str, Any]], night_volume.Normal] | None = None
-    #: What Opus was told about it, by event.
+    #: What a closing fund last reported to the SEC; None in tests.
+    fund: Callable[[str], night_size.Size] | None = None
+    #: What Opus was told about these two, by event.
     normal: dict[str, str] = field(default_factory=dict)
+    size: dict[str, str] = field(default_factory=dict)
     #: For an idea that is judged again on new evidence: what was said about the same trade before.
     earlier: dict[str, str] = field(default_factory=dict)
     #: How many ideas for the same trade stand before this one. The first of each trade is judged first.
@@ -706,6 +712,8 @@ class Night:
             more["earlier"] = self.earlier[event_id]
         if event_id in self.normal:
             more["normal"] = self.normal[event_id]
+        if event_id in self.size:
+            more["size_on_record"] = self.size[event_id]
         self.ledger.add("verdict", self.clock(), run=self.run_id, event_id=event_id, result=result, reason=reason[:600],
                         **more)
 
@@ -753,10 +761,10 @@ class Night:
         batches = in_batches(todo, lambda e: e["event_id"], self.ledger.unanswered("judge"), JUDGE_BATCH)
         for i, batch in enumerate(batches[:MAX_JUDGE_CALLS]):
             for e in batch:
-                self.normal[e["event_id"]] = self._normal(e)
+                self._measure(e)
             said, why, stop = self._call(
                 "judge", "opus", runner.REASONER,
-                judge_prompt(batch, looked, tried, self.clock(), self.earlier, self.normal),
+                judge_prompt(batch, looked, tried, self.clock(), self.earlier, self.normal, self.size),
                 [e["event_id"] for e in batch],
                 lambda got: by_number(got.get("verdicts"), "idea", lambda x: isinstance(x.get("keep"), bool)) or None)
             if said is None:
@@ -772,23 +780,29 @@ class Night:
                         self._no_answer("judge", [e["event_id"]], "left out of the answer")
         self.settle()  # repeats of what was just judged
 
-    def _normal(self, e: dict[str, Any]) -> str:
-        """Normal trading in one line, with the stated size against it. A feed that fails costs the number, not the run."""
-        if self.trading is None:
-            return "not known"
-        unread = "not known (the prices could not be read)"
-        if self._broken["prices"] >= MAX_BROKEN:
-            return unread
+    def _measure(self, e: dict[str, Any]) -> None:
+        """Normal trading, with the stated size against it, and what a closing fund holds, each in one line."""
+        normal = self._look("normal trading", self.trading, e) or night_volume.Normal("not known (the prices could not be read)")
+        ratio = night_volume.against(e.get("size"), e["kind"], normal)
+        self.normal[e["event_id"]] = normal.said + (f"; {ratio}" if ratio else "")
+        if e["kind"] == "liquidation":
+            held = self._look("what closing funds hold", self.fund, e.get("filer") or "") or night_size.Size(
+                "not known (the SEC's figures could not be read)")
+            ratio = night_size.against(held, normal)
+            self.size[e["event_id"]] = held.said + (f"; {ratio}" if ratio else "")
+
+    def _look(self, what: str, lookup: Callable[[Any], Any] | None, key: Any) -> Any:
+        """One lookup, or None. A feed that fails costs the number, not the run, and after two failures is left alone."""
+        if lookup is None or self._broken[what] >= MAX_BROKEN:
+            return None
         try:
-            got = self.trading(e)
+            return lookup(key)
         except Exception as exc:  # noqa: BLE001
-            log.warning("normal trading could not be read: {e}", e=type(exc).__name__)
-            self._broken["prices"] += 1
-            if (note := "normal trading could not be read for some ideas") not in self.notes:
+            log.warning("{w} could not be read: {e}", w=what, e=type(exc).__name__)
+            self._broken[what] += 1
+            if (note := f"{what} could not be read for some ideas") not in self.notes:
                 self.notes.append(note)
-            return unread
-        ratio = night_volume.against(e.get("size"), e["kind"], got)
-        return got.said + (f"; {ratio}" if ratio else "")
+            return None
 
     def _judged(self, e: dict[str, Any], v: dict[str, Any], tried: Counter[str]) -> None:
         # Only the texts that were asked for are taken, so nothing else in an answer can reach the ledger.
@@ -845,11 +859,12 @@ def _kept_lines(i: int, r: dict[str, Any], e: dict[str, Any], past: dict[str, An
                    f"\"{_clean(c['instrument'], 60)}\"")
     new = (_numbers(" ".join([c["thesis"], *map(str, lever.values())]))
            - _numbers(" ".join(str(e.get(k) or "") for k in ("instrument", "what", "size", "when", "quote")))
-           - _numbers(re.sub(r"\([^)]*\)| on \d{4}-\d\d-\d\d", "", r.get("normal") or "")))
+           - _numbers(re.sub(r"\([^)]*\)| on \d{4}-\d\d-\d\d", "", f"{r.get('normal') or ''} {r.get('size_on_record') or ''}")))
     if new:
-        out.append(f"- Check these figures, which Opus gives and neither the source's sentence nor the prices do: {_clean(', '.join(sorted(new)))}")
+        out.append(f"- Check these figures, which Opus gives and neither the source's sentence nor the figures on record do: {_clean(', '.join(sorted(new)))}")
     return out + [
         f"- Tested before: {_clean(_past(past), 600)}", f"- The same trade judged before: {_clean(r.get('earlier') or 'no')}",
+        *([f"- Size on record: {_clean(r['size_on_record'])}"] if r.get("size_on_record") else []),
         f"- Normal trading: {_clean(r.get('normal') or 'not known')}",
         f"- Ideas of this kind so far: {c['search_count']['tried']}",
         "- Opus's reasoning, which no code has checked:", f"  - The idea: {_clean(c['thesis'], 900)}",
@@ -1037,7 +1052,8 @@ def run_night(engine: Any, home: Path, raw_dir: Path, *, ask: Ask, days: float, 
         ledger.add("end", clock(), run=run_id, notes=[])
         return ledger, run_id
     ledger.add("start", cutoff, run=run_id, cutoff=cutoff.isoformat())
-    night = Night(ledger, ask, run_id, clock, trading=lambda e: _trading(engine, e, cutoff))
+    night = Night(ledger, ask, run_id, clock, trading=lambda e: _trading(engine, e, cutoff),
+                  fund=cache(lambda filer: night_size.look(filer, cutoff, night_size.sec_facts)))
     broke = None
     try:
         since, gap = _since(ledger, cutoff, days)

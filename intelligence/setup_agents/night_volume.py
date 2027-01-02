@@ -65,6 +65,7 @@ class Normal:
     shares: float | None = None
     #: The numbers cover only part of the market, so normal trading is larger.
     partial: bool = False
+    coin: bool = False
 
 
 def look(conn: Any, instrument: str, *, ticker: bool, coin: bool, cutoff: datetime, words: str = "", kind: str = "") -> Normal:
@@ -187,7 +188,7 @@ def _coin(conn: Any, coin: str, cutoff: datetime) -> Normal:
     held = _days(conn, f"hyperliquid.{coin}.open_interest_usd", "hyperliquid", cutoff, timedelta())
     if held and (cutoff.astimezone(UTC).date() - max(held)).days <= 2:
         said += f"; positions open on Hyperliquid: ${short(held[max(held)].value)} on {max(held)}"
-    return Normal(said, dollars, None, dollars is not None)
+    return Normal(said, dollars, None, dollars is not None, True)
 
 
 def short(x: float) -> str:
@@ -225,5 +226,8 @@ def against(size: str | None, kind: str, normal: Normal) -> str:
     if not usual or not amount:
         return ""
     days = amount / usual
-    said = f"{days:,.0f}" if days >= 10 else f"{days:.2g}" if days >= 0.01 else "0.01"
-    return f"the stated size is {'at most' if normal.partial or days < 0.01 else 'about'} {said} normal days of trading"
+    return f"the stated size is {'at most' if normal.partial or days < 0.01 else 'about'} {days_of(days)} normal days of trading"
+
+
+def days_of(days: float) -> str:
+    return f"{days:,.0f}" if days >= 10 else f"{days:.2g}" if days >= 0.01 else "0.01"
