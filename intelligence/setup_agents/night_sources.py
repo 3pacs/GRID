@@ -39,7 +39,7 @@ WINDOW = 600
 #: 12-31. Left out on purpose, because the same reasoning turns each of them down every time: planned share sales, reverse
 #: splits and open-ended buyback programs (the company chooses), takeover and tender offers (the bidder buys at a fixed
 #: price that is already public) and delistings (holders can sell before or wait, and the shares are mostly too small to
-#: trade). Opus rejected all 15 offers and delistings of those days for these reasons.
+#: trade). Opus rejected every offer and delisting of those days for these reasons.
 KINDS: dict[str, re.Pattern[str]] = {k: re.compile(v, re.I) for k, v in {
     "index_change": r"\b(?:add(?:ed|ition)?|remov(?:ed|al)|join\w{0,12}|inclu(?:ded|sion)|delet(?:ed|ion)|replac\w{1,12})\b[^.]{0,80}"
                     r"(?:S&P (?:500|MidCap 400|SmallCap 600)|Russell (?:1000|2000|3000)|Nasdaq-100|\bMSCI\b)",

@@ -62,7 +62,8 @@ WHO = {
 }
 KINDS = (*WHO, "crypto_crowding")
 SIDES = ("buy", "sell")
-#: Three sources keep a Gemini call well inside its time limit; five took up to 159 s of 180.
+#: Small, so that a call that runs out of time costs few sources. It does not make calls fast: in trials the time did
+#: not follow the prompt's length, and calls of three took up to 160 s of the 170 s the reader is given.
 BATCH = 3
 LOOKUP_BATCH = 15
 JUDGE_BATCH = 12
