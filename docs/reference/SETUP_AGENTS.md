@@ -187,6 +187,13 @@ python -m intelligence.setup_agents.night resume --data-dir <dir>     # after a 
   the oldest source nobody has read yet, at most 60 days. What falls out of that unread is named. Each run has its own
   page; one that did not arrive is sent again by a later run with `--post`, after that night's own page and at most
   five a night. A dead feed, a skipped agent, unread filings and anything left over are named.
+- **Normal trading:** before Opus judges, code looks up how much the instrument trades on a normal day
+  (`night_volume.py`) and, when the size is one plain amount of dollars or shares, how many such days it equals.
+  Stocks: close times volume, the middle of the last 20 sessions, from Tiingo or else Yahoo, never mixed. Stocks that
+  neither carries: FINRA's count of trades made off the exchanges, given as "at least". Coins: Binance where it is
+  stored, and the positions open on Hyperliquid. Data older than 6 days, fewer than 10 days, a name without a ticker,
+  or a symbol that is both a coin and a share is "not known" with the reason. Opus, the page and the verdict row
+  (`normal`) get the same line. Only what GRID had at the start of the run counts.
 - **The same trade** is the same ticker, side and kind within 30 days; for a name that is not a ticker, also the same
   filer. Evidence that any earlier idea for that trade already had is closed as a repeat. New evidence is judged on its
   own, with the earlier verdict shown to Opus and on the page: another size or date, also when one of them is not

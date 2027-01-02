@@ -46,7 +46,7 @@ from typing import Any
 
 from loguru import logger as log
 
-from . import candidate, runner
+from . import candidate, night_volume, runner
 from . import night_sources as src
 
 SCHEMA = "setup-night/1"
@@ -474,11 +474,12 @@ ALREADY TESTED (id | family | question)
 
 
 def judge_prompt(events: list[dict[str, Any]], looked: dict[str, dict[str, Any]], tried: Counter[str], now: datetime,
-                 earlier: dict[str, str]) -> str:
+                 earlier: dict[str, str], normal: dict[str, str]) -> str:
     def block(e: dict[str, Any]) -> str:
         past = _past(looked.get(e["event_id"], {}))
         return (f"{_event_lines(e)}\nsource: {e['source_kind']}, known to us {e['known_at'][:16]} UTC\n"
-                f"tested before: {past}\nthe same trade judged before: {earlier.get(e['event_id'], 'no')}\nideas of this kind so far: {tried[e['kind']]}")
+                f"tested before: {past}\nthe same trade judged before: {earlier.get(e['event_id'], 'no')}\n"
+                f"normal trading: {normal.get(e['event_id'], 'not known')}\nideas of this kind so far: {tried[e['kind']]}")
 
     rule, body = _data([(f"IDEA {i}", block(e)) for i, e in enumerate(events, 1)])
     return f"""You judge trading ideas for a small account that can trade listed US stocks, ETFs, options and major
@@ -489,8 +490,9 @@ Keep an idea only when all of this holds:
    may sell shares when it likes is not forced. A planned or authorized amount is not a forced trade.
 2. The forced trading is still ahead, or still going on, at the time above.
 3. You can say who takes the other side and why they get paid for it.
-4. It is large enough against normal trading to move the price. If you do not know normal trading, say so in the
-   thesis and keep it only if the size plainly matters.
+4. It is large enough against normal trading to move the price. "normal trading" is measured by code from stored
+   prices; "at least" means that only part of the market is on record. A trade spread over months is small each day.
+   Where normal trading or the size is not known, say so and keep the idea only if the size plainly matters.
 5. A small account can really trade it. Most sub-$5 shares with wide spreads fail here.
 Where the same trade was judged before, this source brings something new: judge the idea on what is given here, not on
 the earlier verdict. Use only the facts given. Do not invent a price, a volume or a date. Most ideas should be rejected; keeping none is a
@@ -566,6 +568,10 @@ class Night:
     run_id: str
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     notes: list[str] = field(default_factory=list)
+    #: Normal trading in an event's instrument; None in tests and where no database is at hand.
+    trading: Callable[[dict[str, Any]], night_volume.Normal] | None = None
+    #: What Opus was told about it, by event.
+    normal: dict[str, str] = field(default_factory=dict)
     #: For an idea that is judged again on new evidence: what was said about the same trade before.
     earlier: dict[str, str] = field(default_factory=dict)
     #: How many ideas for the same trade stand before this one. The first of each trade is judged first.
@@ -698,6 +704,8 @@ class Night:
     def _verdict(self, event_id: str, result: str, reason: str, **more: Any) -> None:
         if event_id in self.earlier:
             more["earlier"] = self.earlier[event_id]
+        if event_id in self.normal:
+            more["normal"] = self.normal[event_id]
         self.ledger.add("verdict", self.clock(), run=self.run_id, event_id=event_id, result=result, reason=reason[:600],
                         **more)
 
@@ -744,8 +752,11 @@ class Night:
         tried = Counter(r["kind"] for r in self.ledger.of("event"))
         batches = in_batches(todo, lambda e: e["event_id"], self.ledger.unanswered("judge"), JUDGE_BATCH)
         for i, batch in enumerate(batches[:MAX_JUDGE_CALLS]):
+            for e in batch:
+                self.normal[e["event_id"]] = self._normal(e)
             said, why, stop = self._call(
-                "judge", "opus", runner.REASONER, judge_prompt(batch, looked, tried, self.clock(), self.earlier),
+                "judge", "opus", runner.REASONER,
+                judge_prompt(batch, looked, tried, self.clock(), self.earlier, self.normal),
                 [e["event_id"] for e in batch],
                 lambda got: by_number(got.get("verdicts"), "idea", lambda x: isinstance(x.get("keep"), bool)) or None)
             if said is None:
@@ -760,6 +771,20 @@ class Night:
                     else:
                         self._no_answer("judge", [e["event_id"]], "left out of the answer")
         self.settle()  # repeats of what was just judged
+
+    def _normal(self, e: dict[str, Any]) -> str:
+        """Normal trading in one line, with the stated size against it. A feed that fails costs the number, not the run."""
+        if self.trading is None:
+            return "not known"
+        try:
+            got = self.trading(e)
+        except Exception:  # noqa: BLE001
+            log.exception("normal trading could not be read")
+            if (note := "normal trading could not be read for some ideas") not in self.notes:
+                self.notes.append(note)
+            return "not known (the prices could not be read)"
+        ratio = night_volume.against(e.get("size"), got)
+        return got.said + (f"; {ratio}" if ratio else "")
 
     def _judged(self, e: dict[str, Any], v: dict[str, Any], tried: Counter[str]) -> None:
         # Only the texts that were asked for are taken, so nothing else in an answer can reach the ledger.
@@ -815,11 +840,13 @@ def _kept_lines(i: int, r: dict[str, Any], e: dict[str, Any], past: dict[str, An
         out.append(f"- Check the instrument: the source says \"{_clean(e['instrument'], 60)}\", Opus says "
                    f"\"{_clean(c['instrument'], 60)}\"")
     new = (_numbers(" ".join([c["thesis"], *map(str, lever.values())]))
-           - _numbers(" ".join(str(e.get(k) or "") for k in ("instrument", "what", "size", "when", "quote"))))
+           - _numbers(" ".join(str(e.get(k) or "") for k in ("instrument", "what", "size", "when", "quote")))
+           - _numbers(r.get("normal") or ""))
     if new:
-        out.append(f"- Check these figures, which Opus gives and the source's sentence does not: {_clean(', '.join(sorted(new)))}")
+        out.append(f"- Check these figures, which Opus gives and neither the source's sentence nor the prices do: {_clean(', '.join(sorted(new)))}")
     return out + [
         f"- Tested before: {_clean(_past(past), 600)}", f"- The same trade judged before: {_clean(r.get('earlier') or 'no')}",
+        f"- Normal trading: {_clean(r.get('normal') or 'not known')}",
         f"- Ideas of this kind so far: {c['search_count']['tried']}",
         "- Opus's reasoning, which no code has checked:", f"  - The idea: {_clean(c['thesis'], 900)}",
         f"  - Who is forced: {_clean(lever['forced_party'])} {_clean(lever['forced_incentive'])}",
@@ -1006,7 +1033,7 @@ def run_night(engine: Any, home: Path, raw_dir: Path, *, ask: Ask, days: float, 
         ledger.add("end", clock(), run=run_id, notes=[])
         return ledger, run_id
     ledger.add("start", cutoff, run=run_id, cutoff=cutoff.isoformat())
-    night = Night(ledger, ask, run_id, clock)
+    night = Night(ledger, ask, run_id, clock, trading=lambda e: _trading(engine, e, cutoff))
     broke = None
     try:
         since, gap = _since(ledger, cutoff, days)
@@ -1027,6 +1054,14 @@ def run_night(engine: Any, home: Path, raw_dir: Path, *, ask: Ask, days: float, 
         broke = type(exc).__name__
     ledger.add("end", clock(), run=run_id, notes=night.notes, broke=broke)
     return ledger, run_id
+
+
+def _trading(engine: Any, e: dict[str, Any], cutoff: datetime) -> night_volume.Normal:
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        conn.exec_driver_sql("SET LOCAL statement_timeout = '10s'")
+        return night_volume.look(conn, e["instrument"], ticker=_is_ticker(e["instrument"]),
+                                 coin=e["source_kind"] == "crypto_funding", cutoff=cutoff)
 
 
 def _since(ledger: Ledger, cutoff: datetime, days: float) -> tuple[datetime, list[str]]:
