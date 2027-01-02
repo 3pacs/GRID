@@ -545,6 +545,7 @@ def test_opus_and_the_page_get_normal_trading(tmp_path: Path) -> None:
     night.judge()
     said = "about $100 million a day (the middle of 20 sessions to 2026-12-31); the stated size is about 2.5 normal days of trading"
     assert asked == ["ACME"] and f"\nnormal trading: {said}\n" in night.ask.calls[-1][2]
+    assert '"alone" means that only part of the market is on record, so the whole market trades more' in " ".join(night.ask.calls[-1][2].split())
     assert night.ledger.of("verdict")[0]["normal"] == said
     page = N.report(night.ledger, night.run_id)
     assert f"- Normal trading: {said}\n" in page and "nor the prices do: 20, 77\n" in page

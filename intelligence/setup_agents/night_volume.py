@@ -43,21 +43,22 @@ COIN_NAMES = {"bitcoin": "BTC", "ether": "ETH", "ethereum": "ETH", "solana": "SO
 COIN_SYMBOLS = frozenset(HL_COINS) | frozenset("""ADA ALGO ATOM BAT BCH BNB BONK DASH DOT ENA ETC FIL GRT HBAR HYPE ICP LDO LTC
 MANA MATIC NEAR PEPE POL SHIB STX TAO TON TRX UNI USDC USDT WLD XLM XMR XTZ ZEC""".split())
 _COIN_WORDS = re.compile(r"(?i)\b(?:coins?|tokens?|crypto\w*|blockchain|digital assets?)\b")
-_PLACE = (r"(?:Toronto|TSX Venture|Canadian|London|Dublin|Paris|Amsterdam|Brussels|Lisbon|Madrid|Milan|Borsa Italiana|Frankfurt|"
+_PLACE = (r"(?i:Toronto|TSX Venture|Canadian|London|Dublin|Paris|Amsterdam|Brussels|Lisbon|Madrid|Milan|Borsa Italiana|Frankfurt|"
           r"Swiss|Zurich|Vienna|Warsaw|Stockholm|Oslo|Copenhagen|Helsinki|Johannesburg|Tel Aviv|Tokyo|Korea|Seoul|Taiwan|"
           r"Shanghai|Shenzhen|Hong Kong|Singapore|Bombay|Mumbai|Australian|Sydney|Mexican|Sao Paulo)")
 #: Markets abroad by name. A name that is not here is still seen when it stands right before the ticker: "(SIX: ROG)".
 _ABROAD = re.compile(
     r"\b(?:(?i:Nasdaq) (?:Stockholm|Helsinki|Copenhagen|Iceland|Nordic|Baltic|Dubai|First North)|(?i:Cboe) (?:Canada|Europe|Australia)|(?i:TSXV?)|"
     r"CSE|LSE|AIM|ASX|HKEX|SEHK|NSE|BSE|SGX|JSE|KRX|TSE|Euronext|Xetra|"
-    rf"{_PLACE}(?:(?: Stock| Securities)? Exchange|[ -](?i:listed))|(?i:listed (?:on|in) (?:the )?){_PLACE})\b")
-#: The ending that price feeds give a ticker abroad: "CCO.TO".
-_ABROAD_AFTER = re.compile(r"\.(?:TO|V|NE|CN|L|IR|PA|AS|BR|LS|MC|MI|DE|F|SW|VI|WA|ST|OL|CO|HE|JO|TA|T|KS|KQ|TW|SS|SZ|HK|SI|BO|NS|AX|MX|SA)\b")
+    rf"{_PLACE}(?i:(?: Stock| Securities)? Exchanges?|[ -]listed)|(?i:(?:listed|trad(?:es?|ed|ing)) (?:on|in) (?:the )?){_PLACE})\b")
+#: The ending that price feeds give a ticker abroad: "CCO.TO", "CCO:CA".
+_ABROAD_AFTER = re.compile(r"(?::CA|\.(?:TO|V|NE|CN|L|IR|PA|AS|BR|LS|MC|MI|DE|F|SW|VI|WA|ST|OL|CO|HE|JO|TA|T|KS|KQ|TW|SS|SZ|HK|SI|BO|NS|AX|MX|SA))\b")
 _US = r"(?i:\b(?:NYSE|New York Stock Exchange|Nasdaq|Cboe|AMEX|BATS|OTC|(?-i:US))(?:[ -]?(?:American|Arca|MKT|BZX|GS|GM|CM|QB|QX|Pink|Global|Select|Capital|Stock|Markets?|Exchange))*)"
 _QUOTE = r"\s?[\"'\u201c\u2018]?$"
 #: A US exchange that is attached to the ticker after it: "NYSE: ", "NYSE and TSX: ", "on the NYSE under the symbol ".
 _US_BEFORE = re.compile(rf"{_US}(?:\s?(?:,|/|&|and)\s?(?:the )?[A-Z]{{2,5}})*\s?:{_QUOTE}|{_US},? (?:under|with) the (?:ticker )?(?:symbol|ticker):?{_QUOTE}")
-_OTHER_BEFORE = re.compile(rf"\b(?:(?!SYMBOL|TICKER)[A-Z]{{2,6}}|{_PLACE})\s?:{_QUOTE}")
+#: Any other market before the ticker, known here or not: "TSX: ", "Paris: ", "(Deutsche B\u00f6rse: ".
+_OTHER_BEFORE = re.compile(rf"(?:\b(?:(?!SYMBOL|TICKER)[A-Z]{{2,6}}|{_PLACE})|\((?!(?i:[^():]*\b(?:symbol|ticker|common stock|shares|class)\b))[^():]{{2,40}})\s?:{_QUOTE}")
 #: A day, or the last three, this far below the middle day is what a reverse split does to a count of shares.
 DROP = 2.5
 FEEDS = {"TIINGO": "Tiingo prices", "yfinance": "Yahoo prices, not checked as final"}
@@ -86,7 +87,7 @@ def look(conn: Any, instrument: str, *, ticker: bool, coin: bool, cutoff: dateti
         return Normal("not known (the source gives no ticker)")
     listed = _listed(instrument, words)
     if listed == "abroad":
-        return Normal("not known (the source gives the ticker on an exchange abroad)")
+        return Normal("not known (the source names a market that may be abroad, and no US exchange right before the ticker)")
     signs = (instrument in COIN_SYMBOLS) + bool(_COIN_WORDS.search(words))
     # What is bought back or joins an index is nearly always a share (DoorDash is DASH), so there it takes both signs.
     if listed != "us" and signs > (kind in ("buyback", "index_change")):
@@ -98,7 +99,7 @@ def look(conn: Any, instrument: str, *, ticker: bool, coin: bool, cutoff: dateti
 
 
 def _listed(instrument: str, words: str) -> str:
-    """Where the source says this ticker trades: "us", "abroad", or nothing when it does not say.
+    """Where the source says this ticker trades: "us", "abroad" when it may be, or nothing when it does not say.
 
     Only an exchange attached to the ticker makes it American: a company can have another ticker at home, and a closing
     trust names the exchange its own shares leave.
