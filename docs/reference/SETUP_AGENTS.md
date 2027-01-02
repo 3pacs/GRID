@@ -151,13 +151,17 @@ python -m intelligence.setup_agents usage --data-dir <dir> --hours 24
 ## Paper size of a fly (the owner's rule, 2027-01-02)
 
 - The routing that opens paper trades passes `position_size=0.03` to `PaperTradingEngine.open_trade` for every
-  fly: about 3 % of the strategy's paper capital, not 10 %. The engine's default is 1.0, so the size must be given.
-- Why: `paper_engine` kills a strategy at a 5 % drawdown or at 90 % of its capital, from trade 20 on. A fly that wins
-  60 % on one trade in four and loses 15 % on the others earns 3.75 % a trade, yet at 10 % size those guards
-  kill it about 9 times in 10 by trade 20. At 3 % it is about 1 time in 9.
-- Limit: 3 % protects the first reviews, not a long record. In the same simulation about 6 in 10 of these flies are
-  killed by trade 80. The cause is a fixed 5 % drawdown that does not know how many trades were made. If a fly can lose its
-  whole debit, 3 % is too large even at trade 20. Settle the guard before a fly strategy nears 40 closed trades.
+  fly, not 0.10: 3 % of the paper capital the engine was started with (`initial_capital`), not of the strategy's
+  current capital. The engine's default is 1.0, so the size must be given.
+- Why: `paper_engine` kills a strategy at a 5 % drawdown or at 90 % of its capital, from trade 20 on. Take a fly that
+  wins 60 % of its debit on one trade in four and loses 15 % on the others: it earns 3.75 % of the debit a trade before
+  costs. In a simulation (not observed trades) those guards kill it by trade 20 in about 93 % of runs at 10 %
+  size and 12 % at 3 %.
+- Limit: 3 % protects the first reviews, not a long record. In the same simulation about 59 % of runs are killed by
+  trade 80, because the 5 % drawdown limit does not grow with the number of trades. The model draws trades
+  independently and leaves out costs, clustered losses and losses larger than 15 %. Model those before changing the
+  guard or calling a fly viable, and do it before a fly strategy nears 40 closed trades. The guard and the
+  expectancy review are unchanged.
 
 ## Not built yet
 
