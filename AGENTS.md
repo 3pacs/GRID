@@ -111,12 +111,21 @@ details.
 
 ## Deployment and handoff
 
-- Merges to main need an independent accept at the exact head (Codex's, or
-  another reviewer's when Codex wrote the change), green CI and the merge
-  coordinator's ACK. They do not need Anik's word for each pull request (the
-  owner, 2026-12-29). A new push voids the accept and the ACK, and an open HOLD
-  blocks the merge. Releases, shared-service restarts, migrations and
-  activations are still Anik's alone.
+- A merge needs an independent accept at the exact head (Codex's, or another
+  reviewer's when Codex wrote the change), green CI and the merge coordinator's
+  ACK. A new push voids the accept and the ACK, and an open HOLD blocks the
+  merge.
+- A code-only change that meets this with Codex's accept does not wait for the
+  owner's word; with another reviewer's accept it still does. Code only means:
+  the merge and its deploy cause nothing beyond building and switching to the
+  new release and restarting the services every push restarts.
+- Restarts of any other service, activations, migrations, deletions and data
+  changes need the owner's yes each time. If the merge itself would cause one
+  (a migration the deploy applies, a unit it starts, a job that writes or
+  deletes on its first run), get that yes before the merge, or put the effect
+  behind a switch only the owner turns. Trades and releases stay the owner's
+  alone. The clean-up of unused releases that every deploy runs is a deletion:
+  it needs the owner's yes for that merge, or a standing one.
 - One automatic activation is approved (the owner, 2026-12-17): weekly, Sunday
   02:00 UTC, `grid-scheduler` onto the live release, in
   `.github/workflows/scheduler-weekly-activation.yml`. That workflow is
@@ -124,9 +133,9 @@ details.
   an idle proof and sets its mode to restart. Until then every activation still
   needs the manual dispatch with the acknowledgement.
 - One queue merges GRID (Anik, 2026-12-29): the GRID project on claude.ai runs
-  it, and no other session merges a pull request here. It merges one at a time,
-  each after the previous deploy is healthy, because `deploy.yml` keeps only one
-  run waiting and cancels an older one. Right before each merge it checks that no
+  it, and no other session merges a pull request here, the daily milestone
+  driver included (2027-01-02). It merges one at a time, each after the
+  previous deploy is healthy, because `deploy.yml` keeps only one run waiting and cancels an older one. Right before each merge it checks that no
   `deploy.yml` run, from a push or a manual dispatch, is queued, pending or in
   progress. After a merge from outside the queue it first waits until every such
   run has finished healthy. To ask for a slot, comment on your pull request with

@@ -3,3 +3,7 @@
   - Unchanged: the merge coordinator's ACK, and the owner's sole say over releases, shared-service restarts, migrations and activations.
   - Verified: `tests/test_coordination_entries.py`. Documentation only; nothing run on any server.
   - Left: independent review and CI.
+- 2027-01-02 claude, same branch, main `af0f4895` merged in. Narrowed after Codex's review (comment 8202833685) and the owner's decision of 2027-01-02.
+  - Decision: text sent for the owner by their assistant, which the owner was shown and allowed, received 2027-01-02 01:55 UTC: "the GRID project does every GRID merge, the daily milestone driver's included (vault D-a8e9). Code-only changes that Codex has cleared stop waiting for Anik's word. Restarts, activations, migrations, deletions and data changes still need Anik each time." It is not a message the owner typed.
+  - `AGENTS.md`: the existing one-queue rule now names the milestone driver; the merge rule defines a code-only change, and asks for the owner's yes before a merge that itself causes a restart beyond the usual ones, an activation, a migration, a deletion or a data change.
+  - Left: whether the owner gives a standing yes to the release clean-up every deploy runs; Codex's review of the new head; CI.
