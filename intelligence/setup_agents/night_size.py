@@ -65,18 +65,20 @@ def look(filer: str, cutoff: datetime, facts: Facts) -> Size:
         except (KeyError, TypeError, ValueError):
             continue
         if at <= filed <= today and math.isfinite(value) and re.fullmatch(r"10-[KQ][\w/]{0,4}", form):
-            newest = max(newest, filed)
+            if not form.endswith("/A"):  # an amendment may hold a cover page and nothing else
+                newest = max(newest, filed)
             if (tag, unit) == ("AssetsNet", "USD"):
                 found.append((at, filed, value, form))
     if not found:
         return Size("not known (the SEC's figures give no net assets for the filer)")
     at, filed, value, form = max(found, key=lambda x: x[:2])
-    if newest > filed:
+    # A report may repeat an old figure beside no new one, so what counts is when this period was first reported.
+    if newest > min(x[1] for x in found if x[0] == at):
         return Size(f"not known (the filer's newest report, filed {newest}, gives no newer net assets than those of {at})")
     if (today - at).days > MAX_AGE_DAYS:
         return Size(f"not known (the last net assets on record are from {at})")
     if value < MIN_DOLLARS:
-        return Size(f"not known (net assets were under $1 million on {at}, as in a fund that has only just started)")
+        return Size(f"not known (net assets were under $1 million on {at})")
     return Size(f"net assets, after debts, of {_name(body)}, which filed this: ${short(value)} on {at} ({form} filed {filed}), all its "
                 "funds together; they can have changed since", value)
 

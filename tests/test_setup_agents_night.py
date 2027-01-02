@@ -559,21 +559,24 @@ def _fund(**kw) -> dict:
 
 def test_opus_and_the_page_get_what_a_closing_fund_holds(tmp_path: Path) -> None:
     night = _night(tmp_path, Models(gemini=[{"events": [_fund(), _event()]}], haiku=[{"ideas": [{"idea": 1, "same": []}, {"idea": 2, "same": []}]}],
-                                    opus=[{"verdicts": [_keep(thesis="It sells $50 million, 9 percent."), _keep(2)]}]))
+                                    opus=[{"verdicts": [_keep(thesis="It sells $50 million, 9 percent, in 21 days, or 900 million."), _keep(2)]}]))
     asked = []
-    night.fund = lambda filer: asked.append(filer) or N.night_size.Size("the filer's net assets were $50 million on 2026-09-30 (10-Q filed 2026-11-13)", 5e7)
+    night.fund = lambda filer: asked.append(filer) or N.night_size.Size(
+        "net assets, after debts, of 21Shares 900 million ETF, which filed this: $50 million on 2026-09-30 (10-Q filed 2026-11-13)", 5e7)
     night.trading = lambda e: N.night_volume.Normal("at least $100 million a day", 1e8, None, True, e["kind"] == "liquidation")
     night.read([_source(filer="0002028834", text=FUND)])
     night.look_up(FINDINGS)
     night.judge()
-    said = ("the filer's net assets were $50 million on 2026-09-30 (10-Q filed 2026-11-13); if all of it is in this coin, that is about "
+    said = ("net assets, after debts, of 21Shares 900 million ETF, which filed this: $50 million on 2026-09-30 (10-Q filed 2026-11-13); if all of it is in this coin, that is about "
             "0.5 normal days of the trading on record")
     assert "only if that company is the fund that closes" in " ".join(night.ask.calls[-1][2].split())
+    read = " ".join(night.ask.calls[0][2].split())
+    assert "such as a loan, a merger price or the shares outstanding. For notes that are called, sold or hedged" in read
     assert asked == ["0002028834"] and night.ask.calls[-1][2].count("size on record: ") == 1
     assert f"\nsize on record: {said}\nnormal trading: at least" in night.ask.calls[-1][2]
     assert [r.get("size_on_record") for r in night.ledger.of("verdict")] == [said, None]
     page = N.report(night.ledger, night.run_id)
-    assert page.count("- Size on record: ") == 1 and f"- Size on record: {said}\n" in page and "nor the figures on record do: 9%\n" in page
+    assert page.count("- Size on record: ") == 1 and f"- Size on record: {said}\n" in page and "nor the figures on record do: 21, 9%, 900000000\n" in page
 
 
 def test_an_sec_that_does_not_answer_costs_the_number_and_not_the_idea(tmp_path: Path) -> None:

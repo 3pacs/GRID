@@ -431,7 +431,8 @@ Answer with one JSON object and nothing else: {{"events": [...]}}. An empty list
       the company or fund, never only "common stock". For a fund that closes, what it holds if the text says so
   "what": one plain sentence, what happens
   "size": how much that party has to trade because of this event, copied exactly from the text. null when the text does
-      not say, or when an amount is about something else, such as a loan, a merger price or the shares outstanding
+      not say, or when an amount is about something else, such as a loan, a merger price or the shares outstanding.
+      For notes that are called, sold or hedged, it is the amount of those notes
   "when": the date or window, copied exactly from the text, or null
   "quote": the sentence that says so, copied word for word, 20 to 500 characters, from one place in the text
 At most 3 events for one source.
@@ -861,7 +862,7 @@ def _kept_lines(i: int, r: dict[str, Any], e: dict[str, Any], past: dict[str, An
                    f"\"{_clean(c['instrument'], 60)}\"")
     new = (_numbers(" ".join([c["thesis"], *map(str, lever.values())]))
            - _numbers(" ".join(str(e.get(k) or "") for k in ("instrument", "what", "size", "when", "quote")))
-           - _numbers(re.sub(r"\([^)]*\)| on \d{4}-\d\d-\d\d", "", f"{r.get('normal') or ''} {r.get('size_on_record') or ''}")))
+           - _numbers(re.sub(r"\([^)]*\)| on \d{4}-\d\d-\d\d| of .*, which filed this:", "", f"{r.get('normal') or ''} {r.get('size_on_record') or ''}")))
     if new:
         out.append(f"- Check these figures, which Opus gives and neither the source's sentence nor the figures on record do: {_clean(', '.join(sorted(new)))}")
     return out + [

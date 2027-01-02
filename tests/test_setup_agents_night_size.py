@@ -50,10 +50,17 @@ def test_a_newer_report_without_net_assets_overtakes_the_old_figure() -> None:
     said = "not known (the filer's newest report, filed 2026-11-13, gives no newer net assets than those of 2026-06-30)"
     old = _row("2026-06-30", "2026-08-14", 7e8)
     assert _look(old, _row("2025-12-31", "2026-11-13", 6e8)).said == said
+    assert _look(old, _row("2026-06-30", "2026-11-13", 7e8)).said == said  # the newer report repeats it beside no new figure
     shares = [{**_row("2026-11-06", "2026-11-13", 860_000)}]
     assert Z.look("1", NOW, lambda cik: _body(old, EntityCommonStockSharesOutstanding=shares)).said == said
     later = [{**_row("2026-11-06", "2027-01-02", 860_000)}, {**_row("2026-11-06", "2026-11-13", 860_000, "8-K")}]
     assert Z.look("1", NOW, lambda cik: _body(old, EntityCommonStockSharesOutstanding=later)).dollars == 7e8  # unseen, or no report
+
+
+def test_an_amendment_does_not_overtake_a_figure() -> None:
+    cover = [_row("2026-11-20", "2026-12-01", 860_000, "10-Q/A")]
+    body = _body(_row("2026-09-30", "2026-11-13"), EntityCommonStockSharesOutstanding=cover)
+    assert Z.look("1", NOW, lambda cik: body).dollars == 9_786_070
 
 
 def test_the_line_says_whose_figure_it_is_in_plain_words() -> None:
@@ -68,7 +75,7 @@ def test_no_other_figure_is_taken_for_net_assets() -> None:
     body = _body(row)
     body["facts"]["us-gaap"] = {"Assets": {"units": {"USD": [{**row, "val": 9e9}]}}, **body["facts"]["us-gaap"],
                                 "AssetsNetPerShare": {"units": {"USD": [{**row, "val": 8e9}]}}}
-    body["facts"]["us-gaap"]["AssetsNet"]["units"]["EUR"] = [{**row, "val": 7e9}]
+    body["facts"]["us-gaap"]["AssetsNet"]["units"] = {"EUR": [{**row, "val": 7e9}], "USD": [row]}
     assert Z.look("1", NOW, lambda cik: body).dollars == 9_786_070
 
 
