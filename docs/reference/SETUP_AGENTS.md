@@ -1,6 +1,7 @@
 # Setup-hunting agents — candidate format and paced runner (phase 0)
 
-Code: `intelligence/setup_agents/`. Tests: `tests/test_setup_agents_candidate.py`, `tests/test_setup_agents_runner.py`.
+Code: `intelligence/setup_agents/`. Tests: `tests/test_setup_agents_candidate.py`, `tests/test_setup_agents_runner.py`,
+`tests/test_setup_agents_night.py`.
 Nothing here schedules itself, places an order, or touches a service.
 
 ## The plan in one paragraph
@@ -153,3 +154,35 @@ python -m intelligence.setup_agents usage --data-dir <dir> --hours 24
 The live scanner over the playbook cards, the Gemini lever reader's prompts and parsing, the
 routing to `paper_engine` / texts / digest, and the scheduler units. Installing the units is the
 owner's step.
+
+## Night research run (`night.py`, `night_sources.py`)
+
+One run reads public sources GRID already holds and leaves a short list of forced trades. Paper only: it reads no
+price and no outcome, trades nothing and sends no text. Nothing here schedules it.
+
+```bash
+python -m intelligence.setup_agents.night run --data-dir <dir> --raw-dir <8-K collector>/raw [--post]
+python -m intelligence.setup_agents.night resume --data-dir <dir>     # after a pause
+```
+
+| step | who | what it may do | what code checks |
+|---|---|---|---|
+| sources | code | picks 8-Ks by keyword, index and buyback headlines, and coins whose funding is extreme against their own 90 days | GRID had the version by the cutoff; a filing's text hashes to its `body_sha256` |
+| read | Gemini | who trades, which side, what, how much, when, with a quote | quote is in the text word for word; instrument and every number are in the text; a size or date that is not there word for word counts as not stated |
+| look up | Haiku | names recorded findings that tested the same trade | only ids from the list count; a closed `NOT_CONFIRMED` or `FAILED_BAR` stops the idea |
+| judge | Opus | is somebody forced, and is the trade still ahead | a kept idea must be a valid `setup-candidate/1` with all five lever fields |
+| report | code | short list, what was not kept and why, what was not read | |
+
+- **Ledger:** `<dir>/night/ledger.jsonl`, schema `setup-night/1`, append-only. Every source, event, lookup and verdict
+  is written as it happens, so a run that dies picks up where it stopped. Reports sit beside it, one file per run.
+- **Nothing is lost quietly.** A failed read is tried on three runs. An idea waits up to 7 days for a lookup or a
+  verdict. A dead feed, a skipped agent and anything left over are named in the report.
+- **Pause:** after 20 ideas in a row with none kept (rejected, tested before, repeated or incomplete), no model is
+  called until `resume`. 20 is a starting number.
+- **Opus's limit is shared** with the live trader and the afternoon pick, so the run does not call Opus on weekdays from
+  13:00 to 21:45 UTC, and makes at most two Opus calls.
+- **Outside text is data.** It goes to a model between random markers, no model has tools, and the report strips links
+  and markup from everything a model wrote.
+- **`--post`** files the report through `agent-report` and exits 3 when it was not delivered.
+- **Limits:** the filter reads an 8-K's main document, not its exhibits, so a trade that only a press release mentions
+  is missed. The findings catalogue is as new as its last load. A kept idea is a question to measure, not evidence.

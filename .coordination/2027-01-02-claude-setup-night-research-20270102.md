@@ -1,0 +1,4 @@
+- 2027-01-02 claude, branch `claude/setup-night-research-20270102`, base origin/main af0f48954.
+  - Change: `intelligence/setup_agents/night.py` and `night_sources.py`, a paper-only night run. It reads 8-Ks, headlines and crypto funding GRID already holds; Gemini extracts trades somebody has to make, Haiku looks up what was tested, Opus judges, and code checks each step. Docs in `docs/reference/SETUP_AGENTS.md`.
+  - Nothing schedules it. No migration, service, order or text.
+  - Left: review, CI, merge; then the owner's word to put it on a schedule.
