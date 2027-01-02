@@ -776,14 +776,18 @@ class Night:
         """Normal trading in one line, with the stated size against it. A feed that fails costs the number, not the run."""
         if self.trading is None:
             return "not known"
+        unread = "not known (the prices could not be read)"
+        if self._broken["prices"] >= MAX_BROKEN:
+            return unread
         try:
             got = self.trading(e)
-        except Exception:  # noqa: BLE001
-            log.exception("normal trading could not be read")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("normal trading could not be read: {e}", e=type(exc).__name__)
+            self._broken["prices"] += 1
             if (note := "normal trading could not be read for some ideas") not in self.notes:
                 self.notes.append(note)
-            return "not known (the prices could not be read)"
-        ratio = night_volume.against(e.get("size"), got)
+            return unread
+        ratio = night_volume.against(e.get("size"), e["kind"], got)
         return got.said + (f"; {ratio}" if ratio else "")
 
     def _judged(self, e: dict[str, Any], v: dict[str, Any], tried: Counter[str]) -> None:
@@ -841,7 +845,7 @@ def _kept_lines(i: int, r: dict[str, Any], e: dict[str, Any], past: dict[str, An
                    f"\"{_clean(c['instrument'], 60)}\"")
     new = (_numbers(" ".join([c["thesis"], *map(str, lever.values())]))
            - _numbers(" ".join(str(e.get(k) or "") for k in ("instrument", "what", "size", "when", "quote")))
-           - _numbers(r.get("normal") or ""))
+           - _numbers(re.sub(r"\([^)]*\)| on \d{4}-\d\d-\d\d", "", r.get("normal") or "")))
     if new:
         out.append(f"- Check these figures, which Opus gives and neither the source's sentence nor the prices do: {_clean(', '.join(sorted(new)))}")
     return out + [
@@ -1061,7 +1065,8 @@ def _trading(engine: Any, e: dict[str, Any], cutoff: datetime) -> night_volume.N
         conn.exec_driver_sql("SET TRANSACTION READ ONLY")
         conn.exec_driver_sql("SET LOCAL statement_timeout = '10s'")
         return night_volume.look(conn, e["instrument"], ticker=_is_ticker(e["instrument"]),
-                                 coin=e["source_kind"] == "crypto_funding", cutoff=cutoff)
+                                 coin=e["source_kind"] == "crypto_funding", cutoff=cutoff, kind=e["kind"],
+                                 words=" ".join(str(e.get(k) or "") for k in ("party", "what", "quote")))
 
 
 def _since(ledger: Ledger, cutoff: datetime, days: float) -> tuple[datetime, list[str]]:

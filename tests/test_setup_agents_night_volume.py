@@ -59,7 +59,9 @@ def test_a_split_in_the_window_does_not_bend_the_number(monkeypatch) -> None:
     store = Store(monkeypatch)
     _stock(store, [1000.0] * 15 + [100.0] * 5, [1e6] * 15 + [1e7] * 5)
     got = _look(store)
-    assert got.dollars == 1e9 and got.shares == 1e7  # in shares of today
+    assert got.dollars == 1e9 and got.shares is None and got.said.startswith("about $1 billion a day (the middle")
+    _stock(store, [50.0] * 29 + [0.6], [1e6] * 30)  # one wrong last price
+    assert _look(store).dollars == 5e7 and _look(store).shares is None
 
 
 def test_yahoo_stands_in_when_tiingo_is_old_and_the_two_are_never_mixed(monkeypatch) -> None:
@@ -137,8 +139,8 @@ def test_a_coin_by_name_is_found(monkeypatch, name: str) -> None:
     store.put("binance.SOLUSDT.volume", "binance", [4e6] * 30)
     store.put("hyperliquid.SOL.open_interest_usd", "hyperliquid", [2.8e8], last=date(2026, 12, 25))  # too old to show
     got = _look(store, name, ticker=name == "SOLANA")
-    assert got.dollars == 8e8 and got.shares == 4e6 and got.partial and "Hyperliquid" not in got.said
-    assert got.said.startswith("at least $800 million a day, 4 million coins (Binance alone")
+    assert got.dollars == 8e8 and got.shares is None and got.partial and "Hyperliquid" not in got.said
+    assert got.said.startswith("at least $800 million a day (Binance alone")
 
 
 def test_a_name_without_a_ticker_is_not_known(monkeypatch) -> None:
@@ -146,21 +148,78 @@ def test_a_name_without_a_ticker_is_not_known(monkeypatch) -> None:
     assert _look(store, "Teucrium Commodity Trust", ticker=False).said == "not known (the source gives no ticker)" and not store.asked
 
 
-@pytest.mark.parametrize(("size", "said"), [
-    ("$1 billion", "about 2 normal days"), ("approximately US$250,000,000", "about 0.5 normal days"), ("$ 50 million", "about 0.1 normal"),
-    ("5 million shares", "about 0.5 normal days"), ("2,500,000 common shares", "about 0.25 normal days"),
-    ("$250 million of its shares", "about 0.5 normal days"),
-    *[(s, "") for s in (None, "", "C$250 million", "€250 million", "250 million", "5%", "$250 million to $400 million", "two million shares",
-                        "$250 million principal amount", "$250 million of notes", "5% of its shares", "1,200 bitcoin", "$0")]])
-def test_the_size_is_set_against_normal_trading_only_when_it_is_plain(size: str | None, said: str) -> None:
-    got = V.against(size, V.Normal("x", 5e8, 1e7))
-    assert said in got and bool(got) == bool(said)
+@pytest.mark.parametrize(("totals", "known"), [
+    ([2e7] * 16 + [1e6] * 4, False), ([2e7] * 16 + [1e6] * 3 + [5e6], False),
+    ([2e7] * 19 + [1e6], False), ([2e7] * 19 + [7e6], True), ([1e6] * 16 + [2e7] * 4, True)])
+def test_a_count_that_collapses_is_not_a_lower_limit(monkeypatch, totals: list, known: bool) -> None:
+    """After a reverse split the old counts are too high. A half day or a jump leaves "at least" true."""
+    store = Store(monkeypatch, totals=map(str, totals))
+    store.put("finra:short_volume:ACME", "FINRA_SHORT_VOLUME", [1e5] * 20)
+    assert (_look(store).shares is not None) == known == ("at least" in _look(store).said)
+
+
+@pytest.mark.parametrize(("instrument", "words", "said"), [
+    ("LTC", "the Sponsor will sell all of the LTC held by the Trust", "could be a coin"),
+    ("ABC", "the Trust will sell its ABC tokens", "could be a coin"), ("ACME", "ACME (TSX: ACME) joins the index", "exchange abroad"),
+    ("ACME", "ACME (TSX: ACME, NASDAQ: ACME) joins the index", "about $50 million"), ("ACME", "ACME, a bitcoin miner", "about $50 million")])
+def test_letters_that_may_mean_something_else_are_not_known(monkeypatch, instrument: str, words: str, said: str) -> None:
+    store = Store(monkeypatch)
+    _stock(store, [50.0] * 30, [1e6] * 30, ticker=instrument)
+    assert said in V.look(store, instrument, ticker=True, coin=False, cutoff=NOW, words=words).said
+
+
+def test_a_company_is_not_taken_for_its_coin(monkeypatch) -> None:
+    assert _look(Store(monkeypatch), "Ripple", ticker=False).said == "not known (the source gives no ticker)"
+
+
+def test_a_closing_fund_is_shown_as_its_own_shares(monkeypatch) -> None:
+    store = Store(monkeypatch)
+    _stock(store, [50.0] * 30, [1e6] * 30)
+    got = V.look(store, "ACME", ticker=True, coin=False, cutoff=NOW, kind="liquidation")
+    assert got.said.endswith("not in what it must sell") and got.dollars is None
+    assert V.look(Store(monkeypatch), "ACME", ticker=True, coin=False, cutoff=NOW, kind="liquidation").said.endswith("last weeks)")
+
+
+def test_days_count_only_when_whole_and_recent(monkeypatch) -> None:
+    store = Store(monkeypatch)
+    for part in ("close", "volume"):
+        store.put(f"binance.SOLUSDT.{part}", "binance", [1e3] * 30, hour=23)  # stored before the day ended
+    store.put("hyperliquid.SOL.open_interest_usd", "hyperliquid", [2.8e8], last=date(2026, 12, 30), hour=1)
+    assert _look(store, "Solana", ticker=False) == V.Normal("not known (no volume on record for the last weeks)")
+    _stock(store, [50.0] * 30, [1e6] * 30, last=date(2026, 12, 26))
+    assert "not known (the last volume on record is from 2026-12-26)" == _look(store).said
+    _stock(store, [50.0] * 30, [1e6] * 30, last=date(2026, 12, 27))
+    assert _look(store).shares == 1e6
+    _stock(store, [50.0] * 9, [1e6] * 9)
+    for part in ("close", "volume"):  # a year ago does not help a thin record
+        store.data[f"YF:ACME:{part}", "TIINGO"][:0] = [(LAST - timedelta(days=n), 50.0, NOW - timedelta(days=1)) for n in range(390, 360, -1)]
+    assert "only 9 days" in _look(store).said
+
+
+@pytest.mark.parametrize(("size", "days"), [
+    ("$1 billion", "about 2"), ("approximately US$250,000,000", "about 0.5"), ("$ 50 million", "about 0.1"), ("$250M", "about 0.5"),
+    ("$1.5B", "about 3"), ("$2.5bn", "about 5"), ("$250-million", "about 0.5"), ("$250 mln", "about 0.5"), ("$5,000K", "about 0.01"),
+    ("$1.2 trillion", "about 2,400"), ("$75 billion", "about 150"), ("$1,000", "at most 0.01"), ("$250 million of its common stock", "about 0.5"),
+    ("5 million shares", "about 0.5"), ("2,500,000 common shares", "about 0.25"), ("25M shares of common stock", "about 2.5"),
+    *[(s, "") for s in (
+        None, "", "C$250 million", "CAD $250 million", "€250 million", "250 million", "5%", "$250 million to $400 million", "two million shares",
+        "$250 million principal amount", "$250 million of notes", "5% of its shares", "1,200 bitcoin", "$0", "up to $250 million",
+        "at least $250 million", "more than 5 million shares", "$100 million per year", "$5 million a day", "$25.00 per share",
+        "$250 million of preferred stock", "$250X", "5 million American Depositary Shares")]])
+def test_the_size_is_set_against_normal_trading_only_when_it_is_plain(size: str | None, days: str) -> None:
+    assert V.against(size, "buyback", V.Normal("x", 5e8, 1e7)) == (days and f"the stated size is {days} normal days of trading")
+
+
+@pytest.mark.parametrize(("kind", "given"), [("buyback", True), ("index_change", True), ("margin", True), ("redemption", False),
+                                             ("convertible", False), ("liquidation", False), ("spin_off", False)])
+def test_only_an_amount_of_the_thing_that_trades_is_compared(kind: str, given: bool) -> None:
+    assert bool(V.against("$500 million", kind, V.Normal("x", 1e8, 1e6))) == given
 
 
 def test_part_of_the_market_gives_an_upper_limit_and_unknown_gives_nothing() -> None:
-    assert V.against("5 million shares", V.Normal("x", None, 1e6, True)) == "the stated size is at most 5 normal days of trading"
-    assert V.against("$5 million", V.Normal("x", None, 1e6, True)) == "" == V.against("$5 million", V.Normal("x"))
-    assert V.against("$5 million", V.Normal("x", 0.0, 0.0)) == ""
+    part = V.Normal("x", None, 1e6, True)
+    assert V.against("5 million shares", "buyback", part) == "the stated size is at most 5 normal days of trading"
+    assert V.against("$5 million", "buyback", part) == "" == V.against("$5 million", "buyback", V.Normal("x"))
 
 
 @pytest.mark.parametrize(("x", "said"), [(3_268_925, "3.27 million"), (2.05e10, "20.5 billion"), (61_432.4, "61,400"), (0, "0"),

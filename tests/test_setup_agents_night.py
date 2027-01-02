@@ -537,31 +537,34 @@ def test_a_very_long_sentence_is_cut_with_a_mark() -> None:
 
 def test_opus_and_the_page_get_normal_trading(tmp_path: Path) -> None:
     night = _night(tmp_path, Models(gemini=[{"events": [_event()]}], haiku=[{"ideas": [{"idea": 1, "same": []}]}],
-                                    opus=[{"verdicts": [_keep(thesis="It is 2.5 days of trading at $100 million, or 77 blocks.")]}]))
+                                    opus=[{"verdicts": [_keep(thesis="It is 2.5 days of trading at $100 million, or 77 blocks, 20 days of it.")]}]))
     asked = []
-    night.trading = lambda e: asked.append(e["instrument"]) or N.night_volume.Normal("about $100 million a day", 1e8, 2e6)
+    night.trading = lambda e: asked.append(e["instrument"]) or N.night_volume.Normal("about $100 million a day (the middle of 20 sessions to 2026-12-31)", 1e8, 2e6)
     night.read([_source()])
     night.look_up(FINDINGS)
     night.judge()
-    said = "about $100 million a day; the stated size is about 2.5 normal days of trading"
+    said = "about $100 million a day (the middle of 20 sessions to 2026-12-31); the stated size is about 2.5 normal days of trading"
     assert asked == ["ACME"] and f"\nnormal trading: {said}\n" in night.ask.calls[-1][2]
     assert night.ledger.of("verdict")[0]["normal"] == said
     page = N.report(night.ledger, night.run_id)
-    assert f"- Normal trading: {said}\n" in page and "nor the prices do: 77\n" in page
+    assert f"- Normal trading: {said}\n" in page and "nor the prices do: 20, 77\n" in page
 
 
 def test_prices_that_cannot_be_read_cost_the_number_and_not_the_idea(tmp_path: Path) -> None:
-    night = _night(tmp_path, Models(gemini=[{"events": [_event(), _event(instrument="Acme Corp.")]}],
-                                    haiku=[{"ideas": [{"idea": 1, "same": []}, {"idea": 2, "same": []}]}],
-                                    opus=[{"verdicts": [_keep(), _keep(2)]}]))
+    night = _night(tmp_path, Models(gemini=[{"events": [_event(), _event(instrument="Acme Corp."), _event(side="sell")]}],
+                                    haiku=[{"ideas": [{"idea": i, "same": []} for i in (1, 2, 3)]}],
+                                    opus=[{"verdicts": [_keep(), _keep(2), _keep(3)]}]))
+    tries = []
 
     def broken(e):
+        tries.append(e)
         raise OSError("down")
     night.trading = broken
     night.read([_source()])
     night.look_up(FINDINGS)
     night.judge()
-    assert _results(night) == ["kept", "kept"] and night.ask.calls[-1][2].count("not known (the prices could not be read)") == 2
+    assert _results(night) == ["kept"] * 3 and night.ask.calls[-1][2].count("not known (the prices could not be read)") == 3
+    assert len(tries) == N.MAX_BROKEN == 2  # a database that hangs costs two waits, not one for every idea
     assert night.notes.count("normal trading could not be read for some ideas") == 1
 
 
@@ -577,8 +580,8 @@ def test_normal_trading_is_read_only_and_as_of_the_cutoff(monkeypatch, instrumen
         def exec_driver_sql(self, s):
             sql.append(s)
     monkeypatch.setattr(N.night_volume, "look", lambda conn, name, **k: got.update(k, name=name))
-    N._trading(Conn(), {"instrument": instrument, "source_kind": kind}, NOW)
-    assert got == {"name": instrument, "ticker": ticker, "coin": coin, "cutoff": NOW}
+    N._trading(Conn(), {"instrument": instrument, "source_kind": kind, "kind": "buyback", "party": None, "what": "w", "quote": "q"}, NOW)
+    assert got == {"name": instrument, "ticker": ticker, "coin": coin, "cutoff": NOW, "kind": "buyback", "words": " w q"}
     assert sql[0] == "SET TRANSACTION READ ONLY" and "statement_timeout" in sql[1]
 
 

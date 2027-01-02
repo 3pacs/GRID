@@ -35,9 +35,17 @@ LOOKBACK_DAYS = 45
 #: The newest day may be this old: a long weekend and a feed that is a day late.
 MAX_AGE_DAYS = 6
 #: How a filing names a coin. A bare symbol is not here: BTC, ETH, SUI and others are also the tickers of shares.
-COIN_NAMES = {"bitcoin": "BTC", "ether": "ETH", "ethereum": "ETH", "solana": "SOL", "dogecoin": "DOGE", "ripple": "XRP",
+COIN_NAMES = {"bitcoin": "BTC", "ether": "ETH", "ethereum": "ETH", "solana": "SOL", "dogecoin": "DOGE",
               "avalanche": "AVAX", "chainlink": "LINK", "arbitrum": "ARB", "aptos": "APT", "celestia": "TIA",
               "injective": "INJ"}
+#: More coins whose letters are, or could be, the ticker of a share: LTC is also LTC Properties.
+COIN_SYMBOLS = frozenset(HL_COINS) | frozenset("""ADA ALGO ATOM BAT BCH BNB BONK DASH DOT ENA ETC FIL GRT HBAR HYPE ICP LDO LTC
+MANA MATIC NEAR PEPE POL SHIB STX TAO TON TRX UNI USDC USDT WLD XLM XMR XTZ ZEC""".split())
+_COIN_WORDS = re.compile(r"(?i)\b(?:coins?|tokens?|crypto\w*|blockchain|digital assets?)\b")
+_US = re.compile(r"(?i)nyse|nasdaq|cboe")
+_ABROAD = r"\b(?:TSXV?|TSX-V|TSX\.V|CSE|LSE|AIM|ASX|HKEX|SEHK|NSE|BSE|SGX|JSE|KRX|TSE|TYO|Euronext|Xetra)\b[^.;)]{0,15}"
+#: A day, or the last three, this far below the middle day is what a reverse split does to a count of shares.
+DROP = 5
 
 
 @dataclass(frozen=True)
@@ -51,16 +59,24 @@ class Normal:
     partial: bool = False
 
 
-def look(conn: Any, instrument: str, *, ticker: bool, coin: bool, cutoff: datetime) -> Normal:
-    """Normal trading in ``instrument``: a ``ticker`` of a share, a symbol that is surely a ``coin``, or a name."""
+def look(conn: Any, instrument: str, *, ticker: bool, coin: bool, cutoff: datetime, words: str = "", kind: str = "") -> Normal:
+    """Normal trading in ``instrument``: a ``ticker`` of a share, a symbol that is surely a ``coin``, or a name.
+
+    ``words`` is what the source says around it, and ``kind`` the kind of forced trade.
+    """
     name = re.sub(r"\s+(?:\((?:btc|eth|sol|doge|xrp)\)|tokens?|coins?)$", "", instrument.strip().casefold())
     if coin or name in COIN_NAMES:
         return _coin(conn, instrument if coin else COIN_NAMES[name], cutoff)
     if not ticker:
         return Normal("not known (the source gives no ticker)")
-    if instrument in HL_COINS:
+    if instrument in COIN_SYMBOLS or _COIN_WORDS.search(words):
         return Normal("not known (this could be a coin or a share with the same letters)")
-    return _stock(conn, instrument.replace(".", "-"), cutoff)
+    if re.search(_ABROAD + re.escape(instrument), words) and not _US.search(words):
+        return Normal("not known (the source names an exchange abroad)")
+    got = _stock(conn, instrument.replace(".", "-"), cutoff)
+    if kind == "liquidation" and not got.said.startswith("not known"):
+        got = Normal(f"{got.said}; this is trading in the fund's own shares, not in what it must sell")
+    return got
 
 
 def _days(conn: Any, series_id: str, source: str, cutoff: datetime, whole_from: timedelta) -> dict[date, observations.Observation]:
@@ -88,7 +104,10 @@ def _problem(days: Iterable[date], cutoff: datetime) -> str:
 
 
 def _traded(conn: Any, prefix: str, sep: str, source: str, cutoff: datetime, whole_from: timedelta) -> tuple[Any, ...] | str:
-    """Middle dollars a day, units at the last close, the last day and how many days; or why not."""
+    """Middle dollars a day, units at the last close, the last day and how many days; or why not.
+
+    The units are None when the last close is far from the others: after a split, or a wrong price.
+    """
     volume = _days(conn, f"{prefix}{sep}volume", source, cutoff, whole_from)
     close = _days(conn, f"{prefix}{sep}close", source, cutoff, whole_from)
     days = sorted(d for d in volume if d in close and close[d].value > 0)[-SESSIONS:]
@@ -96,7 +115,8 @@ def _traded(conn: Any, prefix: str, sep: str, source: str, cutoff: datetime, who
         return problem
     # Price times volume is the same before and after a split; a count of shares is not, so it comes from the dollars.
     dollars = statistics.median(volume[d].value * close[d].value for d in days)
-    return dollars, dollars / close[days[-1]].value, days[-1], len(days)
+    last, usual = close[days[-1]].value, statistics.median(close[d].value for d in days)
+    return dollars, dollars / last if usual / 3 < last < usual * 3 else None, days[-1], len(days)
 
 
 def _stock(conn: Any, ticker: str, cutoff: datetime) -> Normal:
@@ -106,7 +126,8 @@ def _stock(conn: Any, ticker: str, cutoff: datetime) -> Normal:
         got = _traded(conn, f"YF:{ticker}", ":", source, cutoff, after_close)
         if not isinstance(got, str):
             dollars, shares, last, n = got
-            return Normal(f"about ${short(dollars)} a day, {short(shares)} shares (the middle of {n} sessions to {last})",
+            units = f", {short(shares)} shares" if shares else ""
+            return Normal(f"about ${short(dollars)} a day{units} (the middle of {n} sessions to {last})",
                           dollars, shares)
         why = got if not why or "no volume" in why else why
     short_sales = _days(conn, f"finra:short_volume:{ticker}", "FINRA_SHORT_VOLUME", cutoff, after_close)
@@ -117,31 +138,33 @@ def _stock(conn: Any, ticker: str, cutoff: datetime) -> Normal:
     if len(totals) < MIN_SESSIONS:
         return Normal(f"not known ({why})")
     shares = statistics.median(totals)
+    if min(totals[-1], statistics.median(totals[-3:])) < shares / DROP:
+        return Normal("not known (the count of shares fell sharply in the last days, as after a reverse split)")
     return Normal(f"at least {short(shares)} shares a day (only trades made off the exchanges are on record; the middle of "
                   f"{len(totals)} sessions to {days[-1]})", None, shares, True)
 
 
 def _finra_totals(conn: Any, row_ids: list[int | None]) -> list[float]:
-    """All shares in FINRA's file, not only the short sales: that number is stored beside the value of the same rows."""
+    """By day, all shares in FINRA's file, not only the short sales: that number is stored beside the value of the same rows."""
     rows = conn.execute(
-        text("SELECT raw_payload ->> 'total_volume' FROM raw_series WHERE id = ANY(:ids) AND pull_status = 'SUCCESS'"),
+        text("SELECT raw_payload ->> 'total_volume' FROM raw_series WHERE id = ANY(:ids) AND pull_status = 'SUCCESS' "
+             "ORDER BY obs_date"),
         {"ids": [i for i in row_ids if i is not None]}).fetchall()
     return [v for r in rows if r[0] is not None and math.isfinite(v := float(r[0])) and v >= 0]
 
 
 def _coin(conn: Any, coin: str, cutoff: datetime) -> Normal:
     got = _traded(conn, f"binance.{coin}USDT", ".", "binance", cutoff, timedelta(days=1))
-    dollars = coins = None
+    dollars = None
     if isinstance(got, str):
         said = f"not known ({got})"
     else:
-        dollars, coins, last, n = got
-        said = (f"at least ${short(dollars)} a day, {short(coins)} coins (Binance alone; other exchanges trade more; the middle "
-                f"of {n} days to {last})")
+        dollars, _, last, n = got
+        said = f"at least ${short(dollars)} a day (Binance alone; other exchanges trade more; the middle of {n} days to {last})"
     held = _days(conn, f"hyperliquid.{coin}.open_interest_usd", "hyperliquid", cutoff, timedelta())
     if held and (cutoff.astimezone(UTC).date() - max(held)).days <= 2:
         said += f"; positions open on Hyperliquid: ${short(held[max(held)].value)} on {max(held)}"
-    return Normal(said, dollars, coins, dollars is not None)
+    return Normal(said, dollars, None, dollars is not None)
 
 
 def short(x: float) -> str:
@@ -153,23 +176,29 @@ def short(x: float) -> str:
     return f"{x:,.0f}"
 
 
-_FIGURE = re.compile(r"(?P<dollar>(?<![A-Za-z])(?:US)?\$\s?)?(?P<n>\d[\d,]*(?:\.\d+)?)(?:\s*(?P<scale>thousand|million|billion))?"
-                     r"(?P<shares>\s+(?:[a-z]+\s+){0,2}shares\b)?", re.I)
+_SCALES = {"": 0, "k": 3, "thousand": 3, "m": 6, "mm": 6, "mn": 6, "mln": 6, "million": 6, "b": 9, "bn": 9, "billion": 9,
+           "tn": 12, "trillion": 12}
+_AMOUNT = r"(?P<n>\d[\d,]*(?:\.\d+)?)(?:[\s-]?(?P<scale>thousand|million|billion|trillion|mln|mm|mn|bn|tn|[kmb]))?"
+_ABOUT = r"(?:(?:about|approximately|approx\.?|around|roughly|an aggregate of|a total of)\s+)?"
+_STOCK = r"(?:(?:its|our|the company's|outstanding|common|ordinary)\s+)*(?:stock|shares)"
+#: The whole size must read like one of these. "Up to", "a year", "per share", another currency or a debt does not.
+_PLAIN = [re.compile(x, re.I) for x in (
+    rf"{_ABOUT}(?P<dollars>(?:US)?\$)\s?{_AMOUNT}(?:\s+(?:(?:of|in|worth of)\s+)?{_STOCK})?",
+    rf"{_ABOUT}{_AMOUNT}\s+{_STOCK}(?:\s+of\s+{_STOCK})?")]
+#: Where the size is an amount of the very thing that trades. A debt, a closing fund's assets and a spun-off business are not.
+SIZED_KINDS = frozenset({"buyback", "index_change", "margin"})
 
 
-def against(size: str | None, normal: Normal) -> str:
-    """The stated size in normal days of trading. Nothing unless the size is one plain amount of dollars or shares.
-
-    The amount of a debt is not an amount of shares that trades, so it is not compared.
-    """
-    found = list(_FIGURE.finditer(size or ""))
-    if len(found) != 1 or re.search(
-            r"(?i)[€£¥%]|per ?cent|principal|\b(?:notes?|bonds?|debentures?|loans?|credit)\b", size or ""):
+def against(size: str | None, kind: str, normal: Normal) -> str:
+    """The stated size in normal days of trading, or nothing when it is not one plain amount of that instrument."""
+    size = re.sub(r"\s+", " ", size or "").strip(" .")
+    f = next((m for p in _PLAIN if (m := p.fullmatch(size))), None)
+    if f is None or kind not in SIZED_KINDS:
         return ""
-    f = found[0]
-    amount = float(Decimal(f["n"].replace(",", "")) * {"thousand": 10**3, "million": 10**6, "billion": 10**9}.get(
-        (f["scale"] or "").casefold(), 1))
-    usual = normal.dollars if f["dollar"] else normal.shares if f["shares"] else None
+    amount = float(Decimal(f["n"].replace(",", "")).scaleb(_SCALES[(f["scale"] or "").casefold()]))
+    usual = normal.dollars if "dollars" in f.groupdict() else normal.shares
     if not usual or not amount:
         return ""
-    return f"the stated size is {'at most ' if normal.partial else 'about '}{amount / usual:.2g} normal days of trading"
+    days = amount / usual
+    said = f"{days:,.0f}" if days >= 10 else f"{days:.2g}" if days >= 0.01 else "0.01"
+    return f"the stated size is {'at most' if normal.partial or days < 0.01 else 'about'} {said} normal days of trading"
