@@ -119,8 +119,8 @@ def test_without_one_filer_nothing_is_asked(filer: str) -> None:
 
 
 @pytest.mark.parametrize(("dollars", "normal", "said"), [
-    (9.786e6, Normal("x", 1.56e8, None, True, True), "about 0.063 normal days"), (1e9, Normal("x", 1e7, None, True, True), "about 100 normal"),
-    (1e3, Normal("x", 1e9, None, True, True), "less than 0.01 normal"), (1e6, Normal("x", 1e6, 1e5), ""), (1e6, Normal("x", coin=True), ""),
+    (9.786e6, Normal("x", 1.56e8, None, True, True), "about 0.063 days of the trading on record, which is only part"), (1e9, Normal("x", 1e7, None, False, True), "about 100 normal days"),
+    (1e3, Normal("x", 1e9, None, True, True), "is less than 0.01 days"), (1e6, Normal("x", 1e6, 1e5), ""), (1e6, Normal("x", coin=True), ""),
     (None, Normal("x", 1e6, None, True, True), "")])
 def test_the_fund_is_compared_only_with_the_trading_in_a_coin(dollars, normal: Normal, said: str) -> None:
     got = Z.against(Z.Size("y", dollars), normal)

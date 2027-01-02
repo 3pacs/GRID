@@ -104,6 +104,5 @@ def against(size: Size, normal: Normal) -> str:
     """The fund in normal days of trading, for a coin. Trading in a closing fund's own shares says nothing about a sale."""
     if not (normal.coin and normal.dollars and size.dollars):
         return ""
-    days = size.dollars / normal.dollars
-    return (f"if all of it is in this coin, that is {'less than' if days < 0.01 else 'about'} {days_of(days)} normal days of the "
-            "trading on record")
+    part = "days of the trading on record, which is only part of the market" if normal.partial else "normal days of trading"
+    return f"if all of it is in this coin, that is {days_of(size.dollars / normal.dollars)} {part}"

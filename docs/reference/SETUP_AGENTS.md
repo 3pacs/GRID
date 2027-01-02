@@ -189,13 +189,15 @@ python -m intelligence.setup_agents.night resume --data-dir <dir>     # after a 
   five a night. A dead feed, a skipped agent, unread filings and anything left over are named.
 - **Normal trading:** before Opus judges, code looks up how much the instrument trades on a normal day
   (`night_volume.py`). Stocks: close times volume, the middle of the last 20 sessions, from Tiingo or else Yahoo, never
-  mixed. Stocks that neither carries: FINRA's count of trades made off the exchanges, given as "at least", and not
-  given when the count has just collapsed, as after a reverse split. Coins: dollars on Binance where stored, and the
-  positions open on Hyperliquid. Data older than 6 days, fewer than 10 days, a name without a ticker, a listing abroad,
-  or letters that could be a coin or a share are "not known" with the reason. For a buyback, an index change or a
-  margin call whose whole size reads as one plain amount ("$250M", "5 million shares"), code adds how many normal days
-  that is; "up to", yearly amounts, debts, the dollars of a margin call and a closing fund's assets get no such number.
-  Opus, the page and the verdict row (`normal`) get the same line. Only what GRID had at the start of the run counts.
+  mixed; an estimate, not the money that changed hands. Stocks that neither carries: FINRA's count of trades made off
+  the exchanges, named as only a part of the market, and not given when the count has just collapsed, as after a
+  reverse split. Coins: dollars on Binance alone where stored, and the positions open on Hyperliquid. Data older than 6
+  days, fewer than 10 days, a name without a ticker, a listing abroad (an exchange or city abroad by name, or an ending
+  such as `.TO`), or letters that could be a coin or a share are "not known" with the reason. For a buyback, an index
+  change or a margin call whose whole size reads as one plain amount ("$250M", "5 million shares"), code adds how many
+  normal days that is; "up to", yearly amounts, debts, the dollars of a margin call and a closing fund's assets get no
+  such number. Opus, the page and the verdict row (`normal`) get the same line. Only what GRID had at the start of the
+  run counts.
 - **Size on record:** a filing that says a fund will close does not say what it holds. For these, code looks up the
   filer's net assets in the SEC's free company figures (`night_size.py`, through the reader in
   `ingestion/altdata/sec_xbrl_financials.py`), and for a coin sets them against normal trading. The line names the day

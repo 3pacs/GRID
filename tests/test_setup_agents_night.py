@@ -563,17 +563,17 @@ def test_opus_and_the_page_get_what_a_closing_fund_holds(tmp_path: Path) -> None
     asked = []
     night.fund = lambda filer: asked.append(filer) or N.night_size.Size(
         "net assets, after debts, of 21Shares 900 million ETF, which filed this: $50 million on 2026-09-30 (10-Q filed 2026-11-13)", 5e7)
-    night.trading = lambda e: N.night_volume.Normal("at least $100 million a day", 1e8, None, True, e["kind"] == "liquidation")
+    night.trading = lambda e: N.night_volume.Normal("about $100 million a day on Binance alone", 1e8, None, True, e["kind"] == "liquidation")
     night.read([_source(filer="0002028834", text=FUND)])
     night.look_up(FINDINGS)
     night.judge()
     said = ("net assets, after debts, of 21Shares 900 million ETF, which filed this: $50 million on 2026-09-30 (10-Q filed 2026-11-13); if all of it is in this coin, that is about "
-            "0.5 normal days of the trading on record")
+            "0.5 days of the trading on record, which is only part of the market")
     assert "only if that company is the fund that closes" in " ".join(night.ask.calls[-1][2].split())
     read = " ".join(night.ask.calls[0][2].split())
     assert "such as a loan, a merger price or the shares outstanding. For notes that are called, sold or hedged" in read
     assert asked == ["0002028834"] and night.ask.calls[-1][2].count("size on record: ") == 1
-    assert f"\nsize on record: {said}\nnormal trading: at least" in night.ask.calls[-1][2]
+    assert f"\nsize on record: {said}\nnormal trading: about" in night.ask.calls[-1][2]
     assert [r.get("size_on_record") for r in night.ledger.of("verdict")] == [said, None]
     page = N.report(night.ledger, night.run_id)
     assert page.count("- Size on record: ") == 1 and f"- Size on record: {said}\n" in page and "nor the figures on record do: 21, 9%, 900000000\n" in page

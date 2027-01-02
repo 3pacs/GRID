@@ -5,11 +5,12 @@ A forced trade matters only against normal trading, so code measures it before O
 * **stocks and funds** -- close times volume of the last 20 sessions (``YF:<ticker>``, Tiingo first, then Yahoo). The
   middle day counts, so one wild day does not.
 * **stocks those feeds do not carry** -- FINRA's daily count of trades made off the exchanges. That is only part of the
-  market, so it is given as "at least".
-* **coins** -- volume on Binance where it is stored, and the positions open on Hyperliquid.
+  market, and the line says so.
+* **coins** -- volume on Binance where it is stored, also only part of the market, and the positions open on Hyperliquid.
 
-What is missing, old or could be two different things is "not known", with the reason. Nothing is estimated. Only what
-GRID had received by the cutoff counts.
+Every number is an estimate for research: close times volume is not the money that changed hands, and a stored price may
+not be final. What is missing, old or could be two different things is "not known", with the reason. Only what GRID had
+received by the cutoff counts.
 """
 
 from __future__ import annotations
@@ -42,18 +43,24 @@ COIN_NAMES = {"bitcoin": "BTC", "ether": "ETH", "ethereum": "ETH", "solana": "SO
 COIN_SYMBOLS = frozenset(HL_COINS) | frozenset("""ADA ALGO ATOM BAT BCH BNB BONK DASH DOT ENA ETC FIL GRT HBAR HYPE ICP LDO LTC
 MANA MATIC NEAR PEPE POL SHIB STX TAO TON TRX UNI USDC USDT WLD XLM XMR XTZ ZEC""".split())
 _COIN_WORDS = re.compile(r"(?i)\b(?:coins?|tokens?|crypto\w*|blockchain|digital assets?)\b")
+_PLACE = (r"(?:Toronto|TSX Venture|Canadian|London|Dublin|Paris|Amsterdam|Brussels|Lisbon|Madrid|Milan|Borsa Italiana|Frankfurt|"
+          r"Swiss|Zurich|Vienna|Warsaw|Stockholm|Oslo|Copenhagen|Helsinki|Johannesburg|Tel Aviv|Tokyo|Korea|Seoul|Taiwan|"
+          r"Shanghai|Shenzhen|Hong Kong|Singapore|Bombay|Mumbai|Australian|Sydney|Mexican|Sao Paulo)")
 #: Markets abroad by name. A name that is not here is still seen when it stands right before the ticker: "(SIX: ROG)".
 _ABROAD = re.compile(
     r"\b(?:(?i:Nasdaq) (?:Stockholm|Helsinki|Copenhagen|Iceland|Nordic|Baltic|Dubai|First North)|(?i:Cboe) (?:Canada|Europe|Australia)|(?i:TSXV?)|"
-    r"CSE|LSE|AIM|ASX|HKEX|SEHK|NSE|BSE|SGX|JSE|KRX|TSE|Euronext|Xetra|(?:Toronto|London|Canadian|Australian|Tokyo|Korea|Hong Kong|"
-    r"Singapore|Johannesburg|Frankfurt|Swiss|Bombay|TSX Venture)(?: Stock| Securities)? Exchange)\b")
+    r"CSE|LSE|AIM|ASX|HKEX|SEHK|NSE|BSE|SGX|JSE|KRX|TSE|Euronext|Xetra|"
+    rf"{_PLACE}(?:(?: Stock| Securities)? Exchange|[ -](?i:listed))|(?i:listed (?:on|in) (?:the )?){_PLACE})\b")
+#: The ending that price feeds give a ticker abroad: "CCO.TO".
+_ABROAD_AFTER = re.compile(r"\.(?:TO|V|NE|CN|L|IR|PA|AS|BR|LS|MC|MI|DE|F|SW|VI|WA|ST|OL|CO|HE|JO|TA|T|KS|KQ|TW|SS|SZ|HK|SI|BO|NS|AX|MX|SA)\b")
 _US = r"(?i:\b(?:NYSE|New York Stock Exchange|Nasdaq|Cboe|AMEX|BATS|OTC|(?-i:US))(?:[ -]?(?:American|Arca|MKT|BZX|GS|GM|CM|QB|QX|Pink|Global|Select|Capital|Stock|Markets?|Exchange))*)"
 _QUOTE = r"\s?[\"'\u201c\u2018]?$"
 #: A US exchange that is attached to the ticker after it: "NYSE: ", "NYSE and TSX: ", "on the NYSE under the symbol ".
 _US_BEFORE = re.compile(rf"{_US}(?:\s?(?:,|/|&|and)\s?(?:the )?[A-Z]{{2,5}})*\s?:{_QUOTE}|{_US},? (?:under|with) the (?:ticker )?(?:symbol|ticker):?{_QUOTE}")
-_OTHER_BEFORE = re.compile(rf"\b(?!SYMBOL|TICKER)[A-Z]{{2,6}}\s?:{_QUOTE}")
+_OTHER_BEFORE = re.compile(rf"\b(?:(?!SYMBOL|TICKER)[A-Z]{{2,6}}|{_PLACE})\s?:{_QUOTE}")
 #: A day, or the last three, this far below the middle day is what a reverse split does to a count of shares.
 DROP = 2.5
+FEEDS = {"TIINGO": "Tiingo prices", "yfinance": "Yahoo prices, not checked as final"}
 
 
 @dataclass(frozen=True)
@@ -97,10 +104,12 @@ def _listed(instrument: str, words: str) -> str:
     Only an exchange attached to the ticker makes it American: a company can have another ticker at home, and a closing
     trust names the exchange its own shares leave.
     """
-    before = [words[max(0, m.start() - 80):m.start()] for m in re.finditer(re.escape(instrument) + r"(?!\w)", words)]
+    found = list(re.finditer(re.escape(instrument) + r"(?!\w)", words))
+    before = [words[max(0, m.start() - 80):m.start()] for m in found]
     if any(_US_BEFORE.search(b) for b in before):
         return "us"
-    return "abroad" if _ABROAD.search(words) or any(_OTHER_BEFORE.search(b) for b in before) else ""
+    abroad = _ABROAD.search(words) or any(_OTHER_BEFORE.search(b) for b in before) or any(_ABROAD_AFTER.match(words, m.end()) for m in found)
+    return "abroad" if abroad else ""
 
 
 def _days(conn: Any, series_id: str, source: str, cutoff: datetime, whole_from: timedelta) -> dict[date, observations.Observation]:
@@ -146,35 +155,41 @@ def _traded(conn: Any, prefix: str, sep: str, source: str, cutoff: datetime, who
 def _stock(conn: Any, ticker: str, cutoff: datetime) -> Normal:
     after_close = timedelta(hours=21)
     why = ""
-    for source in ("TIINGO", "yfinance"):
+    for source, feed in FEEDS.items():
         got = _traded(conn, f"YF:{ticker}", ":", source, cutoff, after_close)
         if not isinstance(got, str):
             dollars, shares, last, n = got
-            units = f", {short(shares)} shares" if shares else ""
-            return Normal(f"about ${short(dollars)} a day{units} (the middle of {n} sessions to {last})",
-                          dollars, shares)
+            units = f", or {short(shares)} shares at the last close" if shares else ""
+            return Normal(f"about ${short(dollars)} a day{units} (close times volume, from {feed}; the middle of {n} sessions "
+                          f"to {last})", dollars, shares)
         why = got if not why or "no volume" in why else why
     short_sales = _days(conn, f"finra:short_volume:{ticker}", "FINRA_SHORT_VOLUME", cutoff, after_close)
-    days = sorted(short_sales)[-SESSIONS:]
+    by_day = _finra_totals(conn, [o.row_id for o in short_sales.values()]) if short_sales else {}
+    days = sorted(by_day)[-SESSIONS:]
     if _problem(days, cutoff):
         return Normal(f"not known ({why})")
-    totals = _finra_totals(conn, [short_sales[d].row_id for d in days])
-    if len(totals) < MIN_SESSIONS:
-        return Normal(f"not known ({why})")
+    totals = [by_day[d] for d in days]
     shares = statistics.median(totals)
     if min(totals[-1], statistics.median(totals[-3:])) < shares / DROP:
         return Normal("not known (the count of shares fell sharply in the last days, as after a reverse split)")
-    return Normal(f"at least {short(shares)} shares a day (only trades made off the exchanges are on record; the middle of "
-                  f"{len(totals)} sessions to {days[-1]})", None, shares, True)
+    return Normal(f"about {short(shares)} shares a day off the exchanges alone, from FINRA; the whole market trades more, how much is "
+                  f"not known (the middle of {len(days)} sessions to {days[-1]})", None, shares, True)
 
 
-def _finra_totals(conn: Any, row_ids: list[int | None]) -> list[float]:
-    """By day, all shares in FINRA's file, not only the short sales: that number is stored beside the value of the same rows."""
+def _finra_totals(conn: Any, row_ids: list[int | None]) -> dict[date, float]:
+    """For each day with a usable number, all shares in FINRA's file, not only the short sales: that number is stored beside the value of the same rows."""
     rows = conn.execute(
-        text("SELECT raw_payload ->> 'total_volume' FROM raw_series WHERE id = ANY(:ids) AND pull_status = 'SUCCESS' "
-             "ORDER BY obs_date"),
+        text("SELECT obs_date, raw_payload ->> 'total_volume' FROM raw_series WHERE id = ANY(:ids) AND pull_status = 'SUCCESS'"),
         {"ids": [i for i in row_ids if i is not None]}).fetchall()
-    return [v for r in rows if r[0] is not None and math.isfinite(v := float(r[0])) and v >= 0]
+    out = {}
+    for day, total in rows:
+        try:
+            value = float(total)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value) and value >= 0:
+            out[day] = value
+    return out
 
 
 def _coin(conn: Any, coin: str, cutoff: datetime) -> Normal:
@@ -184,7 +199,8 @@ def _coin(conn: Any, coin: str, cutoff: datetime) -> Normal:
         said = f"not known ({got})"
     else:
         dollars, _, last, n = got
-        said = f"at least ${short(dollars)} a day (Binance alone; other exchanges trade more; the middle of {n} days to {last})"
+        said = (f"about ${short(dollars)} a day on Binance alone (close times volume); the whole market trades more, how much is not known "
+                f"(the middle of {n} days to {last})")
     held = _days(conn, f"hyperliquid.{coin}.open_interest_usd", "hyperliquid", cutoff, timedelta())
     if held and (cutoff.astimezone(UTC).date() - max(held)).days <= 2:
         said += f"; positions open on Hyperliquid: ${short(held[max(held)].value)} on {max(held)}"
@@ -226,8 +242,10 @@ def against(size: str | None, kind: str, normal: Normal) -> str:
     if not usual or not amount:
         return ""
     days = amount / usual
-    return f"the stated size is {'at most' if normal.partial or days < 0.01 else 'about'} {days_of(days)} normal days of trading"
+    if normal.partial:
+        return f"the stated size is {days_of(days)} days of that part of the trading, and fewer of the whole market's"
+    return f"the stated size is {days_of(days)} normal days of trading"
 
 
 def days_of(days: float) -> str:
-    return f"{days:,.0f}" if days >= 10 else f"{days:.2g}" if days >= 0.01 else "0.01"
+    return f"about {days:,.0f}" if days >= 10 else f"about {days:.2g}" if days >= 0.01 else "less than 0.01"

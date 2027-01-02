@@ -494,10 +494,10 @@ Keep an idea only when all of this holds:
    may sell shares when it likes is not forced. A planned or authorized amount is not a forced trade.
 2. The forced trading is still ahead, or still going on, at the time above.
 3. You can say who takes the other side and why they get paid for it.
-4. It is large enough against normal trading to move the price. "normal trading" is measured by code from stored
-   prices; "at least" means that only part of the market is on record. "size on record" is what the company that
-   filed this last reported to the SEC. It is the size of the sale only if that company is the fund that closes. A trade
-   spread over months is small each day.
+4. It is large enough against normal trading to move the price. "normal trading" is estimated by code from stored
+   prices; "alone" means that only part of the market is on record, so the whole market trades more. "size on record" is
+   what the company that filed this last reported to the SEC. It is the size of the sale only if that company is the fund
+   that closes. A trade spread over months is small each day.
    Where normal trading or the size is not known, say so and keep the idea only if the size plainly matters.
 5. A small account can really trade it. Most sub-$5 shares with wide spreads fail here.
 Where the same trade was judged before, this source brings something new: judge the idea on what is given here, not on

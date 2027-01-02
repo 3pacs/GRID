@@ -3,4 +3,5 @@
   - Reads `raw_series` through `store/observations.py`, as of the run's cutoff; FINRA's total comes from the payload of the same rows. No new source, no write, no migration.
   - Verified: `tests/test_setup_agents_night_volume.py` and `tests/test_setup_agents_night.py`; 60 deliberate breaks of the code, all caught; four rounds of an outside review, findings fixed; read-only lookups on live data checked against a separate calculation; one trial run on real filings.
   - Found in the trial: none of the 12 ideas that were judged came with a size, so the size of the trade is now the main thing missing.
+  - Codex's review of 6cdb5512 asked for three corrections, all made: a ticker given with a city, exchange or price-feed ending abroad is "not known"; FINRA's last day is the last day that has a usable total; a number from part of the market is called that instead of "at least" or "at most", and every number names its source and is called an estimate.
   - Left: merge after GRID#2051. Nothing schedules the run.
