@@ -35,7 +35,8 @@ class Store:
     def execute(self, sql, params):
         assert "pull_status = 'SUCCESS'" in str(sql)
         self.ids = params["ids"]
-        return SimpleNamespace(fetchall=lambda: [(x,) for x in self.totals])
+        days = [d for d, _, _ in self.data["finra:short_volume:ACME", "FINRA_SHORT_VOLUME"]]
+        return SimpleNamespace(fetchall=lambda: [(days[i], self.totals[i]) for i in reversed(self.ids)])  # in no set order
 
 
 def _stock(store: Store, close, volume, source: str = "TIINGO", ticker: str = "ACME", **kw) -> None:
@@ -52,14 +53,15 @@ def test_the_middle_of_the_last_twenty_sessions_counts(monkeypatch) -> None:
     _stock(store, [50.0] * 30, [9e9] * 10 + [2e6] * 19 + [5e8])  # old days and one wild day do not move it
     got = _look(store)
     assert (got.dollars, got.shares, got.partial) == (1e8, 2e6, False)
-    assert got.said == "about $100 million a day, 2 million shares (the middle of 20 sessions to 2026-12-31)"
+    assert got.said == ("about $100 million a day, or 2 million shares at the last close (close times volume, from Tiingo prices; "
+                        "the middle of 20 sessions to 2026-12-31)")
 
 
 def test_a_split_in_the_window_does_not_bend_the_number(monkeypatch) -> None:
     store = Store(monkeypatch)
     _stock(store, [1000.0] * 15 + [100.0] * 5, [1e6] * 15 + [1e7] * 5)
     got = _look(store)
-    assert got.dollars == 1e9 and got.shares is None and got.said.startswith("about $1 billion a day (the middle")
+    assert got.dollars == 1e9 and got.shares is None and got.said.startswith("about $1 billion a day (close times")
     _stock(store, [50.0] * 29 + [0.6], [1e6] * 30)  # one wrong last price
     assert _look(store).dollars == 5e7 and _look(store).shares is None
 
@@ -68,7 +70,7 @@ def test_yahoo_stands_in_when_tiingo_is_old_and_the_two_are_never_mixed(monkeypa
     store = Store(monkeypatch)
     _stock(store, [50.0] * 30, [1e6] * 30, last=LAST - timedelta(days=12))
     _stock(store, [50.0] * 30, [3e6] * 30, source="yfinance")
-    assert _look(store).shares == 3e6
+    assert _look(store).shares == 3e6 and "from Yahoo prices, not checked as final;" in _look(store).said
     store = Store(monkeypatch)
     store.put("YF:ACME:close", "TIINGO", [50.0] * 30)
     store.put("YF:ACME:volume", "yfinance", [1e6] * 30)
@@ -106,14 +108,30 @@ def test_another_company_under_the_same_letters_is_left_out(monkeypatch) -> None
     assert "not known" in _look(store).said
 
 
-def test_off_exchange_trades_are_a_lower_limit(monkeypatch) -> None:
-    store = Store(monkeypatch, totals=["300000.4"] * 18 + ["9e9", None, "NaN", "Infinity"])
-    store.put("finra:short_volume:ACME", "FINRA_SHORT_VOLUME", [1e5] * 25)
+def _finra(monkeypatch, totals) -> Store:
+    store = Store(monkeypatch, totals=totals)
+    store.put("finra:short_volume:ACME", "FINRA_SHORT_VOLUME", [1e5] * len(store.totals))
+    return store
+
+
+def test_off_exchange_trades_are_called_a_part_of_the_market(monkeypatch) -> None:
+    store = _finra(monkeypatch, ["8e9"] * 9 + ["300000.4"] * 15)
     got = _look(store)
-    assert got.dollars is None and got.shares == 300000.4 and got.partial and got.said.startswith("at least 300,000 shares a day (only")
-    assert "the middle of 19 sessions" in got.said and store.ids == list(range(5, 25))
-    store.totals = ["1"] * 9
-    assert _look(store).said == "not known (no volume on record for the last weeks)"
+    assert got.dollars is None and got.shares == 300000.4 and got.partial and got.said == (
+        "about 300,000 shares a day off the exchanges alone, from FINRA; the whole market trades more, how much is not known (the middle of "
+        "20 sessions to 2026-12-31)")
+    assert store.ids == list(range(24))
+
+
+def test_the_last_day_is_the_last_day_with_a_total(monkeypatch) -> None:
+    """Codex: twenty new rows of which only the oldest ten have a total were given as "to" the newest row's day."""
+    bad = [None, "NaN", "Infinity", "-5", "n/a", ""]
+    assert _look(_finra(monkeypatch, ["3e5"] * 14 + bad)).said == "not known (no volume on record for the last weeks)"  # 8 days old
+    got = _look(_finra(monkeypatch, [*["3e5"] * 7, *bad, *["3e5"] * 7, None, "x"]))
+    assert got.shares == 3e5 and got.said.endswith("(the middle of 14 sessions to 2026-12-29)")
+    assert _look(_finra(monkeypatch, [None] * 11 + ["3e5"] * 9)).said == "not known (no volume on record for the last weeks)"
+    # The fall after a reverse split is looked for on the last days that have a total.
+    assert "reverse split" in _look(_finra(monkeypatch, ["2e7"] * 12 + ["1e6", None, None, "x"])).said
 
 
 def test_a_class_of_shares_is_looked_up_as_the_feed_writes_it(monkeypatch) -> None:
@@ -140,7 +158,7 @@ def test_a_coin_by_name_is_found(monkeypatch, name: str) -> None:
     store.put("hyperliquid.SOL.open_interest_usd", "hyperliquid", [2.8e8], last=date(2026, 12, 25))  # too old to show
     got = _look(store, name, ticker=name == "SOLANA")
     assert got.dollars == 8e8 and got.shares is None and got.partial and "Hyperliquid" not in got.said
-    assert got.said.startswith("at least $800 million a day (Binance alone")
+    assert got.said.startswith("about $800 million a day on Binance alone (close times volume); the whole market trades more")
 
 
 def test_a_name_without_a_ticker_is_not_known(monkeypatch) -> None:
@@ -151,11 +169,10 @@ def test_a_name_without_a_ticker_is_not_known(monkeypatch) -> None:
 @pytest.mark.parametrize(("totals", "known"), [
     ([2e7] * 16 + [1e6] * 4, False), ([2e7] * 16 + [1e6] * 3 + [9e6], False),
     ([2e7] * 19 + [1e6], False), ([2e7] * 16 + [5e6] * 4, False), ([2e7] * 19 + [9e6], True), ([1e6] * 16 + [2e7] * 4, True)])
-def test_a_count_that_collapses_is_not_a_lower_limit(monkeypatch, totals: list, known: bool) -> None:
-    """After a reverse split the old counts are too high. A half day or a jump leaves "at least" true."""
-    store = Store(monkeypatch, totals=map(str, totals))
-    store.put("finra:short_volume:ACME", "FINRA_SHORT_VOLUME", [1e5] * 20)
-    assert (_look(store).shares is not None) == known == ("at least" in _look(store).said)
+def test_a_count_that_collapses_is_not_known(monkeypatch, totals: list, known: bool) -> None:
+    """After a reverse split the old counts are too high. A half day or a jump leaves a count that is not too high."""
+    got = _look(_finra(monkeypatch, map(str, totals)))
+    assert (got.shares is not None) == known == ("FINRA" in got.said)
 
 
 @pytest.mark.parametrize(("instrument", "words", "said"), [
@@ -175,11 +192,14 @@ def test_a_count_that_collapses_is_not_a_lower_limit(monkeypatch, totals: list, 
         "Cameco (TSX: CCO) joins", "Cameco (TSX: CCO) (NYSE: CCJ)", "(NYSE: CCJ, TSX: CCO)", "(TSX: CCO) removed from the Nasdaq-100",
         "(Toronto Stock Exchange: CCO)", "(TSX Venture Exchange: CCO)", "(London Stock Exchange: CCO)", "(Nasdaq Stockholm: CCO)",
         "(Nasdaq First North: CCO)", "(TSX-V: CCO)", "(Cboe Canada: CCO)", "(SIX: CCO)", "(tsx: CCO)", "(EPA:CCO)", "S&P/TSX Composite additions: CCO",
+        "(Paris: CCO)", "(Borsa Italiana: CCO)", "Toronto-listed Cameco (CCO)", "Cameco (CCO), which is listed in Toronto", "CCO.TO joins",
+        "Cameco, London listed, (CCO)", "(CCO.L)", "Listed on the Frankfurt exchange, CCO", "(NYSE: CCJ) and (Toronto: CCO)",
         "on the NYSE under the symbol CCJ and on the TSX under the symbol CCO")],
     *[("SHOP", w, "about $50 million") for w in (
         "(TSX: SHOP, NASDAQ: SHOP)", "(TSX and NYSE: SHOP)", "(NYSE and TSX: SHOP)", "(NYSE/TSX: SHOP)", "(New York Stock Exchange: SHOP)",
         "(TSX: SHOP.TO) (NYSE: SHOP)", "SHOP joins", "Index funds aim to buy SHOP", "Additions: SHOP", "Symbol: SHOP", "TICKER: SHOP",
-        "(SIX: ASHOP) SHOP joins")]])
+        "(SIX: ASHOP) SHOP joins", "(Toronto: SHOP) (Nasdaq: SHOP)", "Toronto-listed Shopify (NYSE: SHOP)", "SHOP. To be added",
+        "a dinner in Paris for SHOP", "SHOP.A shares")]])
 def test_letters_that_may_mean_something_else_are_not_known(monkeypatch, instrument: str, words: str, said: str) -> None:
     store = Store(monkeypatch)
     _stock(store, [50.0] * 30, [1e6] * 30, ticker=instrument)
@@ -230,7 +250,7 @@ def test_days_count_only_when_whole_and_recent(monkeypatch) -> None:
 @pytest.mark.parametrize(("size", "days"), [
     ("$1 billion", "about 2"), ("approximately US$250,000,000", "about 0.5"), ("$ 50 million", "about 0.1"), ("$250M", "about 0.5"),
     ("$1.5B", "about 3"), ("$2.5bn", "about 5"), ("$250-million", "about 0.5"), ("$250 mln", "about 0.5"), ("$5,000K", "about 0.01"),
-    ("$1.2 trillion", "about 2,400"), ("$75 billion", "about 150"), ("$1,000", "at most 0.01"), ("$250 million of its common stock", "about 0.5"),
+    ("$1.2 trillion", "about 2,400"), ("$75 billion", "about 150"), ("$1,000", "less than 0.01"), ("$250 million of its common stock", "about 0.5"),
     ("5 million shares", "about 0.5"), ("2,500,000 common shares", "about 0.25"), ("25M shares of common stock", "about 2.5"), ("~$250 million", "about 0.5"),
     ("5 million shares of Class A common stock", "about 0.5"), ("$250 million of the Company\u2019s common stock.", "about 0.5"),
     *[(s, "") for s in (
@@ -254,9 +274,11 @@ def test_dollars_of_a_margin_call_are_not_stock_that_trades() -> None:
     assert V.against("$300 million", "margin", normal) == "" and "about 3 normal" in V.against("3 million shares", "margin", normal)
 
 
-def test_part_of_the_market_gives_an_upper_limit_and_unknown_gives_nothing() -> None:
+def test_part_of_the_market_is_named_and_unknown_gives_nothing() -> None:
     part = V.Normal("x", None, 1e6, True)
-    assert V.against("5 million shares", "buyback", part) == "the stated size is at most 5 normal days of trading"
+    assert V.against("12.4 million shares", "buyback", part) == (
+        "the stated size is about 12 days of that part of the trading, and fewer of the whole market's")
+    assert "is less than 0.01 days of that part" in V.against("5,000 shares", "buyback", part)
     assert V.against("$5 million", "buyback", part) == "" == V.against("$5 million", "buyback", V.Normal("x"))
 
 
