@@ -147,6 +147,28 @@ def test_ci_sized_calibration_is_near_nominal_and_power_is_high():
     assert rows[power["id"]]["reject"]["rate"] >= 0.8
 
 
+def test_mixed_dependence_worlds_mirror_and_trend_as_declared():
+    cell = nf.make_cell("max_sharpe_best_of", "iid", 4000, n_trials=5, trial_ar=[0.0, 0.8], mirror=True)
+    r = nf.strategy_returns(cell, np.random.default_rng(3))
+    assert np.allclose(r[:, 2], -r[:, 1]) and np.allclose(r[:, 4], -r[:, 3])
+    lag1 = [np.corrcoef(r[1:, j], r[:-1, j])[0, 1] for j in range(5)]
+    assert abs(lag1[0]) < 0.06 and min(lag1[1:]) > 0.75
+
+
+def test_luck_test_finds_a_planted_edge_among_losing_trials():
+    """Power, and the case the first sweep never had: siblings that lose money."""
+    losers = {"n_trials": 10, "effect_sr": 2.0, "others_sr": [-1.0, 1.0]}
+    cells = [nf.make_cell(t, "iid", 1000, reps=60, **losers) for t in ("max_sharpe_best_of", "dsr_best_of")]
+    null = nf.make_cell("max_sharpe_best_of", "iid", 250, reps=120, n_trials=10)
+    luck, dsr, size = nf.summarize(
+        [*cells, null],
+        [r for c in [*cells, null] for s in nf.make_shards([c], 1000, 11) for r in nf.run_shard(s)],
+    )
+    assert luck["kind"] == "power" and size["kind"] == "size"
+    assert luck["reject"]["rate"] >= 0.7 and dsr["reject"]["rate"] <= 0.1
+    assert size["reject"]["rate"] <= 0.11  # 13 of 120: P[more | a true 5% rate] = 0.6%
+
+
 def test_exact_permutation_levels():
     assert nf.exact_permutation_level(149) == pytest.approx(7 / 150)
     assert nf.exact_permutation_level(999) == pytest.approx(0.049)

@@ -12,8 +12,10 @@ real code paths, unchanged:
   end to end (verdict, permutation p, DSR, CV, subsample, decay).
 * ``dsr_best_of``: the best of ``n_trials`` strategy return series, deflated
   with :func:`~alpha_research.validation.gauntlet.deflated_sharpe_ratio` and the
-  cross-trial Sharpe variance (Bailey & Lopez de Prado 2014), as
-  ``run_gauntlet`` does with ``trial_sharpes``.
+  cross-trial Sharpe variance (Bailey & Lopez de Prado 2014).
+* ``max_sharpe_best_of``: the same best-of-``n_trials`` pick, judged by
+  :func:`~alpha_research.validation.overfitting.matrix_max_sharpe`, the luck
+  test that decides the overfit gate since its v2.
 * ``s09_discover``: S09/S09b/S11 discovery,
   :func:`analysis.offline_research_proof.build_family_rows` then
   :func:`~analysis.offline_research_proof.discover` (data-driven or declared
@@ -47,14 +49,14 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from alpha_research.validation import gauntlet
+from alpha_research.validation import gauntlet, overfitting
 from alpha_research.validation.metrics import long_short_returns, sharpe_ratio
 from analysis import offline_research_proof as orp
 
 FARM_VERSION = "null-farm-v1"
 ALPHA = 0.05
 SIZE_BAND = (0.04, 0.06)
-TESTS = ("gauntlet_perm", "gauntlet_full", "dsr_best_of", "s09_discover")
+TESTS = ("gauntlet_perm", "gauntlet_full", "dsr_best_of", "max_sharpe_best_of", "s09_discover")
 PERIODS_PER_YEAR = 252
 DAILY_SCALE = 0.01  # panel and strategy returns are ~1% daily
 
@@ -256,7 +258,10 @@ def strategy_returns(cell: Mapping[str, Any], rng: np.random.Generator) -> np.nd
     Trials share a common factor with correlation ``trial_rho``; ``horizon`` h
     > 1 makes each series an overlapping h-period sum (autocorrelated, as
     overlapping holding periods are). ``effect_sr`` (annualized) is the true
-    Sharpe of trial 0; the others have a true Sharpe of 0.
+    Sharpe of trial 0; the others have a true Sharpe of 0, or, with
+    ``others_sr`` = [mean, sd] (annualized), one drawn from that normal.
+    ``trial_ar`` = [phi, ...] makes trial j AR(1) with ``phi[j % len]``, and
+    ``mirror`` makes trials 2, 4, ... the negative of the one before them.
     """
     params = cell.get("params", {})
     n, k = cell["n"], int(params.get("n_trials", 1))
@@ -267,6 +272,12 @@ def strategy_returns(cell: Mapping[str, Any], rng: np.random.Generator) -> np.nd
     if rho:
         common = generate(target_spec, rng, (n + horizon - 1, 1))
         raw = math.sqrt(rho) * common + math.sqrt(1 - rho) * raw
+    if "trial_ar" in params:
+        phis = [float(phi) for phi in params["trial_ar"]]
+        raw = np.column_stack([_ar1(raw[:, [j]], phis[j % len(phis)]) for j in range(k)])
+    if params.get("mirror"):
+        for j in range(2, k, 2):
+            raw[:, j] = -raw[:, j - 1]
     if horizon > 1:
         csum = np.vstack([np.zeros((1, k)), np.cumsum(raw, axis=0)])
         raw = csum[horizon:] - csum[:-horizon]
@@ -274,6 +285,10 @@ def strategy_returns(cell: Mapping[str, Any], rng: np.random.Generator) -> np.nd
     effect_sr = float(params.get("effect_sr", 0.0))
     if effect_sr:
         out[:, 0] += effect_sr / math.sqrt(PERIODS_PER_YEAR) * out[:, 0].std()
+    if "others_sr" in params:
+        mean, sd = map(float, params["others_sr"])
+        drift = rng.normal(mean, sd, size=k - 1) / math.sqrt(PERIODS_PER_YEAR)
+        out[:, 1:] += drift * out[:, 1:].std(axis=0)
     return out
 
 
@@ -422,6 +437,24 @@ def replicate(cell: Mapping[str, Any], rep: int, base_seed: int) -> dict[str, An
             reject=dsr.passed,
             best_sharpe=srs[best],
             sr0=dsr.sr0,
+            best_is_planted=best == 0,
+        )
+    elif test == "max_sharpe_best_of":
+        returns = strategy_returns(cell, rng)
+        k = returns.shape[1]
+        index = pd.bdate_range("2001-01-02", periods=len(returns), tz="UTC")
+        matrix = pd.DataFrame(returns, index=index, columns=[f"t{j}" for j in range(k)])
+        srs = overfitting.per_period_sharpe(returns)
+        best = int(np.argmax(srs))
+        depth = int(cell.get("params", {}).get("horizon", 1)) - 1
+        luck = overfitting.matrix_max_sharpe(
+            matrix, [f"t{best}"], n_trials=k, overlap_depth=depth
+        )[f"t{best}"]
+        record.update(
+            p=1 - luck.confidence,
+            reject=luck.passed,
+            block_used=luck.block,
+            best_sharpe=float(srs[best]),
             best_is_planted=best == 0,
         )
     elif test == "s09_discover":

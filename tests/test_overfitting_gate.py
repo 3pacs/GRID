@@ -19,6 +19,7 @@ import pytest
 import analysis.ledger_steered_exploration as lse
 from alpha_research.validation import overfitting as ovf
 from analysis.offline_research_proof import digest
+from validation.gates import _check_recorded_overfitting
 
 FIXED = "2026-11-06T00:00:00+00:00"
 LATER = "2026-11-07T00:00:00+00:00"
@@ -200,6 +201,107 @@ def test_matrix_dsr_uses_ledger_trial_count_and_deflates_overlap():
         ovf.matrix_deflated_sharpe(matrix, "t00", n_trials=5)
 
 
+def losing_siblings(seed, skill=0.13, rows=1000, trials=20):
+    """One good trial (t00, a true annual Sharpe near 2) among trials that lose money."""
+    matrix = noise(seed, rows=rows, trials=trials)
+    drift = np.random.default_rng(seed + 1000).normal(-0.06, 0.06, trials) * 0.01
+    drift[0] = skill * 0.01
+    return matrix + drift
+
+
+def test_losing_siblings_do_not_sink_a_good_trial():
+    """The v1 defect: the DSR's bar grows with the siblings' spread, luck does not."""
+    matrix = losing_siblings(3)
+    assert ovf.matrix_max_sharpe(matrix, ["t00"], n_trials=20)["t00"].passed
+    assert ovf.matrix_deflated_sharpe(matrix, "t00", n_trials=20).dsr < 0.5
+    gate = ovf.evaluate_trial_matrix(matrix, ["t00"], n_trials=20)
+    assert gate["passed"] and gate["max_sharpe_passed"] and not gate["reasons"]
+    # v1's score keeps its own name and value, and is not part of the verdict
+    assert gate["dsr_passed"] is False and gate["dsr"]["t00"]["passed"] is False
+    assert gate["luck_test_version"] == "max-sharpe/1"
+    # what the gate writes is what promotion reads
+    assert _check_recorded_overfitting({"overfit_gate": gate}, {}) == (True, None)
+
+
+def test_luck_test_ignores_what_the_siblings_earn():
+    """Moving the other trials' true returns changes neither the bar nor the verdict."""
+    matrix = noise(2)
+    matrix["t00"] += 0.0014
+    shifted = matrix.copy()
+    shifted.loc[:, shifted.columns != "t00"] -= 0.003
+    one = ovf.matrix_max_sharpe(matrix, ["t00"], n_trials=20)["t00"]
+    two = ovf.matrix_max_sharpe(shifted, ["t00"], n_trials=20)["t00"]
+    assert one.confidence == pytest.approx(two.confidence, abs=1e-12)
+
+
+def test_block_covers_dependence_that_cancels_in_the_mean():
+    """x is independent; y trends and -y mirrors it. The mean hides y, the maximum does not."""
+    rng = np.random.default_rng(12)
+    y = rng.normal(size=1000)
+    for t in range(1, 1000):
+        y[t] += 0.8 * y[t - 1]
+    x = rng.normal(size=1000)
+    x = (x - x.mean()) / x.std(ddof=1) + 2.5 / math.sqrt(1000)  # t = 2.5 exactly
+    index = pd.bdate_range("2003-01-01", periods=1000, tz="UTC")
+    mixed = pd.DataFrame({"x": x, "y": y, "-y": -y}, index=index)
+    block, receipt = ovf.luck_block(mixed)
+    assert receipt["columns"]["x"]["block"] == receipt["columns"]["mean trial"]["block"] == 1
+    assert block == receipt["columns"]["y"]["block"] > 50
+    assert receipt["set_by"] in ("y", "-y") and "capped" in receipt["columns"]["y"]["caveat"]
+    # with y iid the same x has about 98% confidence; with y trending, far less
+    flat = mixed.assign(**{"y": rng.normal(size=1000)})
+    flat["-y"] = -flat["y"]
+    assert ovf.matrix_max_sharpe(flat, ["x"], n_trials=3)["x"].confidence > 0.95
+    test = ovf.matrix_max_sharpe(mixed, ["x"], n_trials=3)["x"]
+    assert test.block == block and test.confidence < 0.8
+
+
+def test_luck_test_counts_every_declared_trial_and_is_repeatable():
+    matrix = noise(1)
+    matrix["t00"] += 0.0016
+    values = [
+        ovf.matrix_max_sharpe(matrix, ["t00"], n_trials=n)["t00"].confidence
+        for n in (20, 200, 5000)
+    ]
+    assert values[0] > values[1] > values[2]
+    assert values[0] == ovf.matrix_max_sharpe(matrix, ["t00"], n_trials=20)["t00"].confidence
+    with pytest.raises(ovf.OverfitInputError):
+        ovf.matrix_max_sharpe(matrix, ["t00"], n_trials=5)
+    with pytest.raises(ovf.OverfitInputError):
+        ovf.matrix_max_sharpe(matrix, ["nope"], n_trials=20)
+
+
+def test_luck_test_uses_the_trials_correlation():
+    """Twenty near-copies are close to one try; twenty separate ideas are not."""
+    rng = np.random.default_rng(5)
+    common = rng.normal(0, 0.01, (640, 1))
+    copies = noise(5) * 0.05 + common
+    copies["t00"] += 0.0011
+    separate = noise(6)
+    separate["t00"] += float(copies["t00"].mean() / copies["t00"].std()) * separate["t00"].std()
+    separate["t00"] -= noise(6)["t00"].mean()
+    assert ovf.per_period_sharpe(separate.to_numpy())[0] == pytest.approx(
+        ovf.per_period_sharpe(copies.to_numpy())[0], rel=0.02
+    )
+    near = ovf.matrix_max_sharpe(copies, ["t00"], n_trials=20)["t00"].confidence
+    apart = ovf.matrix_max_sharpe(separate, ["t00"], n_trials=20)["t00"].confidence
+    assert near > apart + 0.05
+
+
+@pytest.mark.parametrize("rho", [0.0, 0.5])
+def test_luck_test_rarely_passes_the_best_of_pure_noise(rho):
+    """Size: the in-sample winner of 20 worthless trials passes about 5% of the time."""
+    passed = 0
+    for seed in range(120):
+        matrix = noise(seed, rows=300)
+        if rho:
+            common = np.random.default_rng(seed + 9000).normal(0, 0.01, (300, 1))
+            matrix = matrix * math.sqrt(1 - rho) + common * math.sqrt(rho)
+        best = str(matrix.columns[np.argmax(ovf.per_period_sharpe(matrix.to_numpy()))])
+        passed += ovf.matrix_max_sharpe(matrix, [best], n_trials=20)[best].passed
+    assert passed <= 13  # P[more | a true 5% rate] = 0.6%
+
+
 def test_thresholds_are_preregistered_and_only_stricter():
     config = ovf.OverfitGateConfig()
     config.validate()
@@ -290,16 +392,48 @@ def test_planted_candidate_passes_and_is_recorded(ledger):
     record = out["record"]
     assert record["kind"] == "overfit_gate" and record["result"] == "pass" and record["passed"]
     assert record["promotion_allowed"] is False
-    assert record["pbo"]["pbo"] < 0.5 and record["dsr"][candidate]["dsr"] > 0.95
+    assert record["pbo"]["pbo"] < 0.5
+    assert record["max_sharpe_passed"] and record["max_sharpe"][candidate]["confidence"] > 0.95
     assert record["cpcv"]["n_splits"] == 45 and record["cpcv"]["n_paths"] == 9
     assert len(record["cpcv"]["path_sharpes"]) == 9
-    # DSR deflates by every declared trial, untestable ones included
+    assert record["max_sharpe_block"]["block"] == record["max_sharpe"][candidate]["block"]
+    assert set(record["max_sharpe_block"]["columns"]) == {"mean trial", *record["max_sharpe"], *trial_matrix(ledger)}
+    # the luck test and the reported DSR count every declared trial, untestable ones included
     declared = sum(a["trial_count"] for a in ledger.allocations())
     assert record["n_trials_declared"] == declared == record["dsr"][candidate]["n_trials"]
+    assert declared == record["max_sharpe"][candidate]["n_trials"]
     assert record["n_trials_tested"] == declared - 2 == record["matrix"]["columns"]
     assert record["prereg_sha256"] == lse.OVERFIT_GATE_PREREG_SHA256
     assert lse.require_overfit_gate(ledger, [candidate])["result"] == "pass"
-    assert lse.summarize(ledger)["overfit_gates"] == {"pass": 1, "fail": 0, "refused": 0}
+    assert lse.summarize(ledger)["overfit_gates"] == {
+        "pass": 1, "provisional": 0, "fail": 0, "refused": 0,
+    }
+
+
+def test_a_batch_with_a_strongly_trending_trial_is_provisional_not_a_pass(ledger):
+    ids = sorted(lse.ledgered_tested_trials(ledger))
+    matrix = trial_matrix(ledger, ids[3])
+    trend = np.random.default_rng(8).normal(0, 0.01, len(matrix))
+    for t in range(1, len(trend)):
+        trend[t] += 0.8 * trend[t - 1]
+    matrix[ids[5]] = trend - trend.mean() - 0.002
+    record = lse.record_overfit_gate(ledger, [ids[3]], matrix, recorded_at=LATER)["record"]
+    assert record["max_sharpe_passed"] is True and record["pbo_passed"] is True
+    assert record["result"] == "provisional" and record["passed"] is False
+    assert record["max_sharpe_block"]["calibration_limited"] == [ids[5]]
+    assert record["max_sharpe"][ids[3]]["confidence"] > 0.95  # the research value is kept
+    with pytest.raises(lse.OverfitGateRefused, match="provisional"):
+        lse.require_overfit_gate(ledger, [ids[3]])
+    assert _check_recorded_overfitting({"overfit_gate": record}, {})[0] is False
+
+
+def test_overlap_the_caller_declared_is_not_a_calibration_limit():
+    noise_ = np.random.default_rng(9).normal(0, 0.01, (1004, 6)).cumsum(axis=0)
+    overlapping = noise_[4:] - np.vstack([np.zeros((1, 6)), noise_[:-5]])
+    index = pd.bdate_range("2003-01-01", periods=1000, tz="UTC")
+    matrix = pd.DataFrame(overlapping, index=index, columns=list("abcdef"))
+    assert ovf.luck_block(matrix, 4)[1]["calibration_limited"] == []
+    assert ovf.luck_block(matrix, 0)[1]["calibration_limited"]  # undeclared, it is
 
 
 def test_noise_candidate_fails_with_numbers_and_is_kept(ledger):
@@ -307,7 +441,8 @@ def test_noise_candidate_fails_with_numbers_and_is_kept(ledger):
     best = str(matrix.mean().idxmax())  # the in-sample winner of pure noise
     record = lse.record_overfit_gate(ledger, [best], matrix, recorded_at=LATER)["record"]
     assert record["result"] == "fail" and record["passed"] is False
-    assert record["dsr"][best]["dsr"] <= 0.95
+    assert record["max_sharpe_passed"] is False
+    assert record["max_sharpe"][best]["confidence"] <= 0.95
     assert 0 <= record["pbo"]["pbo"] <= 1 and record["reasons"]
     with pytest.raises(lse.OverfitGateRefused, match="fail"):
         lse.require_overfit_gate(ledger, [best])
@@ -322,6 +457,19 @@ def test_missing_ledgered_trial_is_refused_and_recorded(ledger):
     assert any("missing 1 of" in r for r in record["reasons"])
     assert "pbo" not in record  # nothing computed on a subset
     with pytest.raises(lse.OverfitGateRefused, match="refused"):
+        lse.require_overfit_gate(ledger, [candidate])
+
+
+def test_a_pass_under_the_old_registration_no_longer_promotes(ledger, monkeypatch):
+    candidate = sorted(lse.ledgered_tested_trials(ledger))[3]
+    v1 = "5136002920646dfdaf84fc9125e27d753b55650ec801b52cd4ee82aab4dfdcc7"
+    with monkeypatch.context() as patched:
+        patched.setattr(lse, "overfit_gate_prereg_sha256", lambda: v1)
+        lse.record_overfit_gate(
+            ledger, [candidate], trial_matrix(ledger, candidate), recorded_at=LATER
+        )
+        assert lse.require_overfit_gate(ledger, [candidate])
+    with pytest.raises(lse.OverfitGateRefused, match="another pre-registration"):
         lse.require_overfit_gate(ledger, [candidate])
 
 

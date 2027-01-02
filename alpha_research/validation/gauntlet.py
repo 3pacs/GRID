@@ -3,10 +3,10 @@ False Discovery Gauntlet — 5 statistical tests to prevent self-deception.
 
 From QuantaAlpha v2 research:
   - ROBUST: CV >= 75%, permutation p < 0.05, subsample > 50%, val net Sharpe > 0.3,
-    AND deflated_sharpe_passed is True, AND a full-book net series on an
+    AND max_sharpe_passed is True, AND a full-book net series on an
     explicit session calendar (``calendar_basis`` explicit_calendar,
     ``net_coverage`` complete, no uncharged turnover cost)
-  - MARGINAL: CV >= 50%, permutation p < 0.10 (or ROBUST downgraded when DSR fails
+  - MARGINAL: CV >= 50%, permutation p < 0.10 (or ROBUST downgraded when the luck test fails
     or cannot be computed, or the net book is partial, uncharged or label-index)
   - UNSTABLE: everything else
 
@@ -20,9 +20,16 @@ S6 / S7 calibrations (``docs/research/null-calibration-farm-v1.md``):
 * Deflated Sharpe ratio follows Bailey & López de Prado (2014): per-period
   Sharpe, skewness/kurtosis-adjusted PSR, and a threshold ``SR0`` built from
   the *cross-trial* variance of the trials' Sharpe ratios and the caller's
-  trial count. ROBUST requires ``deflated_sharpe_passed`` to be True; when DSR
-  is unavailable (multi-trial with no ``trial_sharpes``), the verdict caps at
-  MARGINAL and records why in ``details``.
+  trial count. It is reported and no longer decides (see the next point). When
+  it is unavailable (multi-trial with no ``trial_sharpes``), the verdict caps
+  at MARGINAL and records why in ``details``.
+* ROBUST requires ``max_sharpe_passed``, the luck test
+  :func:`max_sharpe_test`, since 2026-12-30: the observed Sharpe must beat the
+  best of ``n_models_tested`` worthless trials with 95% confidence. The DSR's
+  bar grows with real differences between the trials, so losing trials could
+  sink a good one. Serially dependent returns count as fewer observations
+  (recommendation 4). With one trial and independent returns the two are the
+  same number.
 * Recommendation 1 (null-calibration-farm-v1): the permutation null runs on
   gross returns (``cost_bps=0``) so null draws do not pay artificially inflated
   turnover cost relative to a persistent real signal. Transaction costs remain
@@ -41,7 +48,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -74,6 +81,8 @@ EULER_GAMMA = 0.5772156649015329
 PERMUTATION_ALPHA = 0.05
 PERMUTATION_FLOOR = 999
 DSR_CONFIDENCE = 0.95
+# Names the rule behind ``max_sharpe_passed`` in every record that carries it.
+LUCK_TEST_VERSION = "max-sharpe/1"
 
 
 @dataclass(frozen=True)
@@ -81,7 +90,7 @@ class GauntletResult:
     verdict: str  # ROBUST, MARGINAL, UNSTABLE
     permutation_p: float
     permutation_passed: bool
-    deflated_sharpe_passed: bool
+    deflated_sharpe_passed: bool  # the DSR's own rule (dsr > 0.95): reported, decides nothing
     observed_sharpe: float  # net Sharpe: carried-cost accounting, not daily executable P&L
     deflated_threshold: float
     subsample_stability: float
@@ -96,6 +105,11 @@ class GauntletResult:
     min_attainable_p: float = math.nan
     n_permutations: int = 0
     permutation_block: int = 1
+    # The luck test, which ROBUST requires, and the rule that produced it.
+    max_sharpe_passed: bool = False
+    luck_test_version: str | None = None
+    # The luck test's 95% does not hold for returns this serially dependent: a pass is provisional.
+    calibration_limited: bool = False
 
 
 class PermutationResult(NamedTuple):
@@ -298,7 +312,7 @@ def expected_max_sharpe(n_trials: int, trial_sharpe_variance: float) -> tuple[fl
 def probabilistic_sharpe_ratio(
     sharpe: float,
     benchmark_sharpe: float,
-    n_observations: int,
+    n_observations: float,
     skewness: float = 0.0,
     kurtosis: float = 3.0,
 ) -> float:
@@ -363,6 +377,94 @@ def deflated_sharpe_ratio(
         skewness=float(skewness),
         kurtosis=float(kurtosis),
         confidence=float(confidence),
+    )
+
+
+@dataclass(frozen=True)
+class MaxSharpeTest:
+    """How likely the best of the null trials is to stay below the observed Sharpe."""
+
+    confidence: float  # at least P[max Sharpe of n_trials null trials < observed], floored at 0
+    passed: bool  # confidence > required
+    required: float
+    n_trials: int  # every declared trial
+    n_measured: int  # trials whose joint returns were resampled (0: none)
+    method: str  # "union_bound" or "block_bootstrap_max"
+    block: int | None = None
+    n_bootstrap: int | None = None
+
+
+def dependence_is_capped(basis: dict[str, Any], overlap_depth: int = 0) -> bool:
+    """True where serial dependence is too strong for the block to cover (:func:`autocorrelation_block`).
+
+    The ``MIN_BLOCKS`` cap bound the block, and the declared overlap alone (a
+    lag-1 autocorrelation of ``d / (d + 1)``) does not explain the dependence.
+    Measured there, a 95% luck test passed 10% of noise (95% CI 7.7-12.9%), so
+    a pass is provisional.
+    """
+    if not str(basis.get("caveat", "")).startswith("block capped"):
+        return False
+    explained = overlap_depth / (overlap_depth + 1) + basis["band_2se"]
+    return abs(basis["acf1"]) > explained if overlap_depth else True
+
+
+def effective_observations(returns: Sequence[float], overlap_depth: int = 0) -> float:
+    """``T`` less what positive serial dependence costs a mean's standard error.
+
+    ``T / (1 + 2 sum_k (1 - k / L) acf_k)``, Bartlett weights over the block
+    ``L`` of :func:`autocorrelation_block`, and never above ``T``
+    (null-calibration-farm-v1, recommendation 4: AR(1) returns with phi = 0.2
+    doubled the size of a test that took them as independent).
+    """
+    arr = np.asarray(returns, dtype=float)
+    n = len(arr)
+    block, _ = autocorrelation_block(arr, int(overlap_depth))
+    centred = arr - arr.mean()
+    power = float(centred @ centred)
+    if power <= 0 or block <= 1:
+        return float(n)
+    inflation = 1 + 2 * sum(
+        (1 - k / block) * float(centred[k:] @ centred[:-k]) / power for k in range(1, block)
+    )
+    return n / max(1.0, inflation)
+
+
+def max_sharpe_test(
+    sharpe: float,
+    n_trials: int,
+    n_observations: float,
+    skewness: float = 0.0,
+    kurtosis: float = 3.0,
+    confidence: float = DSR_CONFIDENCE,
+) -> MaxSharpeTest:
+    """Does the best of ``n_trials`` beat what luck gives the best of ``n_trials``?
+
+    ``1 - n_trials * (1 - PSR(0))``, floored at 0: a lower bound on the chance
+    that ``n_trials`` worthless trials all land below the observed per-period
+    Sharpe. It is the union bound, so it holds however the trials depend on each
+    other, negatively correlated ones included (``PSR(0) ** n_trials`` would
+    need independence, or positive dependence). What it cannot see from summary
+    figures is a trial whose own returns are more serially dependent than the
+    judged one's. The null comes from the sampling error of one trial, never
+    from how far apart the trials' Sharpes are. That spread also holds real differences in skill, so in the
+    deflated Sharpe ratio a batch with losing trials raises the bar for a good
+    one. ``n_observations`` should be :func:`effective_observations` when the
+    returns are serially dependent. Correlated trials make the bound loose; with
+    the trials' returns in hand use :func:`alpha_research.validation.overfitting.matrix_max_sharpe`.
+    """
+    if int(n_trials) != n_trials or n_trials < 1:
+        raise ValueError("n_trials must be a positive integer")
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be in (0, 1)")
+    single = probabilistic_sharpe_ratio(sharpe, 0.0, n_observations, skewness, kurtosis)
+    value = max(0.0, 1 - int(n_trials) * (1 - single))
+    return MaxSharpeTest(
+        confidence=value,
+        passed=bool(value > confidence),
+        required=float(confidence),
+        n_trials=int(n_trials),
+        n_measured=0,
+        method="union_bound",
     )
 
 
@@ -490,7 +592,8 @@ def run_gauntlet(
 
     ``n_models_tested`` is the number of trials behind this signal and
     ``trial_sharpes`` their per-period Sharpe ratios (all of them, this one
-    included); the deflated Sharpe needs their cross-trial variance. With
+    included); they are the evidence for the declared count, and the reported
+    deflated Sharpe needs their cross-trial variance. With
     several trials and no ``trial_sharpes`` the DSR is reported unavailable
     and ``deflated_sharpe_passed`` is False. ``n_permutations=None`` derives
     the count from ``permutation_alpha`` (see :func:`permutation_test`).
@@ -550,7 +653,10 @@ def run_gauntlet(
     skew = float(stats.skew(returns_arr)) if len(returns_arr) > 10 else 0.0
     kurt = float(stats.kurtosis(returns_arr, fisher=False)) if len(returns_arr) > 10 else 3.0
     per_period_sr = sharpe_ratio(ls_ret, annualize=1)
+    # The luck test decides; the DSR and its bar are reported beside it.
     dsr: DeflatedSharpe | None = None
+    luck: MaxSharpeTest | None = None
+    limited = False
     dsr_note = None
     if len(returns_arr) < 2:
         dsr_note = "fewer than 2 long-short returns"
@@ -570,6 +676,12 @@ def run_gauntlet(
             skew,
             kurt,
         )
+    if dsr is not None:
+        n_effective = max(2.0, effective_observations(returns_arr, overlap_depth))
+        limited = dependence_is_capped(
+            autocorrelation_block(returns_arr, int(overlap_depth))[1], int(overlap_depth)
+        )
+        luck = max_sharpe_test(per_period_sr, n_models_tested, n_effective, skew, kurt)
 
     # 3. Subsample stability
     sub_stab = subsample_stability(
@@ -584,10 +696,11 @@ def run_gauntlet(
 
     # Compute net Sharpe for threshold check
     net_sharpe = sharpe_ratio(ls_ret)
-    dsr_passed = bool(dsr is not None and dsr.passed)
+    dsr_passed = bool(dsr is not None and dsr.passed)  # reported only
+    luck_passed = bool(luck is not None and luck.passed)
 
-    # Verdict: ROBUST requires deflated_sharpe_passed is True and a full-book
-    # net series; if DSR fails or cannot be computed (e.g. multi-trial without
+    # Verdict: ROBUST requires max_sharpe_passed (the luck test) and a full-book
+    # net series; if it fails or cannot be computed (e.g. multi-trial without
     # trial_sharpes), or the net book is partial or uncharged, cap at the
     # next-lower verdict (MARGINAL) and record why.
     net_blocked = coverage["net_pass_blocked_reason"]
@@ -595,14 +708,18 @@ def run_gauntlet(
         cv_con >= 0.75 and perm_p < 0.05 and sub_stab > 0.50 and net_sharpe > 0.3
     )
     downgrades: list[str] = []
-    if base_robust_ok and not dsr_passed:
-        if dsr is None:
-            downgrades.append(f"deflated Sharpe ratio unavailable ({dsr_note})")
+    if base_robust_ok and not luck_passed:
+        if luck is None:
+            downgrades.append(f"luck test unavailable ({dsr_note})")
         else:
             downgrades.append(
-                f"deflated Sharpe ratio failed (dsr={dsr.dsr:.4f} <= {dsr.confidence:.2f}, "
-                f"sr0_per_period={dsr.sr0:.4f})"
+                f"luck test failed ({luck.confidence:.4f} <= {luck.required:.2f} that it beats "
+                f"the best of {luck.n_trials} worthless trials)"
             )
+    if base_robust_ok and luck_passed and limited:
+        downgrades.append(
+            "luck test provisional: the returns are too serially dependent for its 95% to hold"
+        )
     if base_robust_ok and net_blocked is not None:
         downgrades.append(net_blocked)
     verdict_downgrade_reason: str | None = None
@@ -639,6 +756,7 @@ def run_gauntlet(
             "skewness": dsr.skewness,
             "kurtosis": dsr.kurtosis,
         }
+        details["max_sharpe_test"] = {**asdict(luck), "n_effective": n_effective}
     else:
         details["deflated_sharpe_unavailable"] = dsr_note
     if verdict_downgrade_reason is not None:
@@ -664,4 +782,7 @@ def run_gauntlet(
         min_attainable_p=perm.min_attainable_p,
         n_permutations=perm.n_permutations,
         permutation_block=perm.block,
+        max_sharpe_passed=luck_passed,
+        luck_test_version=None if luck is None else LUCK_TEST_VERSION,
+        calibration_limited=limited,
     )

@@ -4,7 +4,11 @@
 > `alpha_research/validation/gauntlet.py` on 2026-11-23 (#1364): the permutation null runs at zero cost, and its
 > blocks are sized from the signal's persistence (`ceil(2 x half-life)`, a documented deviation). So the 71–83 %
 > false-positive rate is the old code's, not today's. A 100-world calibration test in the suite bounds the new rate;
-> the full sweep has not been re-run. This page does not say whether recommendations 3 to 7 have shipped.
+> the full sweep has not been re-run.
+>
+> **Status, 2026-12-30.** Recommendation 4 is in place where a pass is decided: the multi-trial deflated Sharpe
+> ratio is now reported only, and a maximum-statistic luck test decides instead ("After the sweep", below).
+> This page does not say whether recommendations 3 and 5 to 7 have shipped.
 
 **What this measures.** How often GRID's statistical tests reject when nothing is
 there (empirical size at nominal 5%, target 4–6%), and how often they detect a small
@@ -199,6 +203,77 @@ Power (2,000 reps), trial-0 `p <= 0.05`, per-step correlation r:
    data-driven block of ~1.3, against 5.0–5.4% with a declared block of 1–5). The excess is
    small, but a variance-ratio or several-lag criterion (or an n^(1/3) floor) would close
    it.
+
+## After the sweep: the luck test that replaced the DSR as a pass rule (2026-12-30)
+
+The sweep only ever planted an edge among trials with a true Sharpe of 0. Real batches also hold trials that
+lose money. Their losses widen the cross-trial spread, the DSR's bar SR0 is a multiple of that spread, and so a
+genuinely good trial fails because its siblings were bad. The luck test (rule `max-sharpe/1`) asks the question
+directly: how good is the best of N worthless trials?
+
+- `overfitting.matrix_max_sharpe` resamples the centred trial returns jointly in blocks (White 2000), so
+  correlation, fat tails and serial dependence are in the null and differences in skill are not. The block covers
+  every column's autocorrelation and the mean trial's, because the maximum runs over every column. The receipt
+  (`max_sharpe_block`) lists each column's block, lag-1 autocorrelation and any cap.
+- A declared trial without a column adds its tail probability to the p-value (the union bound).
+- `gauntlet.max_sharpe_test` is the version for a caller with summary figures only: `1 - N (1 - PSR(0))`, with the
+  observation count reduced for serial dependence. Independence is not assumed, and would not be conservative for
+  negatively correlated trials. How serially dependent an unmeasured trial is cannot be known from these figures.
+
+**Calibration.** `scripts/null_farm.py plan --grid luck_test --seed 20261230`, declared in commit `f828c53e7` and
+then run once. 500 worlds per cell; the in-sample winner is judged; brackets are 95% Wilson intervals. The first
+fifteen rows have nothing to find. In the last five, a pass counts only when the winner is the planted trial.
+"Losing siblings" have true annual Sharpes drawn from N(-1, 1).
+
+| world | T | trials | DSR > 0.95 | luck test |
+|---|---|---|---|---|
+| iid | 250 | 10 | 0.002 (0.000-0.011) | 0.048 (0.032-0.070) |
+| iid | 1000 | 10 | 0.000 (0.000-0.008) | 0.038 (0.024-0.059) |
+| iid | 1000 | 100 | 0.000 (0.000-0.008) | 0.040 (0.026-0.061) |
+| correlation 0.5 | 500 | 20 | 0.032 (0.020-0.051) | 0.054 (0.037-0.077) |
+| correlation 0.95 | 500 | 20 | 0.044 (0.029-0.066) | 0.046 (0.031-0.068) |
+| mirrored pairs | 500 | 21 | 0.000 (0.000-0.008) | 0.054 (0.037-0.077) |
+| jump-diffusion | 500 | 20 | 0.010 (0.004-0.023) | 0.042 (0.028-0.063) |
+| 5-period overlap | 1000 | 10 | 0.084 (0.063-0.112) | 0.056 (0.039-0.080) |
+| all AR(1) 0.2 | 500 | 20 | 0.006 (0.002-0.017) | 0.060 (0.042-0.084) |
+| half iid, half AR(1) 0.2 | 1000 | 20 | 0.002 (0.000-0.011) | 0.056 (0.039-0.080) |
+| one in four AR(1) 0.5 | 1000 | 20 | 0.034 (0.021-0.054) | 0.064 (0.046-0.089) |
+| iid beside a mirrored AR(1) 0.8 pair | 1000 | 3 | 0.002 (0.000-0.011) | **0.100 (0.077-0.129)** |
+| iid and AR(1) 0.3, mirrored pairs | 1000 | 21 | 0.002 (0.000-0.011) | 0.066 (0.047-0.091) |
+| half AR(1) 0.2, correlation 0.5 | 1000 | 20 | 0.040 (0.026-0.061) | 0.068 (0.049-0.094) |
+| jump-diffusion, half AR(1) 0.2, 5-period overlap | 1000 | 20 | 0.126 (0.100-0.158) | 0.060 (0.042-0.084) |
+| true Sharpe 2, siblings at 0 | 1000 | 10 | 0.438 (0.395-0.482) | 0.940 (0.916-0.958) |
+| **true Sharpe 2, losing siblings** | 1000 | 10 | **0.002 (0.000-0.011)** | **0.888 (0.857-0.913)** |
+| true Sharpe 1, losing siblings | 2520 | 10 | 0.000 (0.000-0.008) | 0.600 (0.556-0.642) |
+| true Sharpe 2, losing siblings | 2520 | 100 | 0.000 (0.000-0.008) | 0.782 (0.744-0.816) |
+| true Sharpe 2, losing siblings, half AR(1) 0.2 | 1000 | 20 | 0.000 (0.000-0.008) | 0.752 (0.712-0.788) |
+
+**What this gives up.** On independent trials the DSR passed almost no noise. The luck test passes about 5% of
+all-noise batches, which is what its 95% level says. In the overfit gate PBO < 0.5 must hold too.
+
+**Known limit.** With strong dependence (AR(1) 0.8) the block hits the `MIN_BLOCKS` cap, eight blocks are left, and
+the test passes 10% of noise, not 5%. A batch holding such a series (`calibration_limited`: the cap binds and the
+declared overlap does not explain it) is `provisional`: its numbers are kept, and it does not satisfy the gate. A
+studentized or HAC bootstrap, checked on fresh synthetic worlds, is the way to lift that.
+
+**The recorded ensemble looks, rescored** (`docs/reports/high-sharpe-ensemble-v*-look-*.json`; summary figures only,
+so by `max_sharpe_test`, whose bound is loose for correlated trials). The frozen records and
+`trading/high_sharpe_ensemble.py` are unchanged. No verdict changes: all six looks failed, and each also failed its
+comparison with SPY, which this does not touch.
+
+| look | weekly Sharpe | trials | DSR as recorded | luck test, at least |
+|---|---|---|---|---|
+| v1 | 0.108 | 248 | 0.000 | 0 |
+| v2 | 0.085 | 261 | 0.531 | 0 |
+| v3 | 0.114 | 270 | 0.970 | 0 |
+| v4 | 0.014 | 278 | 0.012 | 0 |
+| v5 | 0.149 | 280 | 0.995 | 0.777 |
+| v5 secondary | 0.105 | 280 | 0.959 | 0 |
+| v6 ETF set | 0.108 | 492 | 0.000 | 0 |
+| v6 long sample | 0.382 | 492 | 1.000 | 1.000 |
+
+v1 and the v5 secondary run performed almost the same and got opposite DSRs, 0.000 and 0.959. A future ensemble
+registration should name the luck test, not the DSR.
 
 ## Reproduce
 
