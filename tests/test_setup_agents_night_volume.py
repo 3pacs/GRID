@@ -149,8 +149,8 @@ def test_a_name_without_a_ticker_is_not_known(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(("totals", "known"), [
-    ([2e7] * 16 + [1e6] * 4, False), ([2e7] * 16 + [1e6] * 3 + [5e6], False),
-    ([2e7] * 19 + [1e6], False), ([2e7] * 19 + [7e6], True), ([1e6] * 16 + [2e7] * 4, True)])
+    ([2e7] * 16 + [1e6] * 4, False), ([2e7] * 16 + [1e6] * 3 + [9e6], False),
+    ([2e7] * 19 + [1e6], False), ([2e7] * 16 + [5e6] * 4, False), ([2e7] * 19 + [9e6], True), ([1e6] * 16 + [2e7] * 4, True)])
 def test_a_count_that_collapses_is_not_a_lower_limit(monkeypatch, totals: list, known: bool) -> None:
     """After a reverse split the old counts are too high. A half day or a jump leaves "at least" true."""
     store = Store(monkeypatch, totals=map(str, totals))
@@ -160,12 +160,28 @@ def test_a_count_that_collapses_is_not_a_lower_limit(monkeypatch, totals: list, 
 
 @pytest.mark.parametrize(("instrument", "words", "said"), [
     ("LTC", "the Sponsor will sell all of the LTC held by the Trust", "could be a coin"),
-    ("ABC", "the Trust will sell its ABC tokens", "could be a coin"), ("ACME", "ACME (TSX: ACME) joins the index", "exchange abroad"),
-    ("ACME", "ACME (TSX: ACME, NASDAQ: ACME) joins the index", "about $50 million"), ("ACME", "ACME, a bitcoin miner", "about $50 million")])
+    ("ABC", "the Trust will sell its ABC tokens", "could be a coin"), ("ACME", "ACME, a bitcoin miner", "about $50 million"),
+    ("DASH", "DoorDash (NASDAQ: DASH) shares pledged", "about $50 million"), ("DASH", "DASH is sold", "could be a coin"),
+    ("DASH", "Acme (NASDAQ: ACME) sells DASH", "could be a coin"), ("DASH", "after the Nasdaq-100 fell, DASH", "could be a coin"),
+    *[("CCO", w, "exchange abroad") for w in (
+        "Cameco (TSX: CCO) joins", "Cameco (TSX: CCO) (NYSE: CCJ)", "(NYSE: CCJ, TSX: CCO)", "(TSX: CCO) removed from the Nasdaq-100",
+        "(Toronto Stock Exchange: CCO)", "(TSX Venture Exchange: CCO)", "(London Stock Exchange: CCO)", "(Nasdaq Stockholm: CCO)",
+        "(TSX-V: CCO)", "(Cboe Canada: CCO)", "(tsx: CCO)")],
+    *[("SHOP", w, "about $50 million") for w in (
+        "(TSX: SHOP, NASDAQ: SHOP)", "(TSX and NYSE: SHOP)", "(NYSE and TSX: SHOP)", "(NYSE/TSX: SHOP)", "(New York Stock Exchange: SHOP)",
+        "SHOP leaves the TSX", "(TSX: ASHOP) SHOP joins", "Cameco (TSX: CCO) and SHOP join", "(TSX: SHOP.TO) (NYSE: SHOP)", "SHOP joins")]])
 def test_letters_that_may_mean_something_else_are_not_known(monkeypatch, instrument: str, words: str, said: str) -> None:
     store = Store(monkeypatch)
     _stock(store, [50.0] * 30, [1e6] * 30, ticker=instrument)
     assert said in V.look(store, instrument, ticker=True, coin=False, cutoff=NOW, words=words).said
+
+
+@pytest.mark.parametrize(("kind", "known"), [("buyback", True), ("index_change", True), ("liquidation", False), ("margin", False)])
+def test_a_share_that_joins_an_index_is_not_taken_for_a_coin(monkeypatch, kind: str, known: bool) -> None:
+    store = Store(monkeypatch)
+    _stock(store, [50.0] * 30, [1e6] * 30, ticker="STX")
+    got = V.look(store, "STX", ticker=True, coin=False, cutoff=NOW, kind=kind, words="STX, a blockchain company")
+    assert (got.dollars == 5e7) == known == ("coin" not in got.said)
 
 
 def test_a_company_is_not_taken_for_its_coin(monkeypatch) -> None:
@@ -176,7 +192,7 @@ def test_a_closing_fund_is_shown_as_its_own_shares(monkeypatch) -> None:
     store = Store(monkeypatch)
     _stock(store, [50.0] * 30, [1e6] * 30)
     got = V.look(store, "ACME", ticker=True, coin=False, cutoff=NOW, kind="liquidation")
-    assert got.said.endswith("not in what it must sell") and got.dollars is None
+    assert got.said.endswith("; if ACME is the closing fund itself, this is not trading in what it must sell") and got.dollars is None
     assert V.look(Store(monkeypatch), "ACME", ticker=True, coin=False, cutoff=NOW, kind="liquidation").said.endswith("last weeks)")
 
 
@@ -200,20 +216,27 @@ def test_days_count_only_when_whole_and_recent(monkeypatch) -> None:
     ("$1 billion", "about 2"), ("approximately US$250,000,000", "about 0.5"), ("$ 50 million", "about 0.1"), ("$250M", "about 0.5"),
     ("$1.5B", "about 3"), ("$2.5bn", "about 5"), ("$250-million", "about 0.5"), ("$250 mln", "about 0.5"), ("$5,000K", "about 0.01"),
     ("$1.2 trillion", "about 2,400"), ("$75 billion", "about 150"), ("$1,000", "at most 0.01"), ("$250 million of its common stock", "about 0.5"),
-    ("5 million shares", "about 0.5"), ("2,500,000 common shares", "about 0.25"), ("25M shares of common stock", "about 2.5"),
+    ("5 million shares", "about 0.5"), ("2,500,000 common shares", "about 0.25"), ("25M shares of common stock", "about 2.5"), ("~$250 million", "about 0.5"),
+    ("5 million shares of Class A common stock", "about 0.5"), ("$250 million of the Company\u2019s common stock.", "about 0.5"),
     *[(s, "") for s in (
         None, "", "C$250 million", "CAD $250 million", "€250 million", "250 million", "5%", "$250 million to $400 million", "two million shares",
         "$250 million principal amount", "$250 million of notes", "5% of its shares", "1,200 bitcoin", "$0", "up to $250 million",
         "at least $250 million", "more than 5 million shares", "$100 million per year", "$5 million a day", "$25.00 per share",
-        "$250 million of preferred stock", "$250X", "5 million American Depositary Shares")]])
+        "$250 million of preferred stock", "$250X", ".5 million shares", "$.5 billion", "$1,5 billion", "$2,5bn", "$12,34,567",
+        "5 million American Depositary Shares")]])
 def test_the_size_is_set_against_normal_trading_only_when_it_is_plain(size: str | None, days: str) -> None:
     assert V.against(size, "buyback", V.Normal("x", 5e8, 1e7)) == (days and f"the stated size is {days} normal days of trading")
 
 
-@pytest.mark.parametrize(("kind", "given"), [("buyback", True), ("index_change", True), ("margin", True), ("redemption", False),
+@pytest.mark.parametrize(("kind", "given"), [("buyback", True), ("index_change", True), ("redemption", False),
                                              ("convertible", False), ("liquidation", False), ("spin_off", False)])
 def test_only_an_amount_of_the_thing_that_trades_is_compared(kind: str, given: bool) -> None:
     assert bool(V.against("$500 million", kind, V.Normal("x", 1e8, 1e6))) == given
+
+
+def test_dollars_of_a_margin_call_are_not_stock_that_trades() -> None:
+    normal = V.Normal("x", 1e8, 1e6)
+    assert V.against("$300 million", "margin", normal) == "" and "about 3 normal" in V.against("3 million shares", "margin", normal)
 
 
 def test_part_of_the_market_gives_an_upper_limit_and_unknown_gives_nothing() -> None:

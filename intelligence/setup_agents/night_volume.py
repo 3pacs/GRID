@@ -42,10 +42,15 @@ COIN_NAMES = {"bitcoin": "BTC", "ether": "ETH", "ethereum": "ETH", "solana": "SO
 COIN_SYMBOLS = frozenset(HL_COINS) | frozenset("""ADA ALGO ATOM BAT BCH BNB BONK DASH DOT ENA ETC FIL GRT HBAR HYPE ICP LDO LTC
 MANA MATIC NEAR PEPE POL SHIB STX TAO TON TRX UNI USDC USDT WLD XLM XMR XTZ ZEC""".split())
 _COIN_WORDS = re.compile(r"(?i)\b(?:coins?|tokens?|crypto\w*|blockchain|digital assets?)\b")
-_US = re.compile(r"(?i)nyse|nasdaq|cboe")
-_ABROAD = r"\b(?:TSXV?|TSX-V|TSX\.V|CSE|LSE|AIM|ASX|HKEX|SEHK|NSE|BSE|SGX|JSE|KRX|TSE|TYO|Euronext|Xetra)\b[^.;)]{0,15}"
+_ABROAD = (r"(?:Nasdaq (?:Stockholm|Helsinki|Copenhagen|Iceland|Nordic|Baltic|Dubai)|Cboe (?:Canada|Europe|Australia)|TSX(?:[ .-]?V)?|CSE|"
+           r"NEO|LSE|AIM|ASX|HKEX|SEHK|NSE|BSE|SGX|JSE|KRX|TSE|TYO|Euronext|Xetra|(?:Toronto|London|Canadian|Australian|Tokyo|Korea|"
+           r"Hong Kong|Singapore|Johannesburg|Frankfurt|Swiss|Bombay|TSX Venture)(?: Stock| Securities)? Exchange)")
+_US = r"(?:NYSE|New York Stock Exchange|Nasdaq(?![- ]?(?:100|Composite))|Cboe)"
+#: One exchange, or several that share what follows: "TSX and NYSE".
+_EXCHANGES = re.compile(rf"(?i)\b(?:{_ABROAD}|{_US})\b(?:\s?(?:,|/|&|and)\s?(?:the )?(?:{_ABROAD}|{_US})\b)*")
+_ABROAD_ONLY = re.compile(rf"(?i)\b{_ABROAD}\b")
 #: A day, or the last three, this far below the middle day is what a reverse split does to a count of shares.
-DROP = 5
+DROP = 2.5
 
 
 @dataclass(frozen=True)
@@ -69,14 +74,30 @@ def look(conn: Any, instrument: str, *, ticker: bool, coin: bool, cutoff: dateti
         return _coin(conn, instrument if coin else COIN_NAMES[name], cutoff)
     if not ticker:
         return Normal("not known (the source gives no ticker)")
-    if instrument in COIN_SYMBOLS or _COIN_WORDS.search(words):
+    listed = _listed(instrument, words)
+    if listed == "abroad":
+        return Normal("not known (the source gives the ticker on an exchange abroad)")
+    # Shares are bought back and join an index; the run's sources for those two hold no coins.
+    if listed != "us" and kind not in ("buyback", "index_change") and (instrument in COIN_SYMBOLS or _COIN_WORDS.search(words)):
         return Normal("not known (this could be a coin or a share with the same letters)")
-    if re.search(_ABROAD + re.escape(instrument), words) and not _US.search(words):
-        return Normal("not known (the source names an exchange abroad)")
     got = _stock(conn, instrument.replace(".", "-"), cutoff)
     if kind == "liquidation" and not got.said.startswith("not known"):
-        got = Normal(f"{got.said}; this is trading in the fund's own shares, not in what it must sell")
+        got = Normal(f"{got.said}; if {instrument} is the closing fund itself, this is not trading in what it must sell")
     return got
+
+
+def _listed(instrument: str, words: str) -> str:
+    """Where the source says this ticker trades: "us", "abroad", or nothing when it does not say.
+
+    A company can have one ticker at home and another in New York, so only the exchange right before this ticker counts.
+    """
+    places = set()
+    for m in re.finditer(rf"(?<![\w.]){re.escape(instrument)}(?!\w)", words):
+        before = words[max(0, m.start() - 60):m.start()]
+        named = list(_EXCHANGES.finditer(before))
+        if named and not re.search(r"[().;]", before[named[-1].end():]):  # a bracket or a full stop ends what it speaks of
+            places.add("us" if re.search(rf"(?i){_US}", _ABROAD_ONLY.sub("", named[-1][0])) else "abroad")
+    return "us" if "us" in places else "abroad" if places else ""
 
 
 def _days(conn: Any, series_id: str, source: str, cutoff: datetime, whole_from: timedelta) -> dict[date, observations.Observation]:
@@ -178,9 +199,9 @@ def short(x: float) -> str:
 
 _SCALES = {"": 0, "k": 3, "thousand": 3, "m": 6, "mm": 6, "mn": 6, "mln": 6, "million": 6, "b": 9, "bn": 9, "billion": 9,
            "tn": 12, "trillion": 12}
-_AMOUNT = r"(?P<n>\d[\d,]*(?:\.\d+)?)(?:[\s-]?(?P<scale>thousand|million|billion|trillion|mln|mm|mn|bn|tn|[kmb]))?"
-_ABOUT = r"(?:(?:about|approximately|approx\.?|around|roughly|an aggregate of|a total of)\s+)?"
-_STOCK = r"(?:(?:its|our|the company's|outstanding|common|ordinary)\s+)*(?:stock|shares)"
+_AMOUNT = r"(?P<n>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?:[\s-]?(?P<scale>thousand|million|billion|trillion|mln|mm|mn|bn|tn|[kmb]))?"
+_ABOUT = r"(?:(?:about|approximately|approx\.?|around|roughly|(?:an )?aggregate of|(?:a )?total of)\s+|~\s?)?"
+_STOCK = r"(?:(?:its|our|the company's|outstanding|class a|common|ordinary)\s+)*(?:stock|shares)"
 #: The whole size must read like one of these. "Up to", "a year", "per share", another currency or a debt does not.
 _PLAIN = [re.compile(x, re.I) for x in (
     rf"{_ABOUT}(?P<dollars>(?:US)?\$)\s?{_AMOUNT}(?:\s+(?:(?:of|in|worth of)\s+)?{_STOCK})?",
@@ -191,9 +212,11 @@ SIZED_KINDS = frozenset({"buyback", "index_change", "margin"})
 
 def against(size: str | None, kind: str, normal: Normal) -> str:
     """The stated size in normal days of trading, or nothing when it is not one plain amount of that instrument."""
-    size = re.sub(r"\s+", " ", size or "").strip(" .")
+    size = re.sub(r"\s+", " ", size or "").replace("\u2019", "'").strip().rstrip(".")
     f = next((m for p in _PLAIN if (m := p.fullmatch(size))), None)
     if f is None or kind not in SIZED_KINDS:
+        return ""
+    if kind == "margin" and "dollars" in f.groupdict():  # a loan, or the price of an option: not stock that trades
         return ""
     amount = float(Decimal(f["n"].replace(",", "")).scaleb(_SCALES[(f["scale"] or "").casefold()]))
     usual = normal.dollars if "dollars" in f.groupdict() else normal.shares
