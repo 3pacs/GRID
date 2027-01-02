@@ -1130,3 +1130,31 @@ def test_ask_refuses_a_runner_for_a_judgement(tmp_path: Path) -> None:
     out = subprocess.run(_ask_argv(tmp_path, "--role", "reasoner"), input=b"p", capture_output=True, env=env, cwd=ROOT, timeout=60)
     assert out.returncode == 1 and json.loads(out.stdout)["reason"] == "haiku is a runner; this job needs a reasoner"
     assert not (tmp_path / "called").exists()
+
+
+@pytest.mark.parametrize("night", [[], ["timeout"], ["limited", "limited", "timeout"], ["deadline", "deadline"], ["failed"],
+                                   ["interrupted", "timeout", "deadline"]])
+@pytest.mark.parametrize("trader", [["timeout"], ["deadline"], ["deadline", "deadline"], ["deadline", "deadline", "deadline"], ["limited", "timeout"]])
+def test_a_failed_background_call_costs_no_other_caller_anything(night: list[str], trader: list[str]) -> None:
+    spec = _spec()
+
+    def rows(statuses: list[str], start: float, **more) -> list[dict]:
+        return [{"agent": spec.name, "status": s, "ts": start + 60.0 * i, "duration_s": 240.0, "reason": "x", **more}
+                for i, s in enumerate(statuses)]
+    alone = rows(["timeout", "ok"], 0.0) + rows(trader, 100_000.0)
+    after_night = alone + rows(night, 50_000.0, background=True)
+    for now in (100_300.0, 101_500.0):
+        assert R.pacing_wait(spec, after_night, now) == R.pacing_wait(spec, alone, now)
+
+
+def test_a_background_answer_shows_that_the_agent_is_up_and_its_calls_still_count(tmp_path: Path) -> None:
+    spec = _spec(max_calls=2, min_interval_s=0.0)
+    rows = [{"agent": spec.name, "status": "timeout", "ts": 0.0}, {"agent": spec.name, "status": "ok", "ts": 5.0, "background": True}]
+    assert R.pacing_wait(spec, rows, 10.0)[0] == 0.0
+    started = [{"agent": spec.name, "status": "started", "ts": t, "background": True} for t in (1.0, 2.0)]
+    assert R.pacing_wait(spec, started, 10.0)[1] == "window cap"
+    for background in (True, False):
+        R.run(spec.name, "p", task="t", data_dir=tmp_path / str(background), specs={spec.name: spec}, background=background,
+              caller=lambda *a: (None, "", "timed out"))
+        got = R.read_ledger(tmp_path / str(background))
+        assert [x["status"] for x in got] == ["started", "timeout"] and [x.get("background") for x in got] == [background or None] * 2
