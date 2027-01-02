@@ -10,8 +10,9 @@ it; MIT licence). Members on day d = the start set with every change dated on or
 
 The default appends: only changes dated after the file's ``covers_to`` are added, and what is stored stays as it is.
 It refuses a source whose members on ``covers_to`` are not the stored ones, or that fails :func:`checked`. ``--rebuild`` writes the whole file from
-the source again. That is not a refresh: in December 2026 the source revised its history. On 59 of the 176 dates stored
-up to 2026-08-18 the members would differ from those already used: 50 before 2019, mostly the ticker of the day in
+the source again. That is not a refresh: in December 2026 the source revised its history. On 58 of the 175 dates stored
+up to 2026-08-18 (59 of 176 before the 2027-01-02 correction that took ``KORS`` out) the members would differ from
+those already used: 49 before 2019, mostly the ticker of the day in
 place of a later one, and 9 from 2019 to 2024-04-02, where some memberships differ too.
 
 Tickers are kept as the file writes them (class shares with a dot: BRK.B). The file lags S&P's announcements; its
