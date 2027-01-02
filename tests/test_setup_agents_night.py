@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import gzip
 import hashlib
 import json
 import math
 import re
+import resource
+import signal
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -125,7 +128,7 @@ def test_the_night_run_imports_nothing_that_trades_or_texts() -> None:
 
 @pytest.mark.parametrize(("change", "why"), [
     ({"quote": "Big Bank must buy every share by Friday, no matter the price."}, "quote"),
-    ({"quote": "Big Bank"}, "quote"),
+    ({"quote": "Big Bank"}, "quote"), ({"quote": "Big Bank" + "\u200b" * 20}, "quote"),
     ({"what": "Big Bank buys 40% of the float"}, "number in what"),
     ({"instrument": "TSLA"}, "instrument"),
     ({"instrument": "ACM"}, "instrument"),
@@ -179,8 +182,10 @@ def test_a_ticker_must_stand_in_the_text_as_a_ticker(text: str, said: str, ok: b
 
 
 def test_words_that_every_filing_uses_name_no_security() -> None:
-    for said in ("the Company\u2019s common stock", "common stock, par value $0.01 per share", "Class A Ordinary Shares"):
-        assert not N._names_it(said), said
+    for said in ("the Company\u2019s common stock", "common stock, par value $0.01 per share", "Class A Ordinary Shares",
+                 "Convertible Senior Notes due 2029", "American Depositary Shares", "Shares of Beneficial Interest", "the Offering",
+                 "underlying shares", "ETF", "ASR", "NYSE"):
+        assert "instrument" in N.event_problem(_event(instrument=said), _source(text=BODY + " " + said)), said
     assert N._names_it("Acme common stock") and N._names_it("3M")
 
 
@@ -241,11 +246,8 @@ def test_a_closed_failure_counts_wherever_haiku_lists_it(tmp_path: Path, verdict
 
 def test_an_id_haiku_got_wrong_is_not_nothing_recorded(tmp_path: Path) -> None:
     night = _full(tmp_path, haiku=[{"ideas": [{"idea": 1, "same": ["f-closd"]}]}])
-    assert _results(night) == [] and night.ledger.of("lookup") == []
-    for _ in range(2):
-        night.look_up(FINDINGS)
-    night.judge()
-    assert _results(night) == ["kept"] and "Tested before: the lookup did not answer" in N.report(night.ledger, "r1")
+    assert _results(night) == ["kept"]
+    assert "Tested before: the lookup also named a test that is not on record" in N.report(night.ledger, "r1")
 
 
 @pytest.mark.parametrize("change", [
@@ -310,14 +312,6 @@ def test_a_call_that_raises_is_a_failed_call(tmp_path: Path) -> None:
 # ---------------------------------------------------------------- nothing gets lost
 
 
-def test_a_source_that_only_gets_useless_answers_is_given_up_after_three_of_its_own(tmp_path: Path) -> None:
-    night = _night(tmp_path, Models(gemini=["sorry, no"]))
-    for n in range(1, 4):
-        assert night.ledger.done_refs() == set()
-        night.read([_source()])
-    assert [r["result"] for r in night.ledger.of("source")] == ["given_up"]
-
-
 @pytest.mark.parametrize("status", ["failed", "limited", "timeout"])
 def test_an_outage_never_uses_up_a_source_or_an_idea(tmp_path: Path, status: str) -> None:
     down = [R.RunResult("x", status, "down")]
@@ -329,7 +323,7 @@ def test_an_outage_never_uses_up_a_source_or_an_idea(tmp_path: Path, status: str
     night.read([_source()])
     for _ in range(5):
         night.look_up(FINDINGS)
-    assert night.ledger.of("missed") == [] and len(night.ledger.pending()) == 1
+    assert len(night.ledger.pending()) == 1
     night.ask.answers["haiku"] = [json.dumps({"ideas": [{"idea": 1, "same": []}]})]
     night.look_up(FINDINGS)
     for _ in range(5):
@@ -362,16 +356,14 @@ class Poison(Models):
 
 
 @pytest.mark.parametrize("status", ["failed", "timeout", "junk"])
-def test_one_bad_source_ends_up_alone_and_is_given_up_while_the_others_are_read(tmp_path: Path, status: str) -> None:
+def test_one_bad_source_ends_up_alone_and_last_while_the_others_are_read(tmp_path: Path, status: str) -> None:
     night = _night(tmp_path, Poison(status))
     sources = [_source(ref=str(i), text=BODY + (" poison" if i == 1 else "")) for i in range(8)]
-    for day in range(12):
+    for day in range(6):
         night = N.Night(night.ledger, night.ask, f"d{day}", lambda: NOW)
-        fresh = [_source(ref=f"new{day}")]  # something else to read, so an outage can be told from a bad source
-        night.read([s for s in sources + fresh if s.ref not in night.ledger.done_refs()])
-        if day == 3:
-            assert all(str(i) in {r["ref"] for r in night.ledger.of("source") if r["result"] == "read"} for i in range(8) if i != 1)
-    assert [r["ref"] for r in night.ledger.of("source") if r["result"] == "given_up"] == ["1"]
+        night.read([s for s in [*sources, *(_source(ref=f"new{d}") for d in range(day + 1))] if s.ref not in night.ledger.done_refs()])
+    assert night.ledger.done_refs() == {str(i) for i in range(8) if i != 1} | {f"new{d}" for d in range(6)}
+    assert night.ledger.of("no_answer")[-1]["items"] == ["1"] and "poison" in night.ask.calls[-1][2]
 
 
 @pytest.mark.parametrize("status", ["failed", "timeout", "junk"])
@@ -416,12 +408,16 @@ def test_an_unreadable_findings_list_stops_the_judging(tmp_path: Path) -> None:
     assert _results(night) == [] and "nothing was looked up" in night.notes[0]
 
 
-def test_an_omitted_verdict_is_asked_again_then_closed(tmp_path: Path) -> None:
-    night = _full(tmp_path, opus=[{"verdicts": []}])
-    assert _results(night) == []
-    night.judge()
-    night.judge()
-    assert _results(night) == ["invalid"]
+def test_an_idea_left_out_of_an_answer_is_asked_again_and_closed_after_a_week(tmp_path: Path) -> None:
+    night = _full(tmp_path, haiku=[{"ideas": []}, {"ideas": [{"idea": 7, "same": []}]}, {"ideas": [{"idea": 1, "same": []}]}],
+                  opus=[{"verdicts": []}, {"verdicts": [{"idea": 7, "keep": True}]}])
+    for day in range(1, 9):
+        night.clock = lambda d=day: NOW + timedelta(days=d)
+        night.look_up(FINDINGS)
+        night.judge()
+        assert _results(night) == ([] if day < N.PENDING_DAYS else ["expired"])
+    assert {(r["stage"], r["reason"]) for r in night.ledger.of("no_answer")} == {
+        (stage, why) for stage in ("lookup", "judge") for why in ("no usable answer", "left out of the answer")}
 
 
 def test_one_source_gives_at_most_three_events_and_the_rest_are_named(tmp_path: Path) -> None:
@@ -444,6 +440,30 @@ def test_a_run_makes_two_opus_calls_at_most_and_the_rest_wait(tmp_path: Path) ->
     assert "6 ideas still wait for a lookup or a verdict." in N.report(night.ledger, "r1")
 
 
+def test_opus_gets_the_newest_ideas_first_and_a_stop_keeps_its_answer_whole(tmp_path: Path, monkeypatch) -> None:
+    night = _night(tmp_path, Models(opus=[{"verdicts": [{"idea": n, "keep": False, "reason": "no"} for n in (1, 2)]}]))
+    for i in range(2):
+        night.ledger.add("event", NOW, run="r1", event_id=str(i), known_at=(NOW + timedelta(hours=i)).isoformat(), source_kind="8-K",
+                         **{**_event(instrument=f"NAME{'AB'[i]}"), "source": None})
+        night.ledger.add("lookup", NOW, run="r1", event_id=str(i), done=True, found=[], lines=[], failed=None)
+    real, size = N.Night._judged, night.ledger.path.stat().st_size
+    monkeypatch.setattr(N.Night, "_judged", lambda self, e, v, t: real(self, e, v, t) if e["event_id"] == "1" else 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        night.judge()
+    prompt = night.ask.calls[0][2]
+    assert prompt.index("NAMEB") < prompt.index("NAMEA")
+    assert night.ledger.path.stat().st_size == size and _results(night) == []
+
+
+def test_a_long_list_of_refused_ideas_is_cut_out_loud(tmp_path: Path) -> None:
+    led = _night(tmp_path, Models()).ledger
+    for i in range(45):
+        led.add("event", NOW, run="r1", event_id=str(i), known_at=NOW.isoformat(), source_kind="8-K", **{**_event(), "source": None})
+        led.add("verdict", NOW, run="r1", event_id=str(i), result="rejected", reason="no")
+    page = N.report(led, "r1")
+    assert page.count("(buyback), rejected: no") == 40 and "- and 5 more in the ledger" in page
+
+
 def test_a_failed_verdict_on_a_trial_still_running_does_not_close_an_idea(tmp_path: Path) -> None:
     night = _night(tmp_path, Models(gemini=[{"events": [_event()]}], haiku=[{"ideas": [{"idea": 1, "same": ["f-closed"]}]}]))
     night.read([_source()])
@@ -456,11 +476,69 @@ def test_a_quote_that_runs_over_a_cut_is_not_a_quote() -> None:
     assert "quote" in N.event_problem(_event(quote="bought by Big Bank [...] in the open market", what="x"), src)
 
 
+@pytest.mark.parametrize(("quote", "shown"), [
+    ("repurchase agreement with Big Bank to repurchase $25", ""),
+    ("Big Bank will buy shares in the open market until March 3", ""),
+    ("\u200b" * 25, ""),
+    ("obligated to buy shares from", "Big Bank is not obligated to buy shares from Acme Corp. Holdings before May."),
+    ("big bank will buy shares in the open market until", QUOTE),
+    ("accelerated share repurchase agreement", "On December 30, 2026 the Company entered into an accelerated share repurchase agreement "
+     "with Big Bank to repurchase $250 million of its common stock."),
+    ("bank pays ACME a fee every", "... word the bank pays ACME a fee every single month of ..."),
+])
+def test_the_page_quotes_the_whole_sentence(quote: str, shown: str) -> None:
+    src = _source(text=BODY + " Big Bank is not obligated to buy shares from Acme Corp. Holdings before May. Half [...] alf a word the "
+                  "bank pays ACME a fee every single month of the yea [...] end")
+    assert N.passage(quote, src) == shown
+    assert ("quote" in N.event_problem(_event(quote=quote), src)) is (not shown)
+
+
+def test_a_very_long_sentence_is_cut_with_a_mark() -> None:
+    src = _source(text="ACME " + "word " * 300 + "Big Bank will buy the shares it owes " + "more " * 300)
+    got = N.passage("Big Bank will buy the shares it owes", src)
+    assert got.startswith("... word") and got.endswith("more ...") and "buy the shares it owes" in got and len(got) < 1100
+    src = _source(text="x" * 900 + " Big Bank will buy the shares it owes " + "y" * 900)
+    assert N.passage("Big Bank will buy the shares it owes", src) == "... Big Bank will buy the shares it owes ..."
+
+
+def test_what_opus_adds_is_marked(tmp_path: Path) -> None:
+    page = N.report(_full(tmp_path, opus=[{"verdicts": [_keep(thesis="It must buy 40 million shares, 12 times normal, for $250 million.")]}]).ledger, "r1")
+    assert "Opus gives and the source's sentence does not: 12, 40000000\n" in page and "- Forced to buy ACME: Big Bank; $250 million" in page
+    top, opus = page.split("- Opus's reasoning, which no code has checked:")
+    assert "It must buy" in opus and "It must buy" not in top and QUOTE in top
+    assert "Check" not in N.report(_full(_sub(tmp_path)).ledger, "r1")
+
+
+def _sub(tmp_path: Path) -> Path:
+    (tmp_path / "sub").mkdir()
+    return tmp_path / "sub"
+
+
 def test_the_same_trade_from_a_second_filing_is_a_repeat(tmp_path: Path) -> None:
     night = _full(tmp_path)
     night.read([_source(ref="d1_edgar_filings:b:2")])
     night.look_up(FINDINGS)
     assert _results(night) == ["kept", "duplicate"]
+    assert night.ledger.of("verdict")[1]["reason"] == "the same trade as ACME of 2027-01-02, kept"
+
+
+def test_two_companies_with_the_same_words_are_two_trades(tmp_path: Path) -> None:
+    assert N._trade({**_event(instrument="Acme Notes"), "filer": "1"}) != N._trade({**_event(instrument="Acme Notes"), "filer": "2"})
+    assert N._trade({**_event(), "filer": "1"}) == N._trade({**_event(), "filer": "2"})  # a ticker is one security
+    night = _night(tmp_path, Models(gemini=[{"events": [_event(instrument="Acme Corp."), _event(source=2, instrument="Acme Corp.")]}]))
+    night.read([_source(filer="1"), _source(ref="b", filer="2")])
+    assert len(night.settle()) == 2
+
+
+@pytest.mark.parametrize("first", ["rejected", "kept"])
+def test_a_later_filing_with_the_missing_size_is_judged(tmp_path: Path, first: str) -> None:
+    night = _full(tmp_path, gemini=[{"events": [_event(size=None)]}, {"events": [_event()]}, {"events": [_event(what="again")]}],
+                  opus=[{"verdicts": [_keep(keep=first == "kept")]}])
+    for ref in ("b", "c"):  # b brings the size, c brings nothing new
+        night.read([_source(ref=ref)])
+        night.look_up(FINDINGS)
+        night.judge()
+    assert _results(night) == ([first, first, "duplicate"] if first == "rejected" else [first, "duplicate", "duplicate"])
 
 
 def test_a_repeat_waits_for_the_first_and_takes_its_place_if_nobody_judges_it(tmp_path: Path) -> None:
@@ -532,6 +610,32 @@ def test_a_run_that_stops_between_two_rows_is_put_right_by_the_next(tmp_path: Pa
         assert night.ledger.pending() == []
 
 
+@pytest.mark.parametrize("held", [True, False])
+def test_a_full_disk_leaves_no_part_of_a_row(tmp_path: Path, held: bool) -> None:
+    led = N.Ledger.open(tmp_path / "ledger.jsonl")
+    led.add("start", NOW, run="r")
+    before = led.path.read_bytes()
+    old = resource.getrlimit(resource.RLIMIT_FSIZE)
+    was = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    try:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (len(before) + 20, old[1]))
+        with pytest.raises(OSError, match="in full"), led.together() if held else contextlib.nullcontext():
+            led.add("event", NOW, event_id="e")
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, old)
+        signal.signal(signal.SIGXFSZ, was)
+    assert led.path.read_bytes() == before and [x["type"] for x in led.rows] == ["start"]
+    led.add("end", NOW, run="r")
+    assert [x["type"] for x in N.Ledger.open(led.path).rows] == ["start", "end"]
+
+
+def test_a_verdict_without_its_idea_is_named_and_does_not_stop_the_page(tmp_path: Path) -> None:
+    led = _full(tmp_path).ledger
+    led.add("verdict", NOW, run="r1", event_id="gone", result="kept", reason="x")
+    page = N.report(led, "r1")
+    assert "1 idea kept." in page and "1 ideas were closed whose own record is missing" in page
+
+
 def test_a_torn_last_line_does_not_swallow_the_next_row(tmp_path: Path) -> None:
     path = tmp_path / "ledger.jsonl"
     N.Ledger.open(path).add("resume", NOW)
@@ -587,14 +691,10 @@ def test_repeats_and_the_night_of_a_kept_idea_do_not_count_toward_the_pause(tmp_
 # ---------------------------------------------------------------- the report tells the truth
 
 
-def test_an_idea_kept_by_a_run_that_was_never_reported_is_in_the_next_report(tmp_path: Path, monkeypatch) -> None:
+def test_each_page_holds_its_own_run_only(tmp_path: Path, monkeypatch) -> None:
     led = _full(tmp_path).ledger
     led, run = _run(tmp_path, monkeypatch, Models(gemini=["{}"]), now=NOW + timedelta(days=1))
-    page = N.report(led, run)
-    assert "1 idea kept" in page and "Its 1 closed idea is included above." in page
-    led.add("reported", NOW, run=run, runs=led.unreported(run))
-    led, run = _run(tmp_path, monkeypatch, Models(gemini=["{}"]), now=NOW + timedelta(days=2))
-    assert "kept. These" not in N.report(led, run) and "may not have arrived" not in N.report(led, run)
+    assert "kept. These" not in N.report(led, run) and "1 idea kept" in N.report(led, "r1")
 
 
 @pytest.mark.parametrize(("answers", "says"), [
@@ -615,28 +715,13 @@ def test_a_run_that_breaks_off_still_reports_what_it_kept(tmp_path: Path, monkey
     monkeypatch.setattr(N.Night, "look_up", lambda *a: 1 / 0)
     led, run = _run(tmp_path, monkeypatch, Models(gemini=["{}"]), [_source(ref="z")], now=NOW + timedelta(days=1))
     page = N.report(led, run)
-    assert "This run did not finish: ZeroDivisionError" in page and "1 idea kept" in page
+    assert "This run did not finish: ZeroDivisionError" in page and "1 idea kept" not in page
     assert led.of("end")[-1]["left"] == ["z"] or "z" in led.done_refs()
     import db
     monkeypatch.setattr(db, "get_engine", lambda: None)
     monkeypatch.setattr(N.runner, "install_stop_handlers", lambda: None)
     monkeypatch.setattr(N, "asker", lambda *a, **k: Models(gemini=["{}"]))
     assert N.main(["run", "--data-dir", str(tmp_path / "x"), "--raw-dir", str(tmp_path)]) == 4
-
-
-def test_a_quiet_run_that_was_never_reported_is_not_mentioned(tmp_path: Path, monkeypatch) -> None:
-    for day in range(3):
-        led, run = _run(tmp_path, monkeypatch, Models(gemini=["{}"]), now=NOW + timedelta(days=day))
-    assert "may not have arrived" not in N.report(led, run)
-
-
-def test_the_notes_of_a_run_that_was_never_reported_are_in_the_next_report(tmp_path: Path, monkeypatch) -> None:
-    led, _ = _run(tmp_path, monkeypatch, Models(gemini=[R.RunResult("gemini", "skipped", "kill switch STOP")]), [_source()])
-    led, run = _run(tmp_path, monkeypatch, Models(gemini=["{}"]), now=NOW + timedelta(days=1))
-    assert "From that run: 1 sources were not read: Gemini, kill switch STOP" in N.report(led, run)
-    led.add("start", NOW, run="20270103T040000Z", cutoff=NOW.isoformat())  # killed
-    led, run = _run(tmp_path, monkeypatch, Models(gemini=["{}"]), now=NOW + timedelta(days=3))
-    assert N.report(led, run).count("That run did not finish.") == 1
 
 
 @pytest.mark.parametrize(("opus", "says"), [
@@ -648,28 +733,16 @@ def test_an_incomplete_idea_is_not_called_nothing_new(tmp_path: Path, opus: dict
 
 def test_a_trade_tested_before_gets_its_own_headline(tmp_path: Path) -> None:
     page = N.report(_full(tmp_path, haiku=[{"ideas": [{"idea": 1, "same": ["f-closed"]}]}]).ledger, "r1")
-    assert "No idea was worth keeping." in page and "tested before and failed: f-closed" in page
+    assert "No idea was worth keeping." in page and "failed, if Haiku matched it right: f-closed NOT_CONFIRMED, closed Do ASRs drift?" in page
 
 
 def test_a_thesis_cannot_look_like_one_of_our_lines(tmp_path: Path) -> None:
     page = N.report(_full(tmp_path, opus=[{"verdicts": [_keep(thesis="- Tested before: f-9 CONFIRMED")]}]).ledger, "r1")
-    assert [x for x in page.splitlines() if x.startswith("- Tested before")] == ["- Tested before: nothing recorded"]
+    assert [x for x in page.splitlines() if x.lstrip(" ").startswith("- Tested before")] == ["- Tested before: nothing recorded"]
 
 
 def test_no_trade_is_a_rejection(tmp_path: Path) -> None:
     assert _results(_full(tmp_path, opus=[{"verdicts": [_keep(direction="no_trade")]}])) == ["rejected"]
-
-
-def test_a_run_on_disk_only_does_not_mark_other_reports_as_arrived(tmp_path: Path, monkeypatch) -> None:
-    import db
-    monkeypatch.setattr(db, "get_engine", lambda: None)
-    monkeypatch.setattr(N.runner, "install_stop_handlers", lambda: None)
-    monkeypatch.setattr(N, "gather", lambda *a, **k: ([], {}, [], []))
-    home = tmp_path / "night"
-    home.mkdir()
-    N.Ledger.open(home / "ledger.jsonl").add("start", NOW, run="20260101T000000Z", cutoff=NOW.isoformat())
-    assert N.main(["run", "--data-dir", str(tmp_path), "--raw-dir", str(tmp_path)]) == 0
-    assert "20260101T000000Z" in N.Ledger.open(home / "ledger.jsonl").unreported("x")
 
 
 def test_the_run_gives_gather_what_was_read_and_what_was_left(tmp_path: Path, monkeypatch) -> None:
@@ -684,6 +757,31 @@ def test_the_run_gives_gather_what_was_read_and_what_was_left(tmp_path: Path, mo
     _dry(led, N.PAUSE_AFTER)  # and a stop before the pause was written
     led, run = N.run_night(None, tmp_path, tmp_path, ask=Models(), days=7, max_sources=9, clock=lambda: NOW + timedelta(days=1))
     assert led.paused() and led.of("start")[-1]["paused"] and led.of("end")[-1]["left"] == ["old"]
+
+
+def test_missed_nights_are_looked_at_later(tmp_path: Path, monkeypatch) -> None:
+    got: list[datetime] = []
+    dead: list[str] = []
+    monkeypatch.setattr(N, "_findings", lambda e: FINDINGS)
+    monkeypatch.setattr(N, "gather", lambda *a, since, **k: got.append(since) or ([], {}, list(dead), []))
+
+    def night(day: int) -> str:
+        led, run = N.run_night(None, tmp_path, tmp_path, ask=Models(), days=7, max_sources=9, clock=lambda: NOW + timedelta(days=day))
+        return N.report(led, run)
+    night(0)
+    night(3)
+    dead.append("news could not be read (X)")
+    night(20)
+    assert "too long ago" not in night(21)
+    assert [(g - NOW).days for g in got] == [-7, -4, 3, 3]
+    assert "Nothing that reached GRID from 2027-01-05 to 2027-02-11 was looked at" in night(100) and got[-1] == NOW + timedelta(days=40)
+
+
+def test_every_row_is_forced_to_the_disk(tmp_path: Path, monkeypatch) -> None:
+    synced: list[int] = []
+    monkeypatch.setattr(N.os, "fsync", synced.append)
+    N.Ledger.open(tmp_path / "ledger.jsonl").add("resume", NOW)
+    assert len(synced) == 1
 
 
 def test_rows_of_one_answer_reach_the_disk_together_or_not_at_all(tmp_path: Path) -> None:
@@ -708,32 +806,18 @@ def test_the_counts_name_everything_that_was_not_read(tmp_path: Path) -> None:
         assert line in page
 
 
-@pytest.mark.parametrize(("sent", "code", "reported"), [(True, 0, 1), (False, 3, 0)])
-def test_the_command_marks_a_report_as_reported_only_when_it_arrived(tmp_path: Path, monkeypatch, sent, code, reported) -> None:
-    import db
-    monkeypatch.setattr(db, "get_engine", lambda: None)
-    monkeypatch.setattr(N.runner, "install_stop_handlers", lambda: None)
-    monkeypatch.setattr(N, "gather", lambda *a, **k: ([], {}, [], []))
-    monkeypatch.setattr(N, "post", lambda *a: sent)
-    args = ["run", "--data-dir", str(tmp_path), "--raw-dir", str(tmp_path), "--post"]
-    assert N.main(args) == code
-    assert len(N.Ledger.open(tmp_path / "night" / "ledger.jsonl").of("reported")) == reported
-    with N._locked(tmp_path / "night" / ".lock") as held:
-        assert held and N.main(args) == 1
-
-
 def test_one_kept_idea_resets_the_count(tmp_path: Path) -> None:
     ledger = N.Ledger.open(tmp_path / "ledger.jsonl")
     _dry(ledger, 15)
     ledger.add("verdict", NOW, run="r5", event_id="k", result="kept", reason="")
     _dry(ledger, 19)
-    assert ledger.dry_streak() == 19
+    assert ledger.dry_streak() == 19 and N.PAUSE_AFTER == 20
 
 
 @pytest.mark.parametrize(("at", "busy"), [
     (datetime(2027, 1, 4, 14, 30, tzinfo=UTC), True), (datetime(2027, 1, 4, 21, 20, tzinfo=UTC), True),
     (datetime(2027, 7, 6, 13, 30, tzinfo=UTC), True), (datetime(2027, 1, 4, 21, 44, tzinfo=UTC), True),
-    (datetime(2027, 1, 4, 12, 36, tzinfo=UTC), True), (datetime(2027, 1, 4, 12, 34, tzinfo=UTC), False),
+    (datetime(2027, 1, 4, 12, 50, tzinfo=UTC), True), (datetime(2027, 1, 4, 12, 49, tzinfo=UTC), False),
     (datetime(2027, 1, 4, 21, 45, tzinfo=UTC), False), (datetime(2027, 1, 4, 3, 0, tzinfo=UTC), False),
     (datetime(2027, 1, 2, 16, 0, tzinfo=UTC), False)])
 def test_opus_is_left_to_the_trader_in_market_hours(tmp_path: Path, at: datetime, busy: bool) -> None:
@@ -744,16 +828,12 @@ def test_opus_is_left_to_the_trader_in_market_hours(tmp_path: Path, at: datetime
     assert ask("gemini", "p", task="t", role=R.RUNNER).status == "ok"
 
 
-def test_earlier_timeouts_keep_opus_further_from_market_hours(tmp_path: Path) -> None:
-    """One more timeout after three would hold everyone back for 2 hours, so 11:30 is already too late."""
-    spec = R.DEFAULT_SPECS["opus"]
-    at = datetime(2027, 1, 4, 11, 30, tzinfo=UTC).timestamp()
-    assert N.opus_free_at(tmp_path, at) == at + spec.timeout_s + spec.backoff_s
-    for i in range(3):
-        R._append_ledger(tmp_path, {"schema": R.LEDGER_SCHEMA, "agent": "opus", "status": "timeout", "ts": at - 90_000 + i, "call_id": str(i)})
-    assert N.opus_free_at(tmp_path, at) == at + spec.timeout_s + 8 * spec.backoff_s
-    ask = N.asker(tmp_path, stop_at=math.inf, call=lambda a, p, **k: R.RunResult(a, "ok"), clock=lambda: at, sleep=lambda s: None)
-    assert ask("opus", "p", task="t", role=R.REASONER).status == "skipped"
+def test_every_call_of_the_night_is_a_background_call(tmp_path: Path) -> None:
+    sent: list[dict] = []
+    ask = N.asker(tmp_path, stop_at=math.inf, call=lambda a, p, **k: sent.append(k) or R.RunResult(a, "ok"), clock=NOW.timestamp)
+    for agent, role in (("gemini", R.RUNNER), ("haiku", R.RUNNER), ("opus", R.REASONER)):
+        ask(agent, "p", task="t", role=role)
+    assert [k["background"] for k in sent] == [True] * 3
 
 
 def test_it_does_not_sleep_past_the_end_of_the_run(tmp_path: Path) -> None:
@@ -803,7 +883,7 @@ def _filing(tmp_path: Path, acc: str, body: str, sha: str | None = None) -> Simp
     (d / f"{acc}.index-headers.html.gz").write_bytes(gzip.compress(b"head"))
     (d / f"{acc}.document.gz").write_bytes(gzip.compress(body.encode()))
     return SimpleNamespace(row_id=1, accession=acc, acceptance_utc=datetime(2026, 12, 31, 2, 0, tzinfo=UTC), items=["8.01"],
-                           source_url="https://www.sec.gov/x", row_sha256="r" + acc, stored_at=NOW - timedelta(hours=9),
+                           filer_ciks=["0000000001"], source_url="https://www.sec.gov/x", row_sha256="r" + acc, stored_at=NOW - timedelta(hours=9),
                            body_sha256=sha or hashlib.sha256(b"head" + body.encode()).hexdigest())
 
 
@@ -818,10 +898,14 @@ def test_a_filing_is_read_only_when_its_text_is_the_recorded_text(tmp_path: Path
     (tmp_path / "2026-12-30" / "e.hdr.sgml.gz").write_bytes(gzip.compress(b"sgml"))
     got, counts = S.filings([good, bad, dull, gone, torn, sgml], tmp_path)
     assert [s.ref for s in got] == ["d1_edgar_filings:a:ra", "d1_edgar_filings:e:re"] and got[0].known_at == good.stored_at
+    assert got[0].filer == "0000000001"
     assert "buyback" in got[0].flags and "<p>" not in got[0].text
-    assert counts == {"filings": 6, "read_before": 0, "no_text": 2, "too_big": 0, "hash_mismatch": 1, "no_match": 1}
+    assert counts == {"filings": 6, "read_before": 0, "no_text": 2, "too_big": 0, "hash_mismatch": 1, "late": 0, "no_match": 1}
     got, counts = S.filings([good], tmp_path, {"d1_edgar_filings:a:ra"})
     assert got == [] and counts["read_before"] == 1
+    good.stored_at = good.acceptance_utc + S.LATE + timedelta(seconds=1)
+    got, counts = S.filings([good], tmp_path)
+    assert got == [] and counts["late"] == 1
 
 
 def test_one_odd_document_does_not_hide_the_others(tmp_path: Path, monkeypatch) -> None:
@@ -907,11 +991,23 @@ def test_the_strongest_kind_is_read_first_whatever_its_age() -> None:
 
 
 def test_an_index_level_in_a_headline_is_not_an_index_change() -> None:
-    rows = [SimpleNamespace(id=i, title=t, summary="", url="u", source="cnbc", created_at=NOW) for i, t in enumerate([
+    rows = [SimpleNamespace(id=i, title=t, summary="", url="u", source="cnbc", created_at=NOW - timedelta(hours=i)) for i, t in enumerate([
         "S&P 500 closes at a record", "Acme to join the S&P 500 on January 12", "Acme to join the S&P 500 on January 12"])]
     got, _ = S.news(Conn(rows), NOW - timedelta(days=7), NOW)
     assert [s.text.split(".")[0] for s in got] == ["Acme to join the S&P 500 on January 12"]
-    assert got[0].ref.startswith("news_articles:2:")  # the older copy: a reprint does not make it new
+    assert got[0].known_at == NOW - timedelta(hours=2)  # the older copy: a reprint does not make it new
+    assert S.news(Conn(rows[1:2]), NOW - timedelta(days=7), NOW)[0][0].ref == got[0].ref  # nor when the first is out of view
+
+
+def test_a_summary_that_was_cut_gives_no_half_figure() -> None:
+    summary = "Big Bank will buy " + "x" * 478 + " $25"
+    row = SimpleNamespace(id=1, title="Acme to join the S&P 500 soon", summary=summary, url="", source="cnbc", created_at=NOW)
+    for text, half in ((summary, True), (summary[1:], False)):
+        got = S.news(Conn([SimpleNamespace(**{**vars(row), "summary": text})]), NOW - timedelta(days=7), NOW)[0][0]
+        assert got.text.endswith(" [...]") is half and (N.as_written("$25", got) is None) is half
+    row.summary = "y " * S.MAX_EXCERPT
+    got = S.news(Conn([row]), NOW - timedelta(days=7), NOW)[0][0]
+    assert got.text.endswith(" [...]") and len(got.text) <= S.MAX_EXCERPT
 
 
 def _funding(monkeypatch, last: float, *, days: int = 90, age: int = 1, seen: dict | None = None) -> list[S.Source]:
@@ -930,10 +1026,11 @@ def test_crypto_extremes_are_found_by_code_with_the_right_side(monkeypatch) -> N
     seen: dict = {}
     got = _funding(monkeypatch, 0.004, seen=seen)
     assert got[0].event["side"] == "sell" and "longs paid 0.400% of position value that day (146% a year)" in got[0].text
-    assert seen["as_of_ts"] == NOW and seen["lag"] is None
+    assert seen["as_of_ts"] == NOW and seen["lag"] is None and seen["id_tiebreak"]
     assert N.event_problem({**got[0].event, "kind": "crypto_crowding"}, got[0]) == ""
     assert _funding(monkeypatch, -0.004)[0].event["side"] == "buy"
-    assert _funding(monkeypatch, 0.0004) == []
+    assert _funding(monkeypatch, 0.0004) == [] and got[0].known_at == NOW - timedelta(hours=1)
+    assert _funding(monkeypatch, 0.00059) == [] and len(_funding(monkeypatch, 0.00062)) == 1  # 2.3 and 2.7 deviations
     assert float(got[0].text.split("position value that day")[1].split("), ")[1].split(" standard")[0]) > 40  # its own day is not in its baseline
     assert _funding(monkeypatch, 0.0) == []  # far from its baseline, but nobody is paying to hold
     assert _funding(monkeypatch, 0.004, days=30) == [] and _funding(monkeypatch, 0.004, age=5) == []
@@ -976,3 +1073,123 @@ def test_a_spooled_report_is_not_called_delivered(tmp_path: Path) -> None:
         fake.chmod(0o755)
         assert N.post(tmp_path / "r.md", "night-1", str(fake)) is ok
     assert N.post(tmp_path / "r.md", "night-1", str(tmp_path / "missing")) is False
+
+
+# ---------------------------------------------------------------- the command, whole
+
+
+class FakeEngine:
+    """The feeds' rows by what the query reads; keeps the cutoffs it was given."""
+
+    def __init__(self, filings=(), news=()) -> None:
+        self.data, self.params = {"d1_edgar_filings": filings, "news_articles": news}, []
+
+    def connect(self):
+        return contextlib.nullcontext(self)
+
+    def exec_driver_sql(self, sql):
+        return None
+
+    def execute(self, sql, params):
+        self.params.append(params)
+        return next(rows for name, rows in self.data.items() if name in str(sql))
+
+
+@pytest.fixture
+def command(tmp_path: Path, monkeypatch):
+    """``night run`` with real files, a fake database, fake models and a fake hub."""
+    import db
+    from analysis import research_findings
+
+    def rows(now: datetime):
+        ok = _filing(tmp_path, "a", BODY)
+        ok.stored_at, ok.acceptance_utc = now - timedelta(hours=9), datetime(2026, 12, 31, 2, 0, tzinfo=UTC)
+        return ok
+
+    now = datetime.now(UTC)
+    ok = rows(now)
+    day = ok.acceptance_utc = now - timedelta(hours=10)
+    folder = tmp_path / day.astimezone(S.ET).date().isoformat()
+    (tmp_path / "2026-12-30").rename(folder)
+    late = SimpleNamespace(**{**vars(ok), "accession": "late", "stored_at": now + timedelta(days=2)})
+    c = SimpleNamespace(
+        engine=FakeEngine([ok, late]), sent=[], posted=[], up=True, findings=FINDINGS, stops=[], home=tmp_path / "data" / "night",
+        answers={"gemini": {"events": [_event()]}, "haiku": {"ideas": [{"idea": 1, "same": ["f-live"]}]}, "opus": {"verdicts": [_keep()]}})
+
+    def call(agent, prompt, **kw):
+        c.sent.append((agent, prompt, kw))
+        return R.RunResult(agent, "ok", "", json.dumps(c.answers[agent]))
+
+    def post(path, slug):
+        if c.up:
+            c.posted.append((slug, path.read_text()))
+        return c.up
+
+    def run(*more: str) -> int:
+        return N.main(["run", "--data-dir", str(tmp_path / "data"), "--raw-dir", str(tmp_path), *more])
+
+    monkeypatch.setattr(db, "get_engine", lambda: c.engine)
+    monkeypatch.setattr(research_findings, "current_findings", lambda e, limit: (c.findings[:limit], len(c.findings)))
+    monkeypatch.setattr(S.observations, "read_window_known_at", lambda *a, **k: [])
+    monkeypatch.setattr(N.runner, "run", call)
+    monkeypatch.setattr(N.runner, "install_stop_handlers", lambda: c.stops.append(1))
+    monkeypatch.setattr(N, "opus_is_busy", lambda *a: False)
+    monkeypatch.setattr(N, "post", post)
+    # A second run in the same second would take the first one's name.
+    monkeypatch.setattr(N, "run_night", lambda *a, _real=N.run_night, **k: _real(
+        *a, **k, clock=lambda n=len(N.Ledger.open(c.home / "ledger.jsonl").of("start")): datetime.now(UTC) + timedelta(seconds=n)))
+    c.run, c.ledger = run, lambda: N.Ledger.open(c.home / "ledger.jsonl")
+    return c
+
+
+def test_the_command_from_files_to_page(command) -> None:
+    from ingestion.altdata.hyperliquid_puller import HL_COINS
+
+    t0 = datetime.now(UTC)
+    command.answers["gemini"] = {"events": [_event(quote="shares in the open market until")]}  # the page gives the sentence
+    assert command.run("--post") == 0
+    (slug, page), = command.posted
+    assert "1 idea kept" in page and "Looked at: 2 filings" not in page and f"Looked at: 1 filings, 0 headlines, {len(HL_COINS)} coins." in page
+    assert QUOTE in page and "f-live" in page and "Check" not in page and slug.startswith("night-")
+    assert [(a, kw["role"]) for a, _, kw in command.sent] == [("gemini", R.RUNNER), ("haiku", R.RUNNER), ("opus", R.REASONER)]
+    assert all(f["finding_id"] in command.sent[1][1] for f in FINDINGS) and command.stops == [1]
+    for p in command.engine.params:
+        assert t0 <= p["cutoff"] <= datetime.now(UTC) and p["cutoff"] - p["since"] == timedelta(days=N.PENDING_DAYS)
+    assert command.run("--post") == 0 and len(command.sent) == 3  # nothing is read, looked up or judged twice
+    assert "Nothing was read." in command.posted[1][1]
+
+
+def test_the_command_judges_nothing_without_the_findings(command) -> None:
+    command.findings = []
+    assert command.run() == 0 and [a for a, *_ in command.sent] == ["gemini"]
+    assert "nothing was looked up: the findings list could not be read" in command.ledger().of("end")[0]["notes"]
+
+
+def test_the_command_keeps_opus_out_of_market_hours_unless_told(command, monkeypatch) -> None:
+    monkeypatch.setattr(N, "opus_is_busy", lambda *a: True)
+    assert command.run() == 0 and [a for a, *_ in command.sent] == ["gemini", "haiku"]
+    assert command.run("--any-hour") == 0 and command.sent[-1][0] == "opus"
+
+
+def test_the_command_passes_its_limits_on(command) -> None:
+    assert command.run("--max-sources", "0", "--days", "20") == 0
+    assert command.sent == [] and "1 sources were left for the next run" in command.ledger().of("end")[0]["notes"]
+    assert command.engine.params[0]["cutoff"] - command.engine.params[0]["since"] == timedelta(days=20)
+    assert command.run("--max-minutes", "0") == 0
+    assert command.sent == [] and command.ledger().of("end")[1]["notes"] == ["1 sources were not read: Gemini, the run is out of time"]
+
+
+def test_a_page_that_did_not_arrive_is_sent_again_as_it_was(command) -> None:
+    command.up = False
+    assert command.run("--post") == 3 and command.ledger().of("reported") == []
+    page = next(command.home.glob("*.md"))
+    page.write_text(first := page.read_text() + "as it was\n")
+    command.ledger().add("start", NOW, run="20200101T000000Z", cutoff=NOW.isoformat())  # killed before it had a page
+    assert command.run() == 0 and len(command.ledger().of("reported")) == 1  # a page on disk only: the others still wait
+    command.up = True
+    assert command.run("--post") == 0
+    pages = [p for _, p in command.posted]
+    assert len(pages) == 3 and "This run did not finish." in pages[0] and pages[1] == first and "1 idea kept" in first
+    assert command.run("--post") == 0 and len(command.posted) == 4 and list(command.home.glob("*.part")) == []
+    with N._locked(command.home / ".lock") as held:
+        assert held and command.run("--post") == 5

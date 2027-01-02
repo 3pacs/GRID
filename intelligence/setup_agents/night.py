@@ -15,11 +15,12 @@ One run, in five steps. Runners do the legwork, the reasoner judges, and code ch
    ``setup-candidate/1`` with all five lever fields.
 5. **Report** -- a short list, the counts behind it, and what was not read.
 
-Everything is appended to ``DIR/night/ledger.jsonl`` as it happens, so a run that dies picks up where it stopped and
+Everything is appended to ``DIR/night/ledger.jsonl`` as it happens, so the next run picks up where a dead one stopped and
 every idea is on file before any outcome. No price or outcome is read anywhere here, nothing is traded and no text
 is sent.
 
-**Pause.** After :data:`PAUSE_AFTER` ideas in a row rejected or already tested, with none kept, the run stops calling models until ``resume``.
+**Pause.** After :data:`PAUSE_AFTER` ideas in a row rejected or already tested, with none kept, the run stops
+calling models until ``resume``.
 """
 
 from __future__ import annotations
@@ -68,10 +69,11 @@ BATCH = 3
 LOOKUP_BATCH = 15
 JUDGE_BATCH = 12
 MAX_JUDGE_CALLS = 2
-MAX_TRIES = 3
 PAUSE_AFTER = 20
 DUPLICATE_DAYS = 30
 PENDING_DAYS = 7
+#: The furthest back a run looks after nights that were missed.
+MAX_LOOKBACK_DAYS = 60
 #: Tickers that are also words, which a filing may print in capitals in a heading.
 TICKER_WORDS = frozenset("""a all an and any are be by can co for go has he it its key new no now of on one or our out so the to
 up we well you""".split())
@@ -80,14 +82,20 @@ MAX_EVENTS = 3
 MAX_BROKEN = 2
 MAX_ANSWER = 400_000
 #: Words that name no instrument on their own.
-GENERIC = frozenset("""a all an and any b c certain class common company convertible corporation debentures depositary each etf fund
-issuer its no notes of ordinary our outstanding par parent per preferred registrant s security securities senior series
-share shares stock such the trust units value voting warrants""".split())
+GENERIC = frozenset("""a adrs ads adss all american an and any b beneficial c certain class common company convertible corporation debentures
+depositary due each etf exchange fund interest interests issuer its new no notes of offering offerings ordinary our
+outstanding par parent per preferred receipts registrant s secured security securities senior series share shares stock
+subordinated such the trust underlying units unsecured value voting warrants""".split())
+#: Capitals that look like a ticker in a filing and are not one.
+NOT_TICKERS = frozenset("""adr adrs ads adss asr atm ceo cfo corp etf etfs gaap inc ipo llc lp ltd nyse plc sec spac us
+usd""".split())
 #: A finding that closes its trade: it was tested and did not hold.
 CLOSED_VERDICTS = frozenset({"NOT_CONFIRMED", "FAILED_BAR"})
 #: UTC weekday hours in which Opus is left to the trader and the afternoon pick, which share its call limit. No call
-#: starts that could still hold them back then, if it timed out: see :func:`opus_is_busy`.
+#: starts that could still be going then: see :func:`opus_is_busy`. A call that fails at night costs them nothing either,
+#: because this run's calls are ``background`` calls to the runner.
 OPUS_BUSY = ((13, 0), (21, 45))
+OPUS_TAKES_S = runner.DEFAULT_SPECS["opus"].timeout_s + runner.DEFAULT_SPECS["opus"].min_interval_s
 
 LEVER_KEYS = ("forced_party", "forced_incentive", "other_side", "other_incentive", "state_effect")
 
@@ -125,25 +133,36 @@ class Ledger:
     def add(self, type_: str, at: datetime, **row: Any) -> dict[str, Any]:
         full = {"schema": SCHEMA, "type": type_, "at": at.astimezone(UTC).isoformat(), **row}
         line = json.dumps(full, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
-        self.rows.append(full)
         if self._held is None:
             self._write(line)
         else:
             self._held.append(line)
+        self.rows.append(full)
         return full
 
     def _write(self, text: str) -> None:
+        """All of it or none of it: a full disk may take part of a row, which would also spoil the row after it."""
+        data = text.encode("utf-8")
         with open(self.path, "ab", buffering=0) as fh:
-            fh.write(text.encode("utf-8"))
-            os.fsync(fh.fileno())
+            size = os.fstat(fh.fileno()).st_size
+            try:
+                if fh.write(data) != len(data):
+                    raise OSError("the ledger could not be written in full")
+                os.fsync(fh.fileno())
+            except OSError:
+                os.ftruncate(fh.fileno(), size)
+                raise
 
     @contextlib.contextmanager
     def together(self) -> Iterator[None]:
         """Rows that belong to one answer go to disk in one write, so that a stop leaves all of them or none."""
-        self._held = []
+        self._held, n = [], len(self.rows)
         try:
             yield
             self._write("".join(self._held))
+        except BaseException:
+            del self.rows[n:]
+            raise
         finally:
             self._held = None
 
@@ -151,7 +170,7 @@ class Ledger:
         return [r for r in self.rows if r["type"] == type_]
 
     def done_refs(self) -> set[str]:
-        """Sources that were read, or given up."""
+        """Sources that were read."""
         return {r["ref"] for r in self.of("source")}
 
     def unanswered(self, stage: str) -> Counter[str]:
@@ -164,9 +183,6 @@ class Ledger:
     def pending(self) -> list[dict[str, Any]]:
         done = self.verdicts()
         return [e for e in self.of("event") if e["event_id"] not in done]
-
-    def misses(self, stage: str) -> Counter[str]:
-        return Counter(r["event_id"] for r in self.of("missed") if r["stage"] == stage)
 
     def dry_streak(self) -> int:
         """Ideas rejected or already tested since the last run that kept one, or the last resume."""
@@ -182,9 +198,8 @@ class Ledger:
         return sum(r["result"] in ("rejected", "tested") for r in since)
 
     def unreported(self, run_id: str) -> list[str]:
-        """This run, and earlier ones whose report was never delivered, oldest first."""
-        out = {r["run"] for r in self.of("start")} - {x for r in self.of("reported") for x in r["runs"]}
-        return sorted(out | {run_id})
+        """This run, and earlier ones whose page was never delivered, oldest first."""
+        return sorted({r["run"] for r in self.of("start")} - {r["run"] for r in self.of("reported")} | {run_id})
 
     def paused(self) -> bool:
         last = next((r for r in reversed(self.rows) if r["type"] in ("pause", "resume")), None)
@@ -194,11 +209,17 @@ class Ledger:
 # ---------------------------------------------------------------- what a model may say
 
 
+_PLAIN = str.maketrans({"\u2010": "-", "\u2011": "-", "\u2013": "-", "\u2014": "-", "\u2018": "'", "\u2019": "'",
+                        "\u201c": '"', "\u201d": '"', "\u00a0": " ", "\u200b": None, "\u00ad": None, "\u00ae": None,
+                        "\u2122": None})
+
+
+def _plain(s: str) -> str:
+    return re.sub(r"\s+", " ", s.translate(_PLAIN)).strip()
+
+
 def _fold(s: str) -> str:
-    for a, b in (("\u2010", "-"), ("\u2011", "-"), ("\u200b", ""), ("\u00ad", ""), ("\u00ae", ""), ("\u2122", ""), ("\u2018", "'"), ("\u2019", "'"), ("\u201c", '"'), ("\u201d", '"'), ("\u2013", "-"), ("\u2014", "-"),
-                 ("\u00a0", " ")):
-        s = s.replace(a, b)
-    return re.sub(r"\s+", " ", s).strip().casefold()
+    return _plain(s).casefold()
 
 
 _UNITS = {"k": 3, "thousand": 3, "m": 6, "mm": 6, "mn": 6, "million": 6, "b": 9, "bn": 9, "billion": 9, "tn": 12, "trillion": 12}
@@ -225,11 +246,11 @@ def _whole(text_: str) -> str:
 
 
 def _is_ticker(value: str) -> bool:
-    return re.fullmatch(r"[A-Z]{1,5}(?:[.-][A-Z])?", value) is not None
+    return re.fullmatch(r"[A-Z]{1,5}(?:[.-][A-Z])?", value) is not None and value.casefold() not in NOT_TICKERS
 
 
 def _names_it(value: str) -> bool:
-    return any(w not in GENERIC and not w.isdigit() for w in re.findall(r"\w+", value.casefold()))
+    return any(w not in GENERIC and w not in NOT_TICKERS and not w.isdigit() for w in re.findall(r"\w+", value.casefold()))
 
 
 def _in_text(instrument: str, text_: str) -> bool:
@@ -241,6 +262,50 @@ def _in_text(instrument: str, text_: str) -> bool:
     if len(instrument) > 1 and instrument.casefold() not in TICKER_WORDS:
         return bool(there)
     return any(re.search(r"(?i)nyse|nasdaq|cboe|symbol|ticker", text_[max(0, i - 120):i]) for i in there)
+
+
+def _find(value: str, text_: str) -> re.Match[str] | None:
+    """Where the text has these words whole, in any case. "$25" is not in "$250", nor "$250" in "$250 million"."""
+    v = _plain(value)
+    after = rf"|[ -]*{_SCALE}" if v[-1:].isdigit() else ""
+    return re.search(rf"(?<![\w.,]){re.escape(v)}(?!\w|[.,]\d{after})", text_, re.I) if v else None
+
+
+_STOP = re.compile(r"""[.!?]["')]*\s+(?=["'(]*[A-Z])|\s*\[\.\.\.\]\s*""")
+_SHORT = re.compile(r"(?:\b(?:Inc|Corp|Ltd|Co|No|Mr|Ms|Dr|St)|\b[A-Z](?:\.[A-Z])*)$")
+
+
+def passage(quote: str, source: src.Source, most: int = 500) -> str:
+    """The whole sentence around a quote, from the source: a model may leave out the "not" before the words it copies.
+
+    "..." stands where the sentence goes on and the text we hold, or ``most`` characters to a side, does not.
+    """
+    body = _plain(source.text)
+    found = _find(quote, body)
+    if found is None:
+        return ""
+    a, b, before, after = 0, len(body), False, False
+    for m in _STOP.finditer(body):
+        cut_ = "[" in m.group()
+        if not cut_ and _SHORT.search(body[max(0, m.start() - 12):m.start()]):
+            continue
+        if m.end() <= found.start():
+            a, before = m.end(), cut_
+        elif m.end() >= found.end() and m.start() >= found.end() - 1:
+            b, after = m.start() if cut_ else m.end(), cut_
+            break
+    # Next to a cut the first or last two words may be halves.
+    a = a + len(re.match(r"(?:\S+\s+){0,2}", body[a:b]).group()) if before else a
+    b = a + len(re.sub(r"(?:\s+\S+){0,2}$", "", body[a:b])) if after else b
+    if found.start() - a > most:
+        space = body.find(" ", found.start() - most, found.start())
+        a, before = space + 1 if space >= 0 else found.start(), True
+    if b - found.end() > most:
+        space = body.rfind(" ", found.end(), found.end() + most)
+        b, after = space if space >= 0 else found.end(), True
+    if b - a < 20:
+        return ""
+    return ("... " if before else "") + body[a:b].strip() + (" ..." if after else "")
 
 
 def _unprintable(s: str) -> bool:
@@ -299,9 +364,8 @@ def event_problem(e: Any, source: src.Source) -> str:
         return "side must be buy or sell"
     if e.get("kind") not in KINDS:
         return "kind is not on the list"
-    body = _fold(source.text)
     # Word-for-word, within one passage: a quote that runs over a cut is two quotes.
-    if len(e["quote"].strip()) < 20 or _fold(e["quote"]) not in body or "[...]" in e["quote"]:
+    if len(_plain(e["quote"])) < 20 or "[...]" in e["quote"] or not passage(e["quote"], source):
         return "the quote is not in the text"
     if not _in_text(e["instrument"], _whole(source.text)):
         return "the instrument is not in the text"
@@ -317,11 +381,9 @@ def as_written(value: str | None, source: src.Source) -> str | None:
 
     "50 million" is not in "$250 million", "March 3" is not in "March 31" and "$250" is not in "$250 million".
     """
-    v = _fold(value or "")
-    if not v or _unprintable(value or ""):
+    if not value or _unprintable(value):
         return None
-    whole = rf"(?<![\w.,]){re.escape(v)}(?!\w|[.,]\d{f'|[ -]*{_SCALE}' if v[-1].isdigit() else ''})"
-    return value if re.search(whole, _fold(_whole(source.text))) else None
+    return value if _find(value, _plain(_whole(source.text))) else None
 
 
 # ---------------------------------------------------------------- prompts
@@ -375,8 +437,10 @@ def _event_lines(e: dict[str, Any]) -> str:
 def _past(found: dict[str, Any]) -> str:
     """What the lookup said, in one line."""
     lines = found.get("lines") or []
-    more = f"; and {len(lines) - 5} more" if len(lines) > 5 else ""
-    return "; ".join(lines[:5]) + more or ("nothing recorded" if found.get("done") else "the lookup did not answer")
+    said = lines[:5] + ([f"and {len(lines) - 5} more"] if len(lines) > 5 else [])
+    if not found.get("done"):
+        said.append("the lookup also named a test that is not on record" if found else "the lookup did not answer")
+    return "; ".join(said) or "nothing recorded"
 
 
 def lookup_prompt(events: list[dict[str, Any]], findings: list[dict[str, Any]]) -> str:
@@ -446,8 +510,14 @@ def in_batches(items: list[Any], key: Callable[[Any], str], troubles: Counter[st
     return out
 
 
-def _trade(e: dict[str, Any]) -> tuple[str, str, str]:
-    return _fold(e["instrument"]), e["side"], e["kind"]
+def _trade(e: dict[str, Any]) -> tuple[str, str, str, str]:
+    """What makes two events the same trade. A name, unlike a ticker, may be one that two companies use."""
+    return _fold(e["instrument"]), "" if _is_ticker(e["instrument"]) else e.get("filer") or "", e["side"], e["kind"]
+
+
+def _adds(e: dict[str, Any], first: dict[str, Any]) -> bool:
+    """A size or date that the earlier filing lacked. Most ideas are turned down for want of one."""
+    return any(e.get(k) and not first.get(k) for k in ("size", "when"))
 
 
 @dataclass
@@ -459,21 +529,17 @@ class Night:
     run_id: str
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     notes: list[str] = field(default_factory=list)
-    _answered: set[str] = field(default_factory=set)
     _broken: Counter[str] = field(default_factory=Counter)
 
     def _call(self, stage: str, agent: str, role: str, prompt: str, items: list[str],
               parse: Callable[[dict[str, Any]], Any]) -> tuple[Any, str, bool]:
         """One call: what ``parse`` made of the answer or None, why there is nothing, and whether to stop for tonight.
 
-        No answer says nothing about the items: the model may be down. Only when the same model answered this call, if
-        uselessly, or another one in this run is the row ``blamed``, and :meth:`_given_up` counts those of an item that
-        was sent alone.
+        What was in a call without an answer is sent again on a later night, in a smaller group and after the others.
         """
         res = self.ask(agent, prompt, task=f"night-{stage}", role=role)
         why = res.reason or res.status
         if res.status == "ok":
-            self._answered.add(agent)
             got = json_object(res.text)
             parsed = parse(got) if got else None
             if parsed is not None:
@@ -482,18 +548,17 @@ class Night:
         elif res.status in ("skipped", "limited"):
             return None, why, True
         self._broken[agent] += 1
-        self.ledger.add("no_answer", self.clock(), run=self.run_id, stage=stage, items=items, reason=why,
-                        blamed=agent in self._answered)
+        self._no_answer(stage, items, why)
         return None, why, res.status == "timeout" or self._broken[agent] >= MAX_BROKEN
 
-    def _given_up(self, stage: str, item: str) -> bool:
-        return sum(r["blamed"] and r["items"] == [item] for r in self.ledger.of("no_answer") if r["stage"] == stage) >= MAX_TRIES
+    def _no_answer(self, stage: str, items: list[str], why: str) -> None:
+        self.ledger.add("no_answer", self.clock(), run=self.run_id, stage=stage, items=items, reason=why)
 
     def read(self, sources: list[src.Source]) -> None:
         with self.ledger.together():
             for s in (s for s in sources if s.event is not None):
                 self._event(s, s.event or {})
-                self._source(s, "read", 1)
+                self._source(s, 1)
         batches = in_batches([s for s in sources if s.event is None], lambda s: s.ref, self.ledger.unanswered("read"), BATCH)
         for i, batch in enumerate(batches):
             events, why, stop = self._call(
@@ -503,8 +568,6 @@ class Night:
                 with self.ledger.together():
                     self._read_answer(batch, events)
                 continue
-            if self._given_up("read", batch[0].ref):
-                self._source(batch[0], "given_up", 0, reason=why)
             self.notes.append(f"{sum(map(len, batches[i:])) if stop else len(batch)} sources were not read: Gemini, {why}")
             if stop:
                 return
@@ -527,31 +590,31 @@ class Night:
                 per[n] += 1
                 self._event(s, e)
         for n, s in enumerate(batch, 1):
-            self._source(s, "read", per[n])
+            self._source(s, per[n])
 
     def _dropped(self, why: str, n: int = 1, **more: Any) -> None:
         self.ledger.add("dropped", self.clock(), run=self.run_id, why=why, n=n, **more)
 
-    def _source(self, s: src.Source, result: str, events: int, reason: str = "") -> None:
-        self.ledger.add("source", self.clock(), run=self.run_id, ref=s.ref, kind=s.kind, result=result, events=events,
-                        known_at=s.known_at.astimezone(UTC).isoformat(), reason=reason)
+    def _source(self, s: src.Source, events: int) -> None:
+        self.ledger.add("source", self.clock(), run=self.run_id, ref=s.ref, kind=s.kind, events=events,
+                        known_at=s.known_at.astimezone(UTC).isoformat())
 
     def _event(self, s: src.Source, e: dict[str, Any]) -> None:
-        keep = {k: e.get(k) for k in ("side", "instrument", "kind", "what", "quote")}
-        keep |= {k: as_written(e.get(k), s) for k in ("party", "size", "when")}
-        if s.event is not None:  # written by code, which had the numbers and not a text
-            keep |= {k: e.get(k) for k in ("party", "size", "when")}
+        keep = {k: e.get(k) for k in ("side", "instrument", "kind", "what", "quote", "party", "size", "when")}
+        if s.event is None:  # the other kind is written by code, which had the numbers and not a text
+            keep |= {k: as_written(e.get(k), s) for k in ("party", "size", "when")} | {"quote": passage(e["quote"], s)}
         event_id = runner._sha(json.dumps([s.ref, *(keep[k] for k in sorted(keep))]))[:16]
         if any(r["event_id"] == event_id for r in self.ledger.of("event")):
             return
-        self.ledger.add("event", self.clock(), run=self.run_id, event_id=event_id, ref=s.ref, url=s.url,
+        self.ledger.add("event", self.clock(), run=self.run_id, event_id=event_id, ref=s.ref, url=s.url, filer=s.filer,
                         source_kind=s.kind, known_at=s.known_at.astimezone(UTC).isoformat(), **keep)
 
     def settle(self) -> list[dict[str, Any]]:
         """Close what code can close: ideas that waited too long, repeats, and trades that were tested and failed.
 
         Returns what is ready for the next step. A repeat of an idea that is still open waits for it, because that one
-        may never be judged. It reads only the ledger, so a run that stopped between two rows is put right by the next.
+        may never be judged; one that brings a size or date the rejected one lacked is judged itself. It reads only the
+        ledger, so a run that stopped between two rows is put right by the next.
         """
         now, looked = self.clock(), {r["event_id"]: r for r in self.ledger.of("lookup")}
         for e in self.ledger.pending():
@@ -563,11 +626,14 @@ class Night:
             mine, first = done.get(e["event_id"], {}).get("result"), before.get(_trade(e))
             if first and datetime.fromisoformat(first["at"]) <= datetime.fromisoformat(e["at"]) - timedelta(days=DUPLICATE_DAYS):
                 first = None
+            if first and done.get(first["event_id"], {}).get("result") == "rejected" and _adds(e, first):
+                first = None
             if mine is None and first is None and (failed := looked.get(e["event_id"], {}).get("failed")):
-                self._verdict(e["event_id"], "tested", f"tested before and failed: {failed}")
+                self._verdict(e["event_id"], "tested", f"tested before and failed, if Haiku matched it right: {failed}")
                 done, mine = self.ledger.verdicts(), "tested"
             if mine is None and first and first["event_id"] in done:
-                self._verdict(e["event_id"], "duplicate", f"same trade as {first['event_id']}")
+                self._verdict(e["event_id"], "duplicate", f"the same trade as {first['instrument']} of {first['at'][:10]}, "
+                                                          f"{done[first['event_id']]['result']}")
             elif mine is None and first is None:
                 ready.append(e)
             if first is None and mine not in ("duplicate", "invalid", "expired"):
@@ -591,36 +657,32 @@ class Night:
                 "lookup", "haiku", runner.RUNNER, lookup_prompt(batch, findings), [e["event_id"] for e in batch],
                 lambda got: by_number(got.get("ideas"), "idea", lambda x: isinstance(x.get("same"), list)) or None)
             if said is None:
-                if self._given_up("lookup", batch[0]["event_id"]):
-                    self._verdict(batch[0]["event_id"], "invalid", "three calls about this idea alone got no answer")
                 self.notes.append(f"{sum(map(len, batches[i:])) if stop else len(batch)} ideas were not looked up: Haiku, {why}")
                 if stop:
                     break
                 continue
-            for n, e in enumerate(batch, 1):
-                ids = list(dict.fromkeys(str(x) for x in said[n]["same"])) if n in said else []
-                found = [by_id[x] for x in ids if x in by_id]
-                failed = [f for f in found if f["verdict"] in CLOSED_VERDICTS and f["status"] == "closed"]
-                # An id that is not on the list means a match that we cannot name, which is not "nothing recorded".
-                if not failed and (n not in said or len(found) < len(ids)):
-                    self.ledger.add("missed", self.clock(), run=self.run_id, stage="lookup", event_id=e["event_id"])
-                    if self.ledger.misses("lookup")[e["event_id"]] < MAX_TRIES:
-                        continue
-                    found = []
-                self.ledger.add(
-                    "lookup", self.clock(), run=self.run_id, event_id=e["event_id"],
-                    done=bool(failed) or (n in said and len(found) == len(ids)),
-                    found=[str(f["finding_id"]) for f in found], failed=str(failed[0]["finding_id"]) if failed else None,
-                    lines=[f"{f['finding_id']} [{f['verdict']}, {f['status']}] {str(f.get('question') or '')[:200]}"
-                           for f in found])
+            with self.ledger.together():
+                for n, e in enumerate(batch, 1):
+                    if n in said:
+                        self._looked(e, said[n]["same"], by_id)
+                    else:
+                        self._no_answer("lookup", [e["event_id"]], "left out of the answer")
         self.settle()
+
+    def _looked(self, e: dict[str, Any], same: list[Any], by_id: dict[str, dict[str, Any]]) -> None:
+        ids = list(dict.fromkeys(map(str, same)))
+        found = [by_id[x] for x in ids if x in by_id]
+        lines = [f"{f['finding_id']} [{f['verdict']}, {f['status']}] {str(f.get('question') or '')[:200]}" for f in found]
+        failed = [line for f, line in zip(found, lines, strict=True)
+                  if f["verdict"] in CLOSED_VERDICTS and f["status"] == "closed"]
+        # An id that is not on the list is a match that we cannot name, which is not "nothing recorded".
+        self.ledger.add("lookup", self.clock(), run=self.run_id, event_id=e["event_id"], done=len(found) == len(ids),
+                        found=[str(f["finding_id"]) for f in found], failed=failed[0] if failed else None, lines=lines)
 
     def judge(self) -> None:
         looked = {r["event_id"]: r for r in self.ledger.of("lookup")}
-        missed = self.ledger.misses("judge")
         todo = [e for e in self.settle() if e["event_id"] in looked]
         todo.sort(key=lambda e: e["known_at"], reverse=True)
-        todo.sort(key=lambda e: missed[e["event_id"]])
         tried = Counter(r["kind"] for r in self.ledger.of("event"))
         batches = in_batches(todo, lambda e: e["event_id"], self.ledger.unanswered("judge"), JUDGE_BATCH)
         for i, batch in enumerate(batches[:MAX_JUDGE_CALLS]):
@@ -629,19 +691,16 @@ class Night:
                 [e["event_id"] for e in batch],
                 lambda got: by_number(got.get("verdicts"), "idea", lambda x: isinstance(x.get("keep"), bool)) or None)
             if said is None:
-                if self._given_up("judge", batch[0]["event_id"]):
-                    self._verdict(batch[0]["event_id"], "invalid", "three calls about this idea alone got no answer")
                 self.notes.append(f"{sum(map(len, batches[i:])) if stop else len(batch)} ideas were not judged: Opus, {why}")
                 if stop:
                     break
                 continue
-            for n, e in enumerate(batch, 1):
-                if n in said:
-                    self._judged(e, said[n], tried)
-                    continue
-                self.ledger.add("missed", self.clock(), run=self.run_id, stage="judge", event_id=e["event_id"])
-                if self.ledger.misses("judge")[e["event_id"]] >= MAX_TRIES:
-                    self._verdict(e["event_id"], "invalid", "no verdict after three tries")
+            with self.ledger.together():
+                for n, e in enumerate(batch, 1):
+                    if n in said:
+                        self._judged(e, said[n], tried)
+                    else:
+                        self._no_answer("judge", [e["event_id"]], "left out of the answer")
         self.settle()  # repeats of what was just judged
 
     def _judged(self, e: dict[str, Any], v: dict[str, Any], tried: Counter[str]) -> None:
@@ -686,18 +745,42 @@ def _clean(s: Any, limit: int = 500) -> str:
     return s if len(s) <= limit else s[:limit - 3] + "..."
 
 
+def _kept_lines(i: int, r: dict[str, Any], e: dict[str, Any], past: dict[str, Any]) -> list[str]:
+    """One kept idea: first what the source says, then what Opus makes of it."""
+    c, lever = r["candidate"], r["candidate"]["lever"]
+    out = [f"## {i}. {_clean(c['instrument'], 60)}: {c['direction']}, {_clean(c['horizon'], 120)}", "",
+           f"- Source ({e['source_kind']}, in GRID {e['known_at'][:16]} UTC): {e['url'] or 'no link'}",
+           f"- It says: \"{_clean(e['quote'], 1700)}\"",
+           f"- Forced to {e['side']} {_clean(e['instrument'], 60)}: {_clean(e.get('party') or 'party not named', 200)}; "
+           f"{_clean(e.get('size') or 'size not stated', 200)}; {_clean(e.get('when') or 'date not stated', 200)}"]
+    if _fold(c["instrument"]) != _fold(e["instrument"]):
+        out.append(f"- Check the instrument: the source says \"{_clean(e['instrument'], 60)}\", Opus says "
+                   f"\"{_clean(c['instrument'], 60)}\"")
+    new = (_numbers(" ".join([c["thesis"], *map(str, lever.values())]))
+           - _numbers(" ".join(str(e.get(k) or "") for k in ("instrument", "what", "size", "when", "quote"))))
+    if new:
+        out.append(f"- Check these figures, which Opus gives and the source's sentence does not: {_clean(', '.join(sorted(new)))}")
+    return out + [
+        f"- Tested before: {_clean(_past(past), 600)}", f"- Ideas of this kind so far: {c['search_count']['tried']}",
+        "- Opus's reasoning, which no code has checked:", f"  - The idea: {_clean(c['thesis'], 900)}",
+        f"  - Who is forced: {_clean(lever['forced_party'])} {_clean(lever['forced_incentive'])}",
+        f"  - Other side: {_clean(lever['other_side'])} {_clean(lever['other_incentive'])}",
+        f"  - When it moves more or less: {_clean(lever['state_effect'])}", f"  - Wrong if: {_clean(c['invalidation'])}",
+        f"  - As a rule: {_clean(r.get('rule') or 'not given', 900)}", ""]
+
+
 def report(ledger: Ledger, run_id: str) -> str:
-    """This run on one page, with the ideas of earlier runs whose report never arrived."""
-    runs = ledger.unreported(run_id)
+    """One run on one page."""
     mine = [r for r in ledger.rows if r.get("run") == run_id]
     start = next(r for r in mine if r["type"] == "start")
     end = next((r for r in reversed(mine) if r["type"] == "end"), {})
     events = {r["event_id"]: r for r in ledger.of("event")}
     looked = {r["event_id"]: r for r in ledger.of("lookup")}
-    verdicts = [r for r in ledger.of("verdict") if r["run"] in runs]
+    closed = [r for r in mine if r["type"] == "verdict"]
+    verdicts = [r for r in closed if r["event_id"] in events]
     kept = [r for r in verdicts if r["result"] == "kept"]
     n = Counter(r["result"] for r in verdicts)
-    sources = Counter(r["result"] for r in mine if r["type"] == "source")
+    read = sum(r["type"] == "source" for r in mine)
     waiting = len(ledger.pending())
     out = [f"# Night research run, {start['cutoff'][:16]} UTC", ""]
     if end.get("broke") or not end:
@@ -712,28 +795,11 @@ def report(ledger: Ledger, run_id: str) -> str:
     elif verdicts:
         out += ["No idea was kept. None was turned down on its merits either: see below.", ""]
     elif not start.get("paused"):
-        out += ["No idea was judged." if waiting else "No new idea turned up in what was read." if sources["read"]
-                else "Nothing was read.", ""]
+        out += ["No idea was judged." if waiting else "No new idea turned up in what was read." if read else "Nothing was read.", ""]
     if waiting:
         out += [f"{waiting} idea{'s' if waiting > 1 else ''} still wait{'' if waiting > 1 else 's'} for a lookup or a verdict.", ""]
     for i, r in enumerate(kept, 1):
-        e, c = events[r["event_id"]], r["candidate"]
-        out += [f"## {i}. {_clean(c['instrument'], 60)}: {c['direction']}, {_clean(c['horizon'], 120)}", "",
-                f"- The idea, in Opus's words: {_clean(c['thesis'], 900)}"]
-        if _fold(c["instrument"]) != _fold(e["instrument"]):
-            out += [f"- Check the instrument: the source says \"{_clean(e['instrument'], 60)}\", Opus says "
-                    f"\"{_clean(c['instrument'], 60)}\""]
-        out += [f"- Who is forced: {_clean(c['lever']['forced_party'])} {_clean(c['lever']['forced_incentive'])}",
-                f"- Other side: {_clean(c['lever']['other_side'])} {_clean(c['lever']['other_incentive'])}",
-                f"- When it moves more or less: {_clean(c['lever']['state_effect'])}",
-                f"- In the source: {_clean(e.get('party') or 'party not named', 200)}; "
-                f"{_clean(e.get('size') or 'size not stated', 200)}; {_clean(e.get('when') or 'date not stated', 200)}",
-                f"- Wrong if: {_clean(c['invalidation'])}",
-                f"- As a rule: {_clean(r.get('rule') or 'not given', 900)}",
-                f"- Tested before: {_clean(_past(looked.get(r['event_id'], {})), 600)}",
-                f"- Ideas of this kind so far: {c['search_count']['tried']}",
-                f"- Source ({e['source_kind']}, in GRID {e['known_at'][:16]} UTC): {e['url'] or 'no link'}",
-                f"- It says: \"{_clean(e['quote'], 600)}\"", ""]
+        out += _kept_lines(i, r, events[r["event_id"]], looked.get(r["event_id"], {}))
     rest = [r for r in verdicts if r["result"] != "kept"]
     if rest:
         out += ["## Not kept", ""]
@@ -744,26 +810,15 @@ def report(ledger: Ledger, run_id: str) -> str:
     c = next((r["counts"] for r in mine if r["type"] == "gathered"), {})
     out += ["## Counts", "",
             f"- Looked at: {c.get('filings', 0)} filings, {c.get('headlines', 0)} headlines, {c.get('coins', 0)} coins.",
-            f"- Read: {sources['read']} sources; "
+            f"- Read: {read} sources; "
             f"{sum(r['n'] for r in mine if r['type'] == 'dropped')} extracted trades dropped because they failed "
             "the check against the text.",
             f"- Ideas: {n['kept']} kept, {n['rejected']} rejected, {n['tested']} tested before, {n['duplicate']} repeats, "
             f"{n['invalid']} incomplete, {n['expired']} never judged in time."]
-    for run in runs:
-        theirs = [r for r in ledger.rows if r.get("run") == run] if run != run_id else []
-        ideas = sum(r["type"] == "verdict" for r in theirs)
-        ended = next((r for r in theirs if r["type"] == "end"), None)
-        quiet = ended and not ended.get("broke") and not ended.get("notes") and not ideas
-        if theirs and not quiet:
-            broke = "" if ended and not ended.get("broke") else " That run did not finish."
-            above = f" Its {ideas} closed idea{'s are' if ideas > 1 else ' is'} included above." if ideas else ""
-            out.append(f"- The report of the run of {theirs[0]['at'][:16]} UTC may not have arrived."
-                       f"{above}{broke}")
-            out += [f"- From that run: {_clean(x, 300)}" for x in (ended or {}).get("notes") or []]
-    if sources["given_up"]:
-        out.append(f"- Given up: {sources['given_up']} sources that got no answer three times while others did.")
+    if len(closed) > len(verdicts):
+        out.append(f"- {len(closed) - len(verdicts)} ideas were closed whose own record is missing from the ledger.")
     for key, why in (("no_text", "have no readable text"), ("too_big", "are too big to read"),
-                     ("hash_mismatch", "do not match their record")):
+                     ("hash_mismatch", "do not match their record"), ("late", "reached GRID over a week after they were filed")):
         if c.get(key):
             out.append(f"- Not read: {c[key]} filings {why}.")
     if c.get("coins_short_or_stale"):
@@ -786,27 +841,19 @@ def opus_is_busy(start: datetime, end: datetime | None = None) -> bool:
     return False
 
 
-def opus_free_at(data_dir: Path, now: float) -> float:
-    """When others could call Opus again if a call made now timed out, by the runner's own pacing rule."""
-    spec = runner.DEFAULT_SPECS["opus"]
-    end = now + spec.timeout_s
-    rows = runner.read_ledger(data_dir) + [{"agent": "opus", "status": "timeout", "ts": end, "call_id": "what-if"}]
-    return end + runner.pacing_wait(spec, rows, end)[0]
-
-
-def asker(data_dir: Path, *, stop_at: float, any_hour: bool = False, call: Ask = runner.run,
+def asker(data_dir: Path, *, stop_at: float, any_hour: bool = False, call: Ask | None = None,
           clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep) -> Ask:
-    """``runner.run`` that waits out a short pause between calls, and leaves Opus alone in market hours."""
+    """``runner.run`` that waits out a short pause between calls, and keeps out of the trader's way with Opus."""
     def ask(agent: str, prompt: str, *, task: str, role: str) -> runner.RunResult:
         while True:
             if agent == "opus" and not any_hour and opus_is_busy(
-                    datetime.fromtimestamp(clock(), UTC), datetime.fromtimestamp(opus_free_at(data_dir, clock()), UTC)):
+                    datetime.fromtimestamp(clock(), UTC), datetime.fromtimestamp(clock() + OPUS_TAKES_S, UTC)):
                 return runner.RunResult(agent, "skipped", "too close to market hours, which belong to the trader and "
                                                           "the afternoon pick")
             if clock() >= stop_at:
                 return runner.RunResult(agent, "skipped", "the run is out of time")
             try:
-                res = call(agent, prompt, task=task, data_dir=data_dir, role=role)
+                res = (call or runner.run)(agent, prompt, task=task, data_dir=data_dir, role=role, background=True)
             except Exception as exc:  # noqa: BLE001 - a failed call like any other
                 return runner.RunResult(agent, "failed", f"call error {type(exc).__name__}")
             busy = res.reason.startswith("another process")
@@ -901,11 +948,14 @@ def run_night(engine: Any, home: Path, raw_dir: Path, *, ask: Ask, days: float, 
     night = Night(ledger, ask, run_id, clock)
     sources: list[src.Source] = []
     left, broke = _left(ledger), None
+    since, gap = _since(ledger, cutoff, days)
     try:
         sources, counts, night.notes, left = gather(
-            engine, raw_dir, since=cutoff - timedelta(days=days), cutoff=cutoff, seen=ledger.done_refs(),
+            engine, raw_dir, since=since, cutoff=cutoff, seen=ledger.done_refs(),
             limit=max_sources, waiting=left)
-        ledger.add("gathered", clock(), run=run_id, counts=counts)
+        ledger.add("gathered", clock(), run=run_id, counts=counts, cutoff=cutoff.isoformat(),
+                   whole=not any("could not be read" in n for n in night.notes))
+        night.notes += gap
         night.read(sources)
         night.look_up(_findings(engine))
         night.judge()
@@ -919,6 +969,15 @@ def run_night(engine: Any, home: Path, raw_dir: Path, *, ask: Ask, days: float, 
     left += [s.ref for s in sources if s.ref not in done]
     ledger.add("end", clock(), run=run_id, notes=night.notes, left=left, broke=broke)
     return ledger, run_id
+
+
+def _since(ledger: Ledger, cutoff: datetime, days: float) -> tuple[datetime, list[str]]:
+    """How far back to look: ``days``, or to the last look that read every feed, so that missed nights lose nothing."""
+    last = next((datetime.fromisoformat(r["cutoff"]) for r in reversed(ledger.of("gathered")) if r["whole"]), cutoff)
+    since, floor = min(last, cutoff - timedelta(days=days)), cutoff - timedelta(days=max(days, MAX_LOOKBACK_DAYS))
+    if since >= floor:
+        return since, []
+    return floor, [f"Nothing that reached GRID from {last:%Y-%m-%d} to {floor:%Y-%m-%d} was looked at: too long ago"]
 
 
 def _left(ledger: Ledger) -> list[str]:
@@ -941,7 +1000,7 @@ def main(argv: list[str] | None = None) -> int:
     go = sub.add_parser("run", help="one night's run")
     go.add_argument("--data-dir", required=True, type=Path, help="the runner's data directory, shared by every caller")
     go.add_argument("--raw-dir", required=True, type=Path, help="the 8-K collector's raw directory")
-    go.add_argument("--days", type=float, default=PENDING_DAYS, help="how far back to look for unread sources")
+    go.add_argument("--days", type=float, default=PENDING_DAYS, help="how far back to look at least; missed nights are added")
     go.add_argument("--max-sources", type=int, default=60)
     go.add_argument("--max-minutes", type=float, default=90)
     go.add_argument("--any-hour", action="store_true", help="also call Opus in market hours")
@@ -955,7 +1014,7 @@ def main(argv: list[str] | None = None) -> int:
     with _locked(home / ".lock") as held:
         if not held:
             print("another night run is going", file=sys.stderr)
-            return 1
+            return 5
         if a.cmd == "resume":
             Ledger.open(home / "ledger.jsonl").add("resume", datetime.now(UTC))
             return 0
@@ -964,14 +1023,17 @@ def main(argv: list[str] | None = None) -> int:
         runner.install_stop_handlers()
         ask = asker(a.data_dir, stop_at=time.time() + a.max_minutes * 60, any_hour=a.any_hour)
         ledger, run_id = run_night(get_engine(), home, a.raw_dir, ask=ask, days=a.days, max_sources=a.max_sources)
-        runs = ledger.unreported(run_id) if a.post else [run_id]  # a page on disk is not a report that arrived
-        path = home / f"{run_id}.md"
-        path.write_text(report(ledger, run_id), encoding="utf-8")
-        print(path)
-        if a.post and not post(path, f"night-{run_id.lower()}"):
-            print("the report is written but was not delivered; the next run reports these ideas again", file=sys.stderr)
-            return 3
-        ledger.add("reported", datetime.now(UTC), run=run_id, runs=runs)
+        for run in ledger.unreported(run_id) if a.post else [run_id]:  # a page on disk is not a page that arrived
+            path = home / f"{run}.md"
+            if run == run_id or not path.exists():
+                part = path.with_suffix(".part")
+                part.write_text(report(ledger, run), encoding="utf-8")
+                part.replace(path)
+            print(path)
+            if a.post and not post(path, f"night-{run.lower()}"):
+                print("the page is written but was not delivered; the next run sends it again", file=sys.stderr)
+                return 3
+            ledger.add("reported", datetime.now(UTC), run=run)
         return 4 if ledger.of("end")[-1].get("broke") else 0
 
 

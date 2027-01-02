@@ -58,6 +58,10 @@ FUNDING_DAYS = 90
 FUNDING_MIN_DAYS = 60
 FUNDING_Z = 2.5
 FUNDING_MAX_AGE_D = 2
+#: A filing that reached GRID this long after it was filed is old news: counted, not read.
+LATE = timedelta(days=7)
+#: The news collectors cut a summary here without a mark.
+NEWS_CUT = 500
 
 
 @dataclass(frozen=True)
@@ -72,6 +76,8 @@ class Source:
     flags: tuple[str, ...] = ()
     #: Set when code, not a model, read the source: the event it holds.
     event: dict[str, Any] | None = field(default=None, compare=False)
+    #: The SEC numbers of the companies that filed it.
+    filer: str = ""
 
 
 _HIDDEN = re.compile(r"<(script|style|ix:header)\b", re.I)
@@ -163,9 +169,9 @@ def excerpt(body: str, kinds: Iterable[str]) -> str:
 
 
 _FILINGS = text(
-    "SELECT row_id, accession, acceptance_utc, items, source_url, body_sha256, row_sha256, stored_at "
+    "SELECT row_id, accession, filer_ciks, acceptance_utc, items, source_url, body_sha256, row_sha256, stored_at "
     "FROM d1_edgar_filings WHERE form = '8-K' AND stored_at > :since AND stored_at <= :cutoff "
-    "AND acceptance_utc > :since ORDER BY stored_at DESC, row_id DESC"
+    "ORDER BY stored_at DESC, row_id DESC"
 )
 
 
@@ -181,12 +187,15 @@ def filings(rows: Iterable[Any], raw_dir: Path, seen: Container[str] = ()) -> tu
     filing whose text is missing, or is not the text its row was hashed from, is counted and not read.
     """
     out: list[Source] = []
-    counts = {"filings": 0, "read_before": 0, "no_text": 0, "too_big": 0, "hash_mismatch": 0, "no_match": 0}
+    counts = {"filings": 0, "read_before": 0, "no_text": 0, "too_big": 0, "hash_mismatch": 0, "late": 0, "no_match": 0}
     for r in rows:
         counts["filings"] += 1
         ref = f"d1_edgar_filings:{r.accession}:{r.row_sha256}"
         if ref in seen:
             counts["read_before"] += 1
+            continue
+        if r.acceptance_utc < r.stored_at - LATE:
+            counts["late"] += 1
             continue
         stem = raw_dir / r.acceptance_utc.astimezone(ET).date().isoformat() / r.accession
         try:
@@ -213,7 +222,8 @@ def filings(rows: Iterable[Any], raw_dir: Path, seen: Container[str] = ()) -> tu
         if not found:
             counts["no_match"] += 1
             continue
-        out.append(Source(ref=ref, kind="8-K", known_at=r.stored_at, url=safe_url(r.source_url), text=words, flags=found))
+        out.append(Source(ref=ref, kind="8-K", known_at=r.stored_at, url=safe_url(r.source_url), text=words, flags=found,
+                          filer=",".join(sorted(r.filer_ciks))))
     return out, counts
 
 
@@ -247,11 +257,13 @@ def news(conn: Any, since: datetime, cutoff: datetime) -> tuple[list[Source], di
         found = kinds_in(title, NEWS_KINDS)
         if not found:
             continue
-        body = f"{title}. {re.sub(r'<[^>]{0,2000}>', ' ', r.summary or '')}"
-        body = _words(body)[:MAX_EXCERPT]
+        body = _words(f"{title}. {re.sub(r'<[^>]{0,2000}>', ' ', r.summary or '')}")
+        if len(body) > MAX_EXCERPT or len(r.summary or "") >= NEWS_CUT:
+            body = body[:MAX_EXCERPT - 6] + " [...]"
         digest = hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()
-        # Rows come newest first, so the copy that stays is the one GRID had first, whatever is printed later.
-        first[title.lower()] = Source(ref=f"news_articles:{r.id}:{digest}", kind="news", known_at=r.created_at,
+        # Rows come newest first, so the copy that stays is the one GRID had first. Its name is its text, so that the
+        # same words printed again next week are not new.
+        first[title.lower()] = Source(ref=f"news_articles:{digest}", kind="news", known_at=r.created_at,
                                       url=safe_url(r.url), text=body, flags=found)
     return list(first.values()), counts
 

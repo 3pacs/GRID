@@ -337,11 +337,12 @@ def pacing_wait(spec: AgentSpec, rows: list[dict[str, Any]], now: float) -> tupl
     run of consecutive ``limited`` / ``timeout`` outcomes at the end sets the
     backoff. ``ok`` and ``failed`` end that run; ``NEUTRAL_STATUSES`` and
     sign-in failures are passed over, except that every
-    ``DEADLINES_PER_BACKOFF`` deadlines in it count as one timeout.
+    ``DEADLINES_PER_BACKOFF`` deadlines in it count as one timeout. A failed
+    ``background`` call is passed over altogether: see :func:`run`.
     """
     mine = _calls(rows, spec.name)
     starts = [r["ts"] for r in mine if r.get("status") == "started"]
-    outcomes = [r for r in mine if r.get("status") != "started"]
+    outcomes = [r for r in mine if r.get("status") != "started" and not (r.get("background") and r.get("status") != "ok")]
     if not starts and not outcomes:
         return 0.0, ""
 
@@ -759,6 +760,7 @@ def run(
     data_dir: Path,
     deadline_s: int | None = None,
     role: str | None = None,
+    background: bool = False,
     specs: dict[str, AgentSpec] | None = None,
     now: Callable[[], float] = _now,
     caller: Callable[[AgentSpec, str], tuple[int | None, str, str]] = _call,
@@ -775,6 +777,11 @@ def run(
     ``deadline_s`` is a caller's own shorter time limit. A call it cuts off is
     ``deadline``, not ``timeout``: one caller's hurry must not back the agent
     off for the others.
+
+    ``background`` is for a caller that must not get in anyone's way. Its call
+    counts toward the interval and the window, and its answer shows that the
+    agent is up, but when it fails no later caller waits longer for it. The
+    caller itself has to stop asking.
     """
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -811,7 +818,8 @@ def run(
 
         started = now()
         call_id = _sha(f"{agent}:{started}:{os.getpid()}:{_sha(prompt)}")[:16]
-        base = {"schema": LEDGER_SCHEMA, "agent": agent, "task": task, "call_id": call_id}
+        base = {"schema": LEDGER_SCHEMA, "agent": agent, "task": task, "call_id": call_id,
+                **({"background": True} if background else {})}
         def outcome(status: str, reason: str, code: int | None, answer: str = "", stderr: str = "") -> float:
             ended = now()
             _append_ledger(data_dir, {
