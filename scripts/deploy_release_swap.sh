@@ -612,6 +612,32 @@ refresh_runtime_release_dirs() {
     fi
   done <<< "$units"
 }
+# For the clean-up only, which reads the services before each release it deletes.
+# One reading takes many steps, and a short job can end between two of them: on
+# 2027-01-01 grid-backtest-producer.service did, and the clean-up stopped with 24
+# releases left. So a reading that fails is thrown away and taken again from the
+# start. Only a complete one counts, and if none of four is complete this refuses
+# like the single reading does. What earlier readings protected stays protected.
+refresh_runtime_release_dirs_for_prune() {
+  [ "${test_only_skip_preservation:-0}" != 1 ] || return 0
+  local attempt found dir status
+  for attempt in 1 2 3 4; do
+    # A reading exits on a problem, so it runs in a subshell, with errexit on:
+    # as an `if` condition bash would switch errexit off inside it.
+    set +e
+    found="$(set -e; refresh_runtime_release_dirs; printf '%s\n' "${!runtime_release_dirs[@]}")"
+    status=$?
+    set -e
+    if [ "$status" = 0 ]; then
+      while IFS= read -r dir; do
+        [ -z "$dir" ] || runtime_release_dirs["$dir"]=1
+      done <<< "$found"
+      return 0
+    fi
+    [ "$attempt" = 4 ] || sleep 1
+  done
+  exit 5
+}
 refresh_runtime_release_dirs
 
 # Crash recovery: see header. Only fires when <live_path> does not exist as
@@ -759,7 +785,7 @@ if [ -n "$previous_target" ]; then
   fi
   kept=0
   for rel in "${all_releases[@]}"; do
-    refresh_runtime_release_dirs
+    refresh_runtime_release_dirs_for_prune
     if [ -n "$retained_release_dir" ]; then
       verify_preserved_checkout rollback "$retained_release_dir" "$retained_release_sha" "$retained_release_tree"
     fi
@@ -781,7 +807,7 @@ if [ -n "$previous_target" ]; then
           echo "keeping $rel: what only it holds could not be saved" >&2
           continue
         fi
-        refresh_runtime_release_dirs
+        refresh_runtime_release_dirs_for_prune
         if [ "${runtime_release_dirs[$rel]:-0}" = 1 ]; then
           continue
         fi
