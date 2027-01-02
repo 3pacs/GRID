@@ -17,6 +17,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 
+from ingestion import av_transcript_plan as plan
 from ingestion.av_transcript_plan import TranscriptPeriod
 from ingestion.earnings_events_puller import EarningsEventsPuller
 from ingestion.transcript_versions import sha256_text
@@ -394,3 +395,107 @@ def test_a_stored_call_from_last_year_is_asked_for_again_and_replaced(engine, pu
     [now] = analyses(engine)
     assert now["transcript_version"] == 2
     assert analyses(engine, as_of=OLD + timedelta(hours=1)) == []
+
+
+HD_WRONG = "263462e84bea3073b76b2224970a0d629c1ec3d2de3a226d7061cd6f3b11d0ef"
+AMSC_WRONG = "367c1c7b2a39666524481f3a3d9858c5517e80b7ce2ac53e8f43051285ffdd4a"
+
+
+@pytest.mark.parametrize(("ticker", "quarter", "known"), [("HD", "2026Q3", HD_WRONG), ("AMSC", "2026Q2", AMSC_WRONG)])
+def test_the_two_known_wrong_calls_are_named_by_their_exact_text(engine, monkeypatch, ticker, quarter, known):
+    """The wrong text is not in the repository, so a synthetic one stands in for it by its own hash."""
+    from gem_hunter import cross_class, gem_rules
+    wrong = "Welcome to the Third Quarter 2025 \u2014 caf\u00e9 \u2014 Earnings Call. " * 10
+    assert plan.AV_TRANSCRIPT_DATED_SQL.count(known) == 1
+    rule = plan.AV_TRANSCRIPT_DATED_SQL.replace(known, sha256_text(wrong))
+    monkeypatch.setattr(cross_class, "AV_TRANSCRIPT_DATED_SQL", rule)
+    monkeypatch.setattr(gem_rules, "AV_TRANSCRIPT_DATED_SQL", rule)
+    verified = json.dumps({"filing_date_basis": "matched_sec_filing_not_call_date"})
+    today = datetime.now(timezone.utc)
+
+    def readers(symbol, label, body, event_type="EARNINGS_CALL", source="ALPHAVANTAGE"):
+        """(rows counted by cross_class, whether gem_rules has a filing to join) for one stored row."""
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM earnings_events"))
+            conn.execute(text(
+                "INSERT INTO earnings_events (ticker, event_type, filing_date, fiscal_quarter, full_text, "
+                "raw_payload, source) VALUES (:t, :e, CURRENT_DATE, :q, :b, CAST(:p AS jsonb), :s)"),
+                {"t": symbol, "e": event_type, "q": label, "b": body, "p": verified, "s": source})
+        raw = engine.raw_connection()
+        try:
+            cur = raw.cursor()
+            _, found = cross_class._score_filings(cur, symbol, today - timedelta(days=3), today + timedelta(days=3),
+                                                  today + timedelta(days=1))
+            sent = []
+
+            class Recent:                                # run only the rule's own recent_filings step
+                def execute(self, sql, params=()):
+                    sent.append(sql)
+
+                def fetchall(self):
+                    return []
+
+            gem_rules.earnings_proximity_gems(Recent())
+            cur.execute(sent[0].split("insider_window AS (")[0].rstrip().rstrip(",") + " SELECT ticker FROM recent_filings")
+            return found["n"], len(cur.fetchall())
+        finally:
+            raw.close()
+
+    other = {"HD": "AMSC", "AMSC": "HD"}[ticker]
+    assert readers(ticker, quarter, wrong) == (0, 0)
+    assert readers(ticker, quarter, wrong + ".") == (1, 1)              # the right call, once it arrives
+    assert readers(ticker, quarter, None) == (1, 1)
+    assert readers(ticker, "2026Q4", wrong) == (1, 1)
+    assert readers(ticker, None, wrong) == (1, 1)
+    assert readers(other, quarter, wrong) == (1, 1)
+    assert readers(ticker, quarter, wrong, "10-Q", "SEC_EDGAR") == (1, 1)
+
+
+def test_a_wrong_call_counts_in_a_replay_from_before_it_was_known_to_be_wrong(engine, monkeypatch):
+    """Received 2026-11-24, recorded as wrong 2026-12-30 08:57:40 UTC: act on now, grade on then."""
+    from gem_hunter import cross_class
+    wrong, right = LAST_YEAR, THIS_YEAR
+    monkeypatch.setattr(cross_class, "AV_TRANSCRIPT_DATED_SQL",
+                        plan.AV_TRANSCRIPT_DATED_SQL.replace(HD_WRONG, sha256_text(wrong)))
+    for name in ("_score_insider", "_score_congress", "_score_news", "_score_technical"):
+        monkeypatch.setattr(cross_class, name, lambda *a: (0.0, {}))
+    received = datetime(2026, 11, 24, 6, 4, 58, tzinfo=timezone.utc)
+    verified = json.dumps({"filing_date_basis": "matched_sec_filing_not_call_date"})
+
+    def store(ticker, event_type, quarter, body, payload, source, at):
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO earnings_events (ticker, event_type, filing_date, fiscal_quarter, full_text, sentiment, "
+                "confidence, raw_payload, source, created_at) VALUES (:t, :e, '2026-11-20', :q, :b, 'BULL', 0.9, "
+                "CAST(:p AS jsonb), :s, :at)"),
+                {"t": ticker, "e": event_type, "q": quarter, "b": body, "p": payload, "s": source, "at": at})
+
+    def calls(asof, ticker="HD", known_at=None):
+        raw = engine.raw_connection()
+        try:
+            found = cross_class.cross_class_score(raw.cursor(), ticker, asof_ts=asof, window_days=60, known_at=known_at)
+            return found["detail"]["filings"].get("n_call", 0), found["filings"]
+        finally:
+            raw.close()
+
+    store("HD", "EARNINGS_CALL", "2026Q3", wrong, verified, "ALPHAVANTAGE", received)
+    store("HD", "10-Q", "2026Q3", None, "{}", "SEC_EDGAR", received)
+    store("LOW", "EARNINGS_CALL", "2026Q3", wrong, verified, "ALPHAVANTAGE", received)
+    store("LOW", "EARNINGS_CALL", "2026Q2", "guessed date", "{}", "ALPHAVANTAGE", received)
+    held = rows(engine, "SELECT * FROM earnings_events ORDER BY id")
+    found_out = datetime(2026, 12, 30, 8, 57, 40, tzinfo=timezone.utc)
+    just_before = found_out - timedelta(microseconds=1)
+
+    assert calls(received - timedelta(seconds=1)) == (0, 0.0)                     # not received yet
+    assert calls(just_before) == (1, pytest.approx(0.6))                          # what the live score said then
+    assert calls(found_out) == (0, pytest.approx(0.4))                            # the 10-Q stays
+    assert calls(just_before, known_at=found_out) == (0, pytest.approx(0.4))      # a live decision knows now
+    assert calls("2026-12-30T08:57:39Z")[0] == 1 and calls("2026-12-30T00:57:40-08:00")[0] == 0
+    for asof in (just_before, found_out):
+        assert calls(asof, "LOW")[0] == 1                                         # another ticker; no guessed date
+    assert rows(engine, "SELECT * FROM earnings_events ORDER BY id") == held
+
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE earnings_events SET full_text = :b WHERE ticker = 'HD' AND event_type = 'EARNINGS_CALL'"),
+                     {"b": right})
+    assert calls(found_out)[0] == 1

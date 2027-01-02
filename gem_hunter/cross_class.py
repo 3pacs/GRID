@@ -36,7 +36,11 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
-from ingestion.av_transcript_plan import AV_TRANSCRIPT_DATED_SQL
+from ingestion.av_transcript_plan import (
+    AV_TRANSCRIPT_DATED_BEFORE_SQL,
+    AV_TRANSCRIPT_DATED_SQL,
+    AV_WRONG_CALLS_KNOWN_AT,
+)
 
 # ---------------------------------------------------------------------------
 # Ticker extraction
@@ -407,6 +411,7 @@ def _score_filings(cur, ticker: str, start, end, known_at: datetime) -> tuple[fl
       * cap at 1.0
 
     Only rows received by ``known_at`` count; ``n_received_later`` says how many were left out.
+    The two known wrong transcripts count only when ``known_at`` is before GRID knew they were wrong.
     """
     # The date of a pre-#1051 AV transcript row is a guess, so no window can hold it
     # (ingestion/av_transcript_plan.py).
@@ -415,7 +420,8 @@ def _score_filings(cur, ticker: str, start, end, known_at: datetime) -> tuple[fl
              FROM earnings_events e
             WHERE upper(e.ticker) = upper(%s)
               AND e.filing_date >= %s
-              AND e.filing_date <= %s""" + AV_TRANSCRIPT_DATED_SQL,
+              AND e.filing_date <= %s"""
+        + (AV_TRANSCRIPT_DATED_SQL if known_at >= AV_WRONG_CALLS_KNOWN_AT else AV_TRANSCRIPT_DATED_BEFORE_SQL),
         (ticker, start.date(), end.date()),
     )
     found = []
