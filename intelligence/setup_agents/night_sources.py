@@ -18,7 +18,8 @@ import hashlib
 import html
 import re
 import statistics
-from collections.abc import Iterable
+import zlib
+from collections.abc import Container, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -30,7 +31,7 @@ from sqlalchemy import text
 from store import observations
 
 ET = ZoneInfo("America/New_York")
-MAX_DOC_BYTES = 30_000_000
+MAX_DOC_BYTES = 10_000_000
 MAX_EXCERPT = 6000
 WINDOW = 600
 
@@ -38,19 +39,19 @@ WINDOW = 600
 #: 12-31. Planned share sales, reverse splits and open-ended buyback programs are left out on purpose: the company
 #: chooses them, and they were two thirds of the matches of the first version.
 KINDS: dict[str, re.Pattern[str]] = {k: re.compile(v, re.I) for k, v in {
-    "index_change": r"(?:add(?:ed|ition)?|remov(?:ed|al)|join\w*|inclu(?:ded|sion)|delet(?:ed|ion)|replac\w+)[^.]{0,80}"
+    "index_change": r"\b(?:add(?:ed|ition)?|remov(?:ed|al)|join\w{0,12}|inclu(?:ded|sion)|delet(?:ed|ion)|replac\w{1,12})\b[^.]{0,80}"
                     r"(?:S&P (?:500|MidCap 400|SmallCap 600)|Russell (?:1000|2000|3000)|Nasdaq-100|\bMSCI\b)",
-    "liquidation": r"(?:clos\w+ and liquidat\w+|plan of (?:complete )?liquidation|liquidation of the (?:trust|fund)\b"
-                   r"|will (?:be )?liquidat\w+)",
+    "liquidation": r"(?:\bclos\w{1,12} and liquidat\w{1,12}|plan of (?:complete )?liquidation|liquidation of the (?:trust|fund)\b"
+                   r"|will (?:be )?liquidat\w{1,12})",
     "buyback": r"accelerated share repurchase|\bASR agreement",
     "margin": r"margin call|forced sale|prepaid forward|capped call",
     "redemption": r"notice of (?:full |partial |conditional )?redemption"
                   r"|(?:will|elected to|intends? to) redeem (?:all|any and all|the entire|\$)",
-    "spin_off": r"(?:spin-?off|separation)[^.]{0,200}(?:record date|distribution date|expected to be completed|will receive)",
-    "convertible": r"(?:offering|pric\w+|issu\w+|sale)[^.]{0,120}convertible senior notes",
-    "tender": r"(?:will commence|commenced|launched|results of|expiration of|completed)\b[^.]{0,60}(?:tender|exchange) offer",
-    "delisting": r"(?:will be|has determined to|determination to) (?:delist|suspend)|voluntar\w+ delist"
-                 r"|trading[^.]{0,40}will be suspended",
+    "spin_off": r"\b(?:spin-?offs?|separation)\b[^.]{0,200}(?:record date|distribution date|expected to be completed|will receive)",
+    "convertible": r"\b(?:offerings?|pric\w{1,12}|issu\w{1,12}|sales?)\b[^.]{0,120}convertible senior notes",
+    "tender": r"\b(?:will commence|commenced|launched|results of|expiration of|completed)\b[^.]{0,60}(?:tender|exchange) offer",
+    "delisting": r"(?:will be|has determined to|determination to) (?:delist|suspend)|\bvoluntar\w{1,12} delist"
+                 r"|\btrading\b[^.]{0,40}will be suspended",
 }.items()}
 #: The kinds a headline alone can carry.
 NEWS_KINDS = ("index_change", "liquidation", "buyback", "margin", "spin_off", "tender")
@@ -74,12 +75,41 @@ class Source:
     event: dict[str, Any] | None = field(default=None, compare=False)
 
 
+_HIDDEN = re.compile(r"<(script|style|ix:header)\b", re.I)
+_CLOSES = {t: re.compile(rf"</{t}\s*>", re.I) for t in ("script", "style", "ix:header")}
+
+
 def plain_text(raw: bytes) -> str:
-    """The visible words of an HTML or text document, whitespace folded."""
+    """The visible words of an HTML or text document, whitespace folded.
+
+    One pass from left to right: a filer writes this document, so its shape must not decide how long this takes.
+    """
     t = raw.decode("utf-8", "replace")
-    t = re.sub(r"(?is)<(script|style|ix:header)\b.*?</\1\s*>", " ", t)
-    t = html.unescape(re.sub(r"<[^>]{0,20000}>", " ", t))
-    return re.sub(r"\s+", " ", t).strip()
+    out: list[str] = []
+    pos, unclosed = 0, set()
+    while (a := t.find("<", pos)) >= 0:
+        out.append(t[pos:a])
+        b = t.find(">", a)
+        if b < 0:
+            pos = a
+            break
+        pos = b + 1
+        tag = _HIDDEN.match(t, a)
+        name = tag.group(1).lower() if tag else None
+        if name and name not in unclosed:
+            end = _CLOSES[name].search(t, b)
+            if end:
+                pos = end.end()
+            else:
+                unclosed.add(name)
+    out.append(t[pos:])
+    return re.sub(r"\s+", " ", html.unescape(" ".join(out))).strip()
+
+
+def safe_url(url: Any) -> str:
+    """The link if it is a plain web address, otherwise nothing."""
+    url = str(url or "").strip()
+    return url if re.fullmatch(r"https?://[A-Za-z0-9.-]+(?::\d+)?(?:/[A-Za-z0-9._~:/?#@!$&'*+,;=%-]*)?", url) and len(url) <= 500 else ""
 
 
 def kinds_in(body: str, only: Iterable[str] | None = None) -> tuple[str, ...]:
@@ -93,21 +123,28 @@ def rank(source: Source) -> int:
 
 
 def excerpt(body: str, kinds: Iterable[str]) -> str:
-    """The cover (name, ticker, exchange) and the passages around each match, in document order, never joined silently."""
-    spans = [(0, 900)]
+    """The cover (name, ticker, exchange) and the passages around the matches, in document order, every cut marked.
+
+    Room goes to the strongest kind first, so the passage that put a filing near the front is never the one left out.
+    """
+    spans = [(0, min(900, len(body)))]
     ticker = re.search(r"Trading\s+Symbol", body, re.I)
     if ticker:
-        spans.append((max(0, ticker.start() - 100), ticker.end() + 400))
-    for k in kinds:
-        for m in list(KINDS[k].finditer(body))[:2]:
-            spans.append((max(0, m.start() - WINDOW), min(len(body), m.end() + WINDOW)))
+        spans.append((max(0, ticker.start() - 100), min(len(body), ticker.end() + 400)))
+    hits = [[m for m, _ in zip(KINDS[k].finditer(body), range(2), strict=False)] for k in KINDS if k in set(kinds)]
+    room = MAX_EXCERPT - 100 - sum(b - a for a, b in spans)
+    for m in [h[i] for i in range(2) for h in hits if len(h) > i]:
+        a, b = max(0, m.start() - WINDOW), min(len(body), m.end() + WINDOW)
+        if b - a <= room:
+            spans.append((a, b))
+            room -= b - a
     merged: list[list[int]] = []
     for a, b in sorted(spans):
         if merged and a <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], b)
         else:
             merged.append([a, b])
-    return " [...] ".join(body[a:b] for a, b in merged)[:MAX_EXCERPT]
+    return " [...] ".join(body[a:b] for a, b in merged) + (" [...]" if merged[-1][1] < len(body) else "")
 
 
 _FILINGS = text(
@@ -117,23 +154,38 @@ _FILINGS = text(
 )
 
 
-def filings(conn: Any, raw_dir: Path, since: datetime, cutoff: datetime) -> tuple[list[Source], dict[str, int]]:
-    """8-Ks GRID stored in ``(since, cutoff]`` whose text could hold a forced trade, newest first, and the counts.
+def filing_rows(conn: Any, since: datetime, cutoff: datetime) -> list[Any]:
+    """The 8-K rows GRID stored in ``(since, cutoff]``, newest first."""
+    return [r for r in conn.execute(_FILINGS, {"since": since, "cutoff": cutoff}) if r.stored_at <= cutoff]
 
-    A filing whose text is missing, or is not the text its row was hashed from, is counted and not read.
+
+def filings(rows: Iterable[Any], raw_dir: Path, seen: Container[str] = ()) -> tuple[list[Source], dict[str, int]]:
+    """The filings whose text could hold a forced trade, in the order given, and the counts.
+
+    Unpacking a week of documents takes seconds, so it needs no database connection, and a filing in ``seen`` is not unpacked again. A
+    filing whose text is missing, or is not the text its row was hashed from, is counted and not read.
     """
     out: list[Source] = []
-    counts = {"filings": 0, "no_text": 0, "hash_mismatch": 0, "no_match": 0}
-    for r in conn.execute(_FILINGS, {"since": since, "cutoff": cutoff}):
+    counts = {"filings": 0, "read_before": 0, "no_text": 0, "too_big": 0, "hash_mismatch": 0, "no_match": 0}
+    for r in rows:
         counts["filings"] += 1
-        day = r.acceptance_utc.astimezone(ET).date().isoformat()
+        ref = f"d1_edgar_filings:{r.accession}:{r.row_sha256}"
+        if ref in seen:
+            counts["read_before"] += 1
+            continue
+        stem = raw_dir / r.acceptance_utc.astimezone(ET).date().isoformat() / r.accession
         try:
-            header = _gunzip(raw_dir / day / f"{r.accession}.index-headers.html.gz")
-            doc = _gunzip(raw_dir / day / f"{r.accession}.document.gz")
-        except (OSError, EOFError, ValueError):
+            header = _gunzip(stem, "index-headers.html")
+            doc = _gunzip(stem, "document")
+            # The collector hashes this page too when it had to read the acceptance time from it.
+            sgml = _gunzip(stem, "hdr.sgml") if Path(f"{stem}.hdr.sgml.gz").exists() else b""
+        except TooBig:
+            counts["too_big"] += 1
+            continue
+        except (OSError, EOFError, zlib.error):
             counts["no_text"] += 1
             continue
-        if hashlib.sha256(header + doc).hexdigest() != r.body_sha256:
+        if r.body_sha256 not in {hashlib.sha256(header + x + doc).hexdigest() for x in (b"", sgml)}:
             counts["hash_mismatch"] += 1
             continue
         body = plain_text(doc)
@@ -142,17 +194,21 @@ def filings(conn: Any, raw_dir: Path, since: datetime, cutoff: datetime) -> tupl
             counts["no_match"] += 1
             continue
         out.append(Source(
-            ref=f"d1_edgar_filings:{r.accession}:{r.row_sha256}", kind="8-K", known_at=r.stored_at, url=r.source_url,
+            ref=ref, kind="8-K", known_at=r.stored_at, url=safe_url(r.source_url),
             text=excerpt(body, found), flags=found,
         ))
     return out, counts
 
 
-def _gunzip(path: Path) -> bytes:
-    with gzip.open(path) as fh:
+class TooBig(Exception):
+    """A document over :data:`MAX_DOC_BYTES`."""
+
+
+def _gunzip(stem: Path, name: str) -> bytes:
+    with gzip.open(f"{stem}.{name}.gz") as fh:
         data = fh.read(MAX_DOC_BYTES + 1)
     if len(data) > MAX_DOC_BYTES:
-        raise ValueError("document too large")
+        raise TooBig(name)
     return data
 
 
@@ -168,6 +224,8 @@ def news(conn: Any, since: datetime, cutoff: datetime) -> tuple[list[Source], di
     counts = {"headlines": 0}
     seen: set[str] = set()
     for r in conn.execute(_NEWS, {"since": since, "cutoff": cutoff}):
+        if r.created_at > cutoff:
+            continue
         counts["headlines"] += 1
         title = re.sub(r"\s+", " ", r.title or "").strip()
         found = kinds_in(title, NEWS_KINDS)
@@ -177,7 +235,7 @@ def news(conn: Any, since: datetime, cutoff: datetime) -> tuple[list[Source], di
         body = f"{title}. {re.sub(r'<[^>]{0,2000}>', ' ', r.summary or '')}"
         body = re.sub(r"\s+", " ", html.unescape(body)).strip()[:MAX_EXCERPT]
         digest = hashlib.sha256(body.encode()).hexdigest()
-        out.append(Source(ref=f"news_articles:{r.id}:{digest}", kind="news", known_at=r.created_at, url=r.url or "",
+        out.append(Source(ref=f"news_articles:{r.id}:{digest}", kind="news", known_at=r.created_at, url=safe_url(r.url),
                           text=body, flags=found))
     return out, counts
 
