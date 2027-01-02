@@ -419,6 +419,14 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
     move, and a real fall is information, so the ticker stays in the series. The receipt lists each one with its
     ratio (`unverified_jumps`) and gives the reported session's breadth with those tickers left unobserved as
     well (`reported_session_with_jumps_also_removed`), so a reader sees how much rides on them.
+    The value is standardized against its own earlier sessions, and a jump more than 50 sessions old no longer
+    touches the reported session but was read on the sessions behind it. So the receipt also compares the two
+    estimates on every session of the window that has a value (`window_with_jumps_also_removed`): how many
+    sessions differ, the first and last of them, the largest difference and its session, and how many sessions
+    the second estimate has no value for. That is every session read, the reported one included, so more
+    sessions than the 252 the value is standardized against. A session differs when the two values differ: the
+    same share from different member counts is not counted. It compares the two breadth series only; the
+    standardized value is not recomputed on the second one.
   - **Limits, also in the receipt:** if a kept jump is an unrecorded split, that one ticker is misread for up to
     49 sessions (about 0.2 points of breadth); a split too small to be a jump and not recorded in time is not
     seen at all; a recorded split inside rows that already share one basis (one backfill pull) is removed all the
