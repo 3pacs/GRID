@@ -1,5 +1,5 @@
-- 2027-01-02 claude, branch `claude/setup-night-sizes-20270102`, base `claude/setup-night-volume-20270102` at 6cdb5512 (GRID#2052).
+- 2027-01-02 claude, branch `claude/setup-night-sizes-20270102`, base `claude/setup-night-volume-20270102` at f429933d (GRID#2052).
   - The night research run finds the size of a forced trade more often. New `intelligence/setup_agents/night_size.py`: a closing fund's net assets from the SEC's free figures. `night_sources.excerpt` also keeps passages with large amounts. Wired in `night.py` (prompt, page, `size_on_record` on the verdict row).
   - One request to the SEC for each closing fund, through the existing reader. No database write, no migration.
-  - Verified: the three night test files, deliberate breaks of the code, and a trial on real filings.
+  - Verified: the three night test files, deliberate breaks of the code, and a trial on real filings; four rounds of an outside review, findings fixed.
   - Left: merge after GRID#2051 and GRID#2052. Index changes, spin-offs and note redemptions still have no size lookup. Nothing schedules the run.

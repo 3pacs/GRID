@@ -188,18 +188,22 @@ def test_a_count_that_collapses_is_not_known(monkeypatch, totals: list, known: b
         "the trust, listed on NYSE Arca under the symbol GLTC, will sell its LTC", "Trust (NYSE Arca: GLTC) sells LTC",
         "Trust (NYSE Arca: GLTC, LTC)", "Trust (NYSE Arca: LTCN) sells LTC", "after the Nasdaq-100 fell, LTC", "the Nasdaq-listed trust sells: LTC",
         "the Trust pays all of us: LTC and cash")],
-    *[("CCO", w, "exchange abroad") for w in (
+    *[("CCO", w, "may be abroad") for w in (
         "Cameco (TSX: CCO) joins", "Cameco (TSX: CCO) (NYSE: CCJ)", "(NYSE: CCJ, TSX: CCO)", "(TSX: CCO) removed from the Nasdaq-100",
         "(Toronto Stock Exchange: CCO)", "(TSX Venture Exchange: CCO)", "(London Stock Exchange: CCO)", "(Nasdaq Stockholm: CCO)",
         "(Nasdaq First North: CCO)", "(TSX-V: CCO)", "(Cboe Canada: CCO)", "(SIX: CCO)", "(tsx: CCO)", "(EPA:CCO)", "S&P/TSX Composite additions: CCO",
         "(Paris: CCO)", "(Borsa Italiana: CCO)", "Toronto-listed Cameco (CCO)", "Cameco (CCO), which is listed in Toronto", "CCO.TO joins",
         "Cameco, London listed, (CCO)", "(CCO.L)", "Listed on the Frankfurt exchange, CCO", "(NYSE: CCJ) and (Toronto: CCO)",
+        "(TORONTO: CCO)", "(OTCQB: CCOFF) (FRANKFURT: CCO)", "(TORONTO STOCK EXCHANGE: CCO)", "TORONTO-LISTED CAMECO (CCO)",
+        "Cameco (CCO) trades in Toronto", "Cameco shares trade on the Toronto exchange as CCO", "(Canada: CCO)", "(Deutsche B\u00f6rse: CCO)",
+        "(CCO:CA)", "Additions in Paris: CCO", "listed on Borsa Italiana, Cameco (CCO)", "the London and Dublin exchanges (CCO)", "Acme (CCO) joins; its Toronto-listed rival Foo does not",
         "on the NYSE under the symbol CCJ and on the TSX under the symbol CCO")],
     *[("SHOP", w, "about $50 million") for w in (
         "(TSX: SHOP, NASDAQ: SHOP)", "(TSX and NYSE: SHOP)", "(NYSE and TSX: SHOP)", "(NYSE/TSX: SHOP)", "(New York Stock Exchange: SHOP)",
         "(TSX: SHOP.TO) (NYSE: SHOP)", "SHOP joins", "Index funds aim to buy SHOP", "Additions: SHOP", "Symbol: SHOP", "TICKER: SHOP",
         "(SIX: ASHOP) SHOP joins", "(Toronto: SHOP) (Nasdaq: SHOP)", "Toronto-listed Shopify (NYSE: SHOP)", "SHOP. To be added",
-        "a dinner in Paris for SHOP", "SHOP.A shares")]])
+        "a dinner in Paris for SHOP", "SHOP.A shares", "(TORONTO: SHOP) (NASDAQ: SHOP)", "(ticker symbol: SHOP)", "(Common Stock: SHOP)",
+        "(the Company, Class A: SHOP)", "(SHOP: a retailer)")]])
 def test_letters_that_may_mean_something_else_are_not_known(monkeypatch, instrument: str, words: str, said: str) -> None:
     store = Store(monkeypatch)
     _stock(store, [50.0] * 30, [1e6] * 30, ticker=instrument)
