@@ -379,7 +379,7 @@ def test_build_morning_briefing_without_dealer_data(mock_engine):
     assert isinstance(briefing, MorningBriefing)
     assert briefing.regime.regime == "UNKNOWN"
     assert len(briefing.thresholds) == 5
-    assert 0 <= briefing.waterfall_risk_score <= 5
+    assert 0 <= briefing.waterfall_risk_score <= 4
     assert briefing.posture["thesis"]
 
 
@@ -412,7 +412,8 @@ def test_check_gamma_regime_reads_latest_completed_spy_capture(mock_engine):
         engine_cls.return_value.compute_latest_completed_gex_profile.return_value = profile
         result = check_gamma_regime(mock_engine)
 
-    engine_cls.assert_called_once_with(db_engine=mock_engine)
+    # Schwab captures admitted: the briefing reaches only the owner (owner decision 2026-12-17).
+    engine_cls.assert_called_once_with(db_engine=mock_engine, include_schwab=True)
     engine_cls.return_value.compute_latest_completed_gex_profile.assert_called_once_with("SPY")
     engine_cls.return_value.get_market_gex_summary.assert_not_called()
     assert result.regime == "SHORT_GAMMA"
@@ -479,9 +480,11 @@ def test_waterfall_cycle_no_alert_when_regime_unknown_from_missing_spot(mock_eng
         return_value=CalendarWindow(ref_date=date(2026, 9, 24), horizon=date(2026, 10, 8), events=[],
                                     early_closes=[], provenance={}),
     ), patch(
-        "intelligence.forced_flow_monitor.persist_briefing", return_value=1,
+        "intelligence.forced_flow_monitor._read_alert_history", return_value=[],
     ), patch(
-        "alerts.waterfall_watch.send_waterfall_alert"
+        "intelligence.forced_flow_monitor._insert_briefing", return_value=1,
+    ), patch(
+        "alerts.waterfall_watch.deliver_waterfall_alert"
     ) as mock_alert:
         result = run_forced_flow_cycle(mock_engine)
 
@@ -593,7 +596,9 @@ def test_waterfall_summary_distinguishes_missing_from_clear_conditions():
     unknown = GammaRegimeSnapshot("UNKNOWN", 0, None, None, None, 0, "2026-04-14")
     html = _build_html_body(_email_briefing(regime=unknown))
     assert "0/1 checked conditions tripped" in html
-    assert "4 missing-input conditions" in html
+    # Three of the four independent conditions need the regime; the compound one is not a condition.
+    assert "4 supplied conditions: 1 checked, 3 missing-input conditions" in html
+    assert "Compound setup (short gamma with a high-impact date within 3 sessions): unknown (missing input)" in html
     assert "not a probability" in html
     assert "Aggregate GEX:</strong> n/a" in html
     assert "MISSING" in html
