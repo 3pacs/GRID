@@ -22,7 +22,7 @@ that still name `/usr/bin/python3`).
 |---|---|---|---|---|---|
 | `grid-d1-edgar-poll` | `edgar_collector_v2 poll` | every 15 min, 06:00–19:30, Mon–Fri | false | 1s | 30min |
 | `grid-d1-edgar-closing-poll` | `edgar_collector_v2 poll` | 19:45, Mon–Fri | true | 1s | 30min |
-| `grid-d1-edgar-reconcile` | `edgar_collector_v2 reconcile --date <yesterday, ET>` | 06:15, Tue–Sat | true | 1min | 90min |
+| `grid-d1-edgar-reconcile` | `edgar_collector_v2 reconcile --date <day>`, for yesterday (ET), then each day still owed | 06:15, Tue–Sat | true | 1min | 90min |
 | `grid-d1-price-capture` | `price_capture daily --scheduled` | 18:10 and 19:20, on sessions | false | 1s | 110min |
 | `grid-d1-universe-snapshot` | `universe_run snapshot --session <today, ET>` | 19:52, on sessions, after the closing poll has ended | false | 1s | 30min |
 | `grid-d1-universe-decide` | `universe_run decide --session <today, ET> --qualified <the record's versions>` | 20:01, on sessions, after the snapshot (and any capture still running) | false | 1s | 90min |
@@ -49,7 +49,7 @@ follow DST without edits. (`tests/test_d1_forward_timers.py` checks every elapse
 - **`Persistent=`, deliberately:**
   - *Regular polls: false.* A missed poll needs no catch-up, since the next poll reads back past the mark. Catch-ups at boot would only contend for the lock.
   - *Closing poll: true.* A trigger missed while the host was down fires at boot. A catch-up that starts before 20:00 is a real closing poll. One that starts later is an ordinary poll that cannot make the session `OK`. **A late catch-up is never counted as the 19:45 closing poll**: ruling (c) reads the start instant, and the record shows it.
-  - *Reconcile: true.* It is idempotent and never a scheduled run, so a catch-up cannot change a session's status. It reconciles the day before the catch-up; any other missed day is reconciled by hand (§7).
+  - *Reconcile: true.* It is idempotent and never a scheduled run, so a catch-up cannot change a session's status. Every run also catches up the days still owed, up to 14 days back; an older day is reconciled by hand (§7).
   - *Capture: false.* A boot catch-up would pass `--scheduled` at a time nobody scheduled. If it started after 20:00, it would become a session's maturing capture (rule 7). A missed capture is on record as missing, and the next scheduled run asks again for every bar not yet stored (R1 of #1699).
 - **Sessions only, for the capture.** The capture does **not** skip a non-session by itself. On a holiday it would capture the previous session, and a run after 20:00 of that session would mature its horizons. So the unit's `ExecCondition` asks the capture's own calendar (`analysis.d1_selection.RegularCalendar`, one of the record's deciding files) whether today in New York is a regular session:
   - not a session: a clean skip (exit 1);
@@ -61,6 +61,7 @@ follow DST without edits. (`tests/test_d1_forward_timers.py` checks every elapse
 
   The collector polls every weekday, holidays included, because EDGAR is open on some market holidays.
 - **Reconcile runs Tuesday to Saturday.** EDGAR publishes a daily form index for business days only. A federal holiday's reconcile ends `FAILED` (the SEC answers HTTP 403, not 404, for an index it never published), which is expected. When the market is open that day, the morning check knows it (§11).
+- **A late index is caught up.** The SEC published no index for 2026-12-29 by 06:15 the next morning, nor by noon, and the unit only asked for yesterday, so nothing came back to that day. Now `ingestion/d1_forward/reconcile_owed.py` lists each weekday since the first recorded reconcile that has no `OK` one (federal holidays and announced closures excepted). `PARTIAL` keeps what it stored, but the day stays owed. The unit runs yesterday first, then the owed days of the last 14, oldest first, with a 5-minute lock wait each, so the waits together fit the unit's 90 minutes. An older day stays owed, and the morning check names it, until a hand run of it ends `OK` (§7). The unit exits with yesterday's status, or 3 when a catch-up failed. A filing stored late reads as late, as after a hand run.
 - **Timeouts** are sized to the run, never to the next trigger:
   - A killed poll is worse than a slow one: a poll stopped after reading the feed is a gap, and fails the session.
   - A capture takes about 40–60 minutes (#1699 note 1). If the 18:10 run is still going at 19:20, systemd drops that trigger, and the next scheduled run retries.
@@ -530,19 +531,20 @@ It checks the previous weekday S (Friday, on a Monday). If S is not a regular se
 | 4 | `qualified_versions audit-run --session S` | not trusted (`dirty` not `false`, other code, or no decision log). `tally`'s counts are logged |
 | 5 | `verify-records`, every producer | any broken chain |
 | 6 | `systemctl list-units 'grid-d1-*' --state=failed` | any failed unit, the check's own excepted |
-| 7 | the reconcile of S's calendar day | none ended `OK` or `PARTIAL`. Its `missed_by_polls` is logged |
+| 7 | the reconcile of S's calendar day, and of every day before it | none of S ended `OK` or `PARTIAL`, or an earlier day has no `OK` one (§1). The text names each such day and whether the unit tries it again or it needs a hand run. S's `missed_by_polls` is logged, and `failed` for a `PARTIAL` |
 | 8 | the size of each producer's `raw/` (as `du` counts it) | never: logged for the §4 size check |
 
 **EDGAR closed on a trading day.** Federal offices can be closed by executive order while the market trades, as on
 2026-12-24. The SEC then publishes no daily form index, so the reconcile ends `FAILED` and its unit reads failed.
 Checks 6 and 7 do not go red for that when all of this holds:
-- the SEC announced the closure: the day is in the check's own list (`EDGAR_CLOSED`), with the announcement's URL;
+- the SEC announced the closure: the day is in the list both read (`reconcile_owed.EDGAR_CLOSED`), with the announcement's URL;
 - the reconcile's only failure is that day's own index URL, refused with HTTP 403 or 404;
-- no reconcile started after it;
+- no reconcile of that day started after it, and each one of another day that did (the catch-up) ended `OK`;
 - the session's collector status is `OK`;
 - nothing recorded is dated on that day: no feed entry or high-water mark a poll recorded, and no fetched filing's
   acceptance;
-- for check 6, the unit's last invocation exited 2 and printed that same run's id in its journal.
+- for check 6, the unit's last invocation exited 2 and printed that same run's id first in its journal, with only `OK` runs after
+  it. A catch-up that failed, even without printing, makes the unit exit 3.
 
 The line says `nothing to reconcile: EDGAR closed, as the SEC announced`. Anything less stays red, a closure nobody
 entered included. Add a trading day to the list in a reviewed change, after reading the SEC's announcement. EDGAR is

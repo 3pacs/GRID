@@ -24,6 +24,7 @@ import pytest
 from ingestion.d1_forward import edgar_collector_v2 as C2
 from ingestion.d1_forward import price_capture as PC
 from ingestion.d1_forward import qualified_versions as QV
+from ingestion.d1_forward import reconcile_owed as RO
 from ingestion.d1_forward import universe_run as UR
 
 REPO = Path(__file__).resolve().parent.parent
@@ -55,8 +56,16 @@ UNITS = {
     },
     "grid-d1-edgar-reconcile": {
         "version": C2.PRODUCER_VERSION,
+        # yesterday, then each day still owed one; 3 when a catch-up failed
+        "body": ("{ Y=\"$$(TZ=America/New_York /usr/bin/date -d yesterday -I)\"; "
+                 f"/usr/bin/flock -w 1800 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector_v2 "
+                 "reconcile --date \"$$Y\"; F=$$?; "
+                 f"O=\"$$({PY} -m ingestion.d1_forward.reconcile_owed --before \"$$Y\")\" || F=3; "
+                 "for D in $$O; do "
+                 f"/usr/bin/flock -w 300 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector_v2 "
+                 "reconcile --date \"$$D\" || F=3; done; exit \"$$F\"; }"),
         "run": (f"/usr/bin/flock -w 1800 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector_v2 "
-                "reconcile --date \"$$(TZ=America/New_York /usr/bin/date -d yesterday -I)\""),
+                "reconcile --date \"$$Y\""),
         "calendars": ["Tue..Sat *-*-* 06:15:00 America/New_York"],
         "persistent": "true", "accuracy": "1min",
     },
@@ -95,7 +104,7 @@ def _exec(name: str) -> str:
             "&& /usr/bin/git diff --quiet HEAD -- "
             f"&& {PY} -m ingestion.d1_forward.qualified_versions check "
             f"&& {PY} -m ingestion.d1_forward.qualified_versions versions | /usr/bin/grep -qw {u['version']} "
-            f"&& exec {u['run']}'")
+            f"&& {u.get('body') or 'exec ' + u['run']}'")
 
 
 def _parse(path: Path) -> dict[str, list[str]]:
@@ -302,6 +311,8 @@ STUB = """#!/bin/sh
 case "$*" in
   *"qualified_versions check"*) exit "${STUB_CHECK:-0}" ;;
   *"qualified_versions versions"*) echo "${STUB_VERSIONS}"; exit 0 ;;
+  *reconcile_owed*) for d in ${STUB_OWED}; do echo "$d"; done; exit "${STUB_OWED_EXIT:-0}" ;;
+  *"--date ${STUB_FAIL_DATE:-never}"*) echo "RAN $*" >> "$STUB_LOG"; exit "${STUB_FAIL_CODE:-2}" ;;
   *) echo "RAN $* CWD=$(pwd -P) PYTHONPATH=$PYTHONPATH" >> "$STUB_LOG"; exit "${STUB_RUN:-0}" ;;
 esac
 """
@@ -375,6 +386,56 @@ def test_the_reconcile_date_is_yesterday_in_new_york(tree: dict) -> None:
     code, ran = _sh(tree, "grid-d1-edgar-reconcile")
     want = (datetime.now(NY).date() - timedelta(days=1)).isoformat()
     assert code == 0 and f"reconcile --date {want} " in ran
+
+
+def _dates(ran: str) -> list[str]:
+    return re.findall(r"reconcile --date (\d{4}-\d{2}-\d{2})", ran)
+
+
+def _yesterday() -> str:
+    return (datetime.now(NY).date() - timedelta(days=1)).isoformat()
+
+
+def test_the_reconcile_runs_yesterday_first_then_the_owed_days(tree: dict) -> None:
+    code, ran = _sh(tree, "grid-d1-edgar-reconcile", owed="2026-01-05 2026-01-06")
+    assert code == 0 and _dates(ran) == [_yesterday(), "2026-01-05", "2026-01-06"]
+
+
+@pytest.mark.parametrize(("stub", "want"), [
+    ({"run": "2", "owed": ""}, 2),  # yesterday alone failed: the collector's own status
+    ({"fail_date": "2026-01-05"}, 3),
+    ({"fail_date": "2026-01-06"}, 3),
+    ({"run": "2"}, 3),  # yesterday and the catch-ups: never 2, which the closure exception reads
+    ({"owed": "", "owed_exit": "1"}, 3),  # the list could not be read
+    ({"owed": "", "owed_exit": "1", "run": "2"}, 3),
+])
+def test_one_days_failure_fails_the_unit_but_never_stops_the_other_days(tree: dict, stub: dict, want: int) -> None:
+    stub = {"owed": "2026-01-05 2026-01-06", **stub}
+    code, ran = _sh(tree, "grid-d1-edgar-reconcile", **stub)
+    assert code == want and _dates(ran) == [_yesterday(), *stub["owed"].split()]
+
+
+def test_a_busy_lock_fails_the_unit_with_3_and_yesterday_still_ran(tree: dict) -> None:
+    """A real flock: another holder takes the lock once yesterday has run, and every catch-up's wait runs out."""
+    lock = tree["locks"] / "grid-d1-edgar-collector.lock"
+    script = _script("grid-d1-edgar-reconcile", tree["link"], tree["py"], tree["locks"])
+    assert script.count("flock -w 300 ") == 1
+    script = script.replace("flock -w 300 ", "flock -w 0.2 ").replace(
+        "; F=$?; ", f"; F=$?; {{ /usr/bin/flock {shlex.quote(str(lock))} /usr/bin/sleep 5 >/dev/null 2>&1 & }}; "
+                    "/usr/bin/sleep 0.5; ")
+    env = {**tree["env"], "STUB_LOG": str(tree["log"]), "STUB_VERSIONS": C2.PRODUCER_VERSION,
+           "STUB_OWED": "2026-01-05 2026-01-06"}
+    got = subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True, text=True, check=False, timeout=60)
+    assert got.returncode == 3, got.stderr
+    assert _dates(tree["log"].read_text()) == [_yesterday()]
+
+
+def test_every_lock_wait_of_a_full_backlog_fits_the_units_timeout() -> None:
+    s = _service("grid-d1-edgar-reconcile")
+    first, each = (int(w) for w in re.findall(r"flock -w (\d+)", s["ExecStart"][0]))
+    ends = [date(2026, 12, 7) + timedelta(days=i) for i in range(7)]
+    weekdays = max(sum((e - timedelta(days=k)).weekday() < 5 for k in range(1, RO.LOOKBACK_DAYS + 1)) for e in ends)
+    assert s["TimeoutStartSec"] == ["90min"] and first + each * weekdays < 90 * 60
 
 
 @pytest.mark.parametrize("unit", UNIVERSE)
