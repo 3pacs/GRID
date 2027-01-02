@@ -36,7 +36,7 @@ MAX_EXCERPT = 6000
 WINDOW = 600
 #: Large amounts are worth reading too: how big the trade is often stands far from the sentence that announces it.
 AMOUNT = re.compile(r"\$\s?\d[\d,.]{0,20}\s(?:million|billion)|\$\s?\d{1,3}(?:,\d{3}){2,5}\b"
-                    r"|\b(?:\d{1,3}(?:,\d{3}){1,5}|\d[\d.]{0,8} million) (?:[a-z]{1,15} ){0,2}(?:shares|units|coins|tokens)\b", re.I)
+                    r"|\b(?:\d{1,3}(?:,\d{3}){2,5}|\d{3},\d{3}|\d[\d.]{0,8} (?:million|billion)) (?:[a-z]{1,15} ){0,2}(?:shares|units|coins|tokens)\b", re.I)
 AMOUNT_WINDOW = 250
 MAX_AMOUNTS = 6
 

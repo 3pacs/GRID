@@ -1,8 +1,9 @@
 """How much a closing fund has to sell, for the night research run.
 
 The filing that says a fund will close does not say what it holds. The fund's last report does, and the SEC gives the
-figures of every report for free. Only net assets are read: one number, in dollars, that every fund reports. It is as old
-as the report, so the line says the day it was true and the day it was filed. What is missing or old is "not known".
+figures of every report for free. Only net assets are read: one number, in dollars, that nearly every fund reports. It is
+what is left after debts, so a fund that borrowed has more to sell. It is as old as the report, so the line says the day it
+was true and the day it was filed. What is missing, old or overtaken by a newer report is "not known".
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ from __future__ import annotations
 import math
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
@@ -21,6 +22,8 @@ from .night_volume import Normal, days_of, short
 ET = ZoneInfo("America/New_York")
 #: A fund reports every quarter, up to 45 days after its end, and the last quarter of its year up to 90 days after.
 MAX_AGE_DAYS = 200
+#: Before it starts, a fund reports the few dollars that it was set up with.
+MIN_DOLLARS = 1e6
 #: The SEC allows ten requests a second.
 GAP_S = 0.2
 
@@ -47,31 +50,52 @@ def sec_facts(cik: str) -> dict[str, Any] | None:
 
 
 def look(filer: str, cutoff: datetime, facts: Facts) -> Size:
-    """The net assets of the fund with the SEC number ``filer``, as last reported by ``cutoff``."""
+    """The net assets of the company with the SEC number ``filer``, as last reported by ``cutoff``.
+
+    The filer is not always the fund that closes, so the line names whose figure it is.
+    """
     if not re.fullmatch(r"\d{1,10}", filer):
-        return Size("not known (the source does not come from one fund)")
+        return Size("not known (the source does not come from one filer)")
+    body = facts(filer.zfill(10))
     today = cutoff.astimezone(ET).date()
-    found = []
-    try:
-        rows = ((facts(filer.zfill(10)) or {}).get("facts") or {})["us-gaap"]["AssetsNet"]["units"]["USD"]
-    except (KeyError, TypeError, AttributeError):
-        rows = []
-    for r in rows if isinstance(rows, list) else []:
+    found, newest = [], date.min
+    for tag, unit, r in _rows(body):
         try:
-            at, filed, value, form = date.fromisoformat(r["end"]), date.fromisoformat(r["filed"]), float(r["val"]), r["form"]
+            at, filed, value, form = date.fromisoformat(r["end"]), date.fromisoformat(r["filed"]), float(r["val"]), str(r["form"])
         except (KeyError, TypeError, ValueError):
             continue
-        if at <= filed <= today and math.isfinite(value) and re.fullmatch(r"[\w/-]{1,12}", str(form)):
-            found.append((at, filed, value, form))
+        if at <= filed <= today and math.isfinite(value) and re.fullmatch(r"10-[KQ][\w/]{0,4}", form):
+            newest = max(newest, filed)
+            if (tag, unit) == ("AssetsNet", "USD"):
+                found.append((at, filed, value, form))
     if not found:
-        return Size("not known (the filer has reported no net assets)")
+        return Size("not known (the SEC's figures give no net assets for the filer)")
     at, filed, value, form = max(found, key=lambda x: x[:2])
+    if newest > filed:
+        return Size(f"not known (the filer's newest report, filed {newest}, gives no newer net assets than those of {at})")
     if (today - at).days > MAX_AGE_DAYS:
         return Size(f"not known (the last net assets on record are from {at})")
-    if value <= 0:
-        return Size(f"nothing left to sell: net assets were zero or less on {at} ({form} filed {filed})")
-    return Size(f"the filer's net assets were ${short(value)} on {at} ({form} filed {filed}), all its funds together; they can "
-                "have changed since", value)
+    if value < MIN_DOLLARS:
+        return Size(f"not known (net assets were under $1 million on {at}, as in a fund that has only just started)")
+    return Size(f"net assets, after debts, of {_name(body)}, which filed this: ${short(value)} on {at} ({form} filed {filed}), all its "
+                "funds together; they can have changed since", value)
+
+
+def _rows(body: Any) -> Iterator[tuple[str, str, Any]]:
+    """Every figure in the SEC's answer, whatever shape the rest of it has."""
+    def inside(x: Any) -> Iterable[tuple[str, Any]]:
+        return x.items() if isinstance(x, dict) else ()
+
+    for _, tags in inside(body.get("facts") if isinstance(body, dict) else None):
+        for tag, got in inside(tags):
+            for unit, rows in inside(got.get("units") if isinstance(got, dict) else None):
+                for r in rows if isinstance(rows, list) else ():
+                    yield tag, unit, r
+
+
+def _name(body: dict[str, Any]) -> str:
+    """The filer's name in the SEC's list, as plain words: it is outside text."""
+    return " ".join(re.sub(r"[^\w .,&'-]", " ", str(body.get("entityName") or ""))[:80].split()) or "the company"
 
 
 def against(size: Size, normal: Normal) -> str:

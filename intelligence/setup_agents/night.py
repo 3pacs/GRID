@@ -430,7 +430,8 @@ Answer with one JSON object and nothing else: {{"events": [...]}}. An empty list
   "instrument": what they trade, written exactly as in the text: the ticker if it is there, otherwise the name of
       the company or fund, never only "common stock". For a fund that closes, what it holds if the text says so
   "what": one plain sentence, what happens
-  "size": the amount, copied exactly from the text, or null
+  "size": how much that party has to trade because of this event, copied exactly from the text. null when the text does
+      not say, or when an amount is about something else, such as a loan, a merger price or the shares outstanding
   "when": the date or window, copied exactly from the text, or null
   "quote": the sentence that says so, copied word for word, 20 to 500 characters, from one place in the text
 At most 3 events for one source.
@@ -493,8 +494,9 @@ Keep an idea only when all of this holds:
 2. The forced trading is still ahead, or still going on, at the time above.
 3. You can say who takes the other side and why they get paid for it.
 4. It is large enough against normal trading to move the price. "normal trading" is measured by code from stored
-   prices; "at least" means that only part of the market is on record. "size on record" is what a closing fund last
-   reported to the SEC, for the fund as a whole. A trade spread over months is small each day.
+   prices; "at least" means that only part of the market is on record. "size on record" is what the company that
+   filed this last reported to the SEC. It is the size of the sale only if that company is the fund that closes. A trade
+   spread over months is small each day.
    Where normal trading or the size is not known, say so and keep the idea only if the size plainly matters.
 5. A small account can really trade it. Most sub-$5 shares with wide spreads fail here.
 Where the same trade was judged before, this source brings something new: judge the idea on what is given here, not on
@@ -573,7 +575,7 @@ class Night:
     notes: list[str] = field(default_factory=list)
     #: Normal trading in an event's instrument; None in tests and where no database is at hand.
     trading: Callable[[dict[str, Any]], night_volume.Normal] | None = None
-    #: What a closing fund last reported to the SEC; None in tests.
+    #: What the filer last reported to the SEC, looked up when a fund closes; None in tests.
     fund: Callable[[str], night_size.Size] | None = None
     #: What Opus was told about these two, by event.
     normal: dict[str, str] = field(default_factory=dict)

@@ -568,6 +568,7 @@ def test_opus_and_the_page_get_what_a_closing_fund_holds(tmp_path: Path) -> None
     night.judge()
     said = ("the filer's net assets were $50 million on 2026-09-30 (10-Q filed 2026-11-13); if all of it is in this coin, that is about "
             "0.5 normal days of the trading on record")
+    assert "only if that company is the fund that closes" in " ".join(night.ask.calls[-1][2].split())
     assert asked == ["0002028834"] and night.ask.calls[-1][2].count("size on record: ") == 1
     assert f"\nsize on record: {said}\nnormal trading: at least" in night.ask.calls[-1][2]
     assert [r.get("size_on_record") for r in night.ledger.of("verdict")] == [said, None]
@@ -1466,7 +1467,15 @@ def test_the_command_asks_the_sec_once_for_a_closing_fund(command, monkeypatch) 
     command.answers["haiku"] = {"ideas": [{"idea": 1, "same": []}, {"idea": 2, "same": []}]}
     assert command.run() == 0
     said = [r["size_on_record"] for r in command.ledger().of("verdict")]
-    assert set(said) == {"not known (the filer has reported no net assets)"} and len(asked) == 1
+    assert set(said) == {"not known (the SEC's figures give no net assets for the filer)"} and len(asked) == 1
+
+
+def test_the_command_reads_the_fund_as_of_the_start_of_the_run(command, monkeypatch) -> None:
+    seen = []
+    monkeypatch.setattr(N.night_size, "look", lambda filer, cutoff, facts: seen.append(cutoff) or N.night_size.Size("x"))
+    command.answers["gemini"] = {"events": [_event(kind="liquidation", side="sell")]}
+    assert command.run() == 0
+    assert [at.isoformat() for at in seen] == [command.ledger().of("start")[0]["cutoff"]]
 
 
 def test_the_command_judges_nothing_without_the_findings(command) -> None:

@@ -197,13 +197,14 @@ python -m intelligence.setup_agents.night resume --data-dir <dir>     # after a 
   that is; "up to", yearly amounts, debts, the dollars of a margin call and a closing fund's assets get no such number.
   Opus, the page and the verdict row (`normal`) get the same line. Only what GRID had at the start of the run counts.
 - **Size on record:** a filing that says a fund will close does not say what it holds. For these, code looks up the
-  fund's net assets in the SEC's free company figures (`night_size.py`, through the reader in
+  filer's net assets in the SEC's free company figures (`night_size.py`, through the reader in
   `ingestion/altdata/sec_xbrl_financials.py`), and for a coin sets them against normal trading. The line names the day
-  the number was true and the report it is from. Older than 200 days, more than one filer or no figure is "not known".
-  It covers the filer as a whole, so for a trust with several funds it is more than the closing one holds. Opus, the
-  page and the verdict row (`size_on_record`) get the same line. Index changes, spin-offs and note redemptions have no
-  such lookup yet. The excerpt that Gemini reads also takes in up to six passages with large dollar or share amounts,
-  the nearest to the announcement first.
+  the number was true and the report it is from. It is "not known" when it is older than 200 days or under $1 million
+  (a fund that has only just started), when a newer report gives no newer figure, and for more than one filer. It is
+  the filer's figure, after debts and for all its funds together, so the line names the filer: it is the size of the
+  sale only when the filer is the fund that closes. Opus, the page and the verdict row (`size_on_record`) get the same
+  line. Index changes, spin-offs and note redemptions have no such lookup yet. The excerpt that Gemini reads also takes
+  in up to six passages with large dollar or share amounts, the nearest to the announcement first.
 - **The same trade** is the same ticker, side and kind within 30 days; for a name that is not a ticker, also the same
   filer. Evidence that any earlier idea for that trade already had is closed as a repeat. New evidence is judged on its
   own, with the earlier verdict shown to Opus and on the page: another size or date, also when one of them is not
