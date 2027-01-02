@@ -210,3 +210,25 @@ EARNINGS_CALENDAR_COPY_SQL = (
 
 #: Append to a reader's WHERE clause: drops those copies.
 EARNINGS_CALENDAR_REAL_ROW_SQL = " AND NOT " + EARNINGS_CALENDAR_COPY_SQL + " "
+
+#: Whether ``ec``'s date has probably been replaced: an unreported date that a later pull did not
+#: refresh, though that pull did refresh another date of the company within 21 days. In production
+#: (2027-01-01) the other date was at most 16 days away in 152 of 158 cases; the next nearest was
+#: 91 days, another quarter's report. It is an estimate: a pull asks ``.earnings_dates`` and
+#: ``.calendar`` separately, and if one of them fails, a date only it lists is left out until it
+#: answers again. The 12 hours keep one pull's own writes apart from a later pull's.
+EARNINGS_CALENDAR_MOVED_SQL = (
+    "(ec.reported IS NOT TRUE AND ec.eps_actual IS NULL AND ec.revenue_actual IS NULL AND EXISTS ("
+    "SELECT 1 FROM earnings_calendar n WHERE n.ticker = ec.ticker "
+    "AND n.earnings_date <> ec.earnings_date "
+    "AND n.earnings_date BETWEEN ec.earnings_date - 21 AND ec.earnings_date + 21 "
+    "AND n.pull_timestamp - ec.pull_timestamp > CAST('12 hours' AS INTERVAL) "
+    "AND NOT " + EARNINGS_CALENDAR_COPY_SQL.replace("ec.", "n.") + "))"
+)
+
+#: For a reader that asks which date stands now: drops the copies and the replaced dates. Not for
+#: history (the stored row stays visible there) and never for a replay: the table keeps only the
+#: newest pull time per date.
+EARNINGS_CALENDAR_CURRENT_ROW_SQL = (
+    EARNINGS_CALENDAR_REAL_ROW_SQL + "AND NOT " + EARNINGS_CALENDAR_MOVED_SQL + " "
+)

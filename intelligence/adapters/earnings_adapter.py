@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from ingestion.av_transcript_plan import EARNINGS_CALENDAR_REAL_ROW_SQL
+from ingestion.av_transcript_plan import EARNINGS_CALENDAR_CURRENT_ROW_SQL
 from intelligence.adapters.base import BaseAdapter, clamp, sid
 from intelligence.signal_registry import RegisteredSignal, SignalType
 
@@ -27,7 +27,7 @@ class EarningsAdapter(BaseAdapter):
                 SELECT ticker, earnings_date, eps_estimate, eps_actual
                 FROM earnings_calendar ec
                 WHERE earnings_date BETWEEN :now AND :future
-                """ + EARNINGS_CALENDAR_REAL_ROW_SQL + """
+                """ + EARNINGS_CALENDAR_CURRENT_ROW_SQL + """
                 ORDER BY earnings_date
             """), {"now": now.date(), "future": (now + timedelta(days=14)).date()}).fetchall()
         for ticker, report_date, est_eps, act_eps in rows:

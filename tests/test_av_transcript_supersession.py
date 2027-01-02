@@ -181,7 +181,7 @@ CALENDAR_DDL = """
 CREATE TABLE earnings_calendar (
     ticker TEXT NOT NULL, earnings_date DATE NOT NULL, fiscal_quarter TEXT, eps_estimate REAL, eps_actual REAL,
     eps_surprise_pct REAL, revenue_estimate REAL, revenue_actual REAL, revenue_surprise_pct REAL,
-    classification TEXT, reported BOOLEAN DEFAULT FALSE, raw_payload TEXT)
+    classification TEXT, reported BOOLEAN DEFAULT FALSE, raw_payload TEXT, pull_timestamp TEXT)
 """
 
 

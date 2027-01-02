@@ -360,3 +360,17 @@ so no reader may use it as a date, with or without a verified twin.
   (`transcript_versions.names_another_quarter`), so the list should not grow.
 - The cross-class filings score takes a receipt cutoff, `known_at`: `asof_ts` by default, now
   for the live gate.
+
+## Replaced dates in readers, 2027-01-01 (#1961)
+
+When a company moves its earnings date, the puller adds the new date and the old row stays as
+unreported. Readers that ask which date stands now append `EARNINGS_CALENDAR_CURRENT_ROW_SQL`:
+it drops the copies above, and an unreported date that a later pull did not refresh although it
+refreshed another date for the company within 21 days.
+
+- This is an estimate. A pull asks `.earnings_dates` and `.calendar` separately. If one of them
+  fails, a date only it lists is left out until it answers again.
+- History and reported-result readers keep `EARNINGS_CALENDAR_REAL_ROW_SQL`, so the old date stays
+  visible there. The stored rows are unchanged.
+- Not for replay: the table keeps only the newest pull time per date, so it can't say which date
+  was listed on an earlier day.

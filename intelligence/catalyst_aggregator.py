@@ -39,7 +39,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from ingestion.av_transcript_plan import EARNINGS_CALENDAR_REAL_ROW_SQL
+from ingestion.av_transcript_plan import EARNINGS_CALENDAR_CURRENT_ROW_SQL
 from intelligence.regime.market_state import load_calendar
 
 
@@ -169,7 +169,7 @@ def _read_earnings_events(
                     SELECT ec.ticker, ec.earnings_date, ec.fiscal_quarter
                     FROM earnings_calendar ec
                     WHERE ec.earnings_date BETWEEN :s AND :e
-                    """ + EARNINGS_CALENDAR_REAL_ROW_SQL
+                    """ + EARNINGS_CALENDAR_CURRENT_ROW_SQL
                 ).bindparams(s=start, e=end),
             ).fetchall()
     except Exception as exc:  # noqa: BLE001
