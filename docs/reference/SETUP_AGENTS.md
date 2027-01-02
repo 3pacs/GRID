@@ -197,7 +197,8 @@ python -m intelligence.setup_agents.night resume --data-dir <dir>     # after a 
   with the reason. For a buyback, an index change or a margin call whose whole size reads as one plain amount ("$250M",
   "5 million shares"), code adds how many normal days that is; "up to", yearly amounts, debts, the dollars of a margin
   call and a closing fund's assets get no such number. Opus, the page and the verdict row (`normal`) get the same line.
-  Only what GRID had at the start of the run counts.
+  Only what GRID had at the start of the run counts. Known limit: rarer ways to write a listing abroad, such as "(CCO
+  CN)" or "(NYSE, TSX: CCO)", can still read as the US ticker.
 - **Size on record:** a filing that says a fund will close does not say what it holds. For these, code looks up the
   filer's net assets in the SEC's free company figures (`night_size.py`, through the reader in
   `ingestion/altdata/sec_xbrl_financials.py`), and for a coin sets them against normal trading. The line names the day

@@ -203,7 +203,10 @@ def test_a_count_that_collapses_is_not_known(monkeypatch, totals: list, known: b
         "(TSX: SHOP.TO) (NYSE: SHOP)", "SHOP joins", "Index funds aim to buy SHOP", "Additions: SHOP", "Symbol: SHOP", "TICKER: SHOP",
         "(SIX: ASHOP) SHOP joins", "(Toronto: SHOP) (Nasdaq: SHOP)", "Toronto-listed Shopify (NYSE: SHOP)", "SHOP. To be added",
         "a dinner in Paris for SHOP", "SHOP.A shares", "(TORONTO: SHOP) (NASDAQ: SHOP)", "(ticker symbol: SHOP)", "(Common Stock: SHOP)",
-        "(the Company, Class A: SHOP)", "(SHOP: a retailer)")]])
+        "(the Company, Class A: SHOP)", "(SHOP: a retailer)",
+        "(NYSE Texas: SHOP)", "(NYSE and NYSE Texas: SHOP)", "(Nasdaq and Nasdaq Texas: SHOP)", "(Cboe BZX Exchange, Inc.: SHOP)",
+        "(The Nasdaq Stock Market LLC: SHOP)", "(OTCMKTS: SHOP)", "(OTC Pink Marketplace: SHOP)", "(Pink Sheets: SHOP)", "(U.S.: SHOP)",
+        "(Trading Symbols: SHOP, SHOPW)", "(tickers: SHOP)", "(common units: SHOP)", "(additions: SHOP; deletions: FOO)")]])
 def test_letters_that_may_mean_something_else_are_not_known(monkeypatch, instrument: str, words: str, said: str) -> None:
     store = Store(monkeypatch)
     _stock(store, [50.0] * 30, [1e6] * 30, ticker=instrument)

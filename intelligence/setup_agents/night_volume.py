@@ -53,12 +53,12 @@ _ABROAD = re.compile(
     rf"{_PLACE}(?i:(?: Stock| Securities)? Exchanges?|[ -]listed)|(?i:(?:listed|trad(?:es?|ed|ing)) (?:on|in) (?:the )?){_PLACE})\b")
 #: The ending that price feeds give a ticker abroad: "CCO.TO", "CCO:CA".
 _ABROAD_AFTER = re.compile(r"(?::CA|\.(?:TO|V|NE|CN|L|IR|PA|AS|BR|LS|MC|MI|DE|F|SW|VI|WA|ST|OL|CO|HE|JO|TA|T|KS|KQ|TW|SS|SZ|HK|SI|BO|NS|AX|MX|SA))\b")
-_US = r"(?i:\b(?:NYSE|New York Stock Exchange|Nasdaq|Cboe|AMEX|BATS|OTC|(?-i:US))(?:[ -]?(?:American|Arca|MKT|BZX|GS|GM|CM|QB|QX|Pink|Global|Select|Capital|Stock|Markets?|Exchange))*)"
+_US = r"(?i:\b(?:NYSE|New York Stock Exchange|Nasdaq|Cboe|AMEX|BATS|OTC|Pink Sheets|(?-i:US|U\.S\.))(?:[ -]?(?:American|Arca|Texas|MKTS?|Marketplace|BZX|GS|GM|CM|QB|QX|Pink|Global|Select|Capital|Stock|Markets?|Exchange))*(?:,? (?:Inc\.?|LLC))?)"
 _QUOTE = r"\s?[\"'\u201c\u2018]?$"
 #: A US exchange that is attached to the ticker after it: "NYSE: ", "NYSE and TSX: ", "on the NYSE under the symbol ".
 _US_BEFORE = re.compile(rf"{_US}(?:\s?(?:,|/|&|and)\s?(?:the )?[A-Z]{{2,5}})*\s?:{_QUOTE}|{_US},? (?:under|with) the (?:ticker )?(?:symbol|ticker):?{_QUOTE}")
 #: Any other market before the ticker, known here or not: "TSX: ", "Paris: ", "(Deutsche B\u00f6rse: ".
-_OTHER_BEFORE = re.compile(rf"(?:\b(?:(?!SYMBOL|TICKER)[A-Z]{{2,6}}|{_PLACE})|\((?!(?i:[^():]*\b(?:symbol|ticker|common stock|shares|class)\b))[^():]{{2,40}})\s?:{_QUOTE}")
+_OTHER_BEFORE = re.compile(rf"(?:\b(?:(?!SYMBOL|TICKER)[A-Z]{{2,6}}|{_PLACE})|\((?!(?i:[^():]*\b(?:symbols?|tickers?|common stock|shares|units|class|additions?|deletions?)\b))[^():]{{2,40}})\s?:{_QUOTE}")
 #: A day, or the last three, this far below the middle day is what a reverse split does to a count of shares.
 DROP = 2.5
 FEEDS = {"TIINGO": "Tiingo prices", "yfinance": "Yahoo prices, not checked as final"}
