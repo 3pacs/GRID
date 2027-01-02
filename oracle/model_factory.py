@@ -20,6 +20,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
+from oracle.feature_owner import owned_feature_rows
 from oracle.signal_aggregator import WeightConfig, WeightMode
 
 # datetime.UTC is 3.11+. The hourly cron steps run the host's 3.10 system Python
@@ -330,7 +331,8 @@ class ModelFactory:
                 f"z_score, confidence, valid_from, valid_until, metadata, provenance "
                 f"FROM signal_registry WHERE {where} ORDER BY valid_from DESC, id DESC"
             ), params).mappings().all()
-        return one_row_per_signal(latest_session_only([dict(r) for r in rows]))
+        owned = owned_feature_rows([dict(r) for r in rows], ticker)
+        return one_row_per_signal(latest_session_only(owned))
 
     def list_active_models(self) -> list[ModelSpec]:
         with self.engine.connect() as conn:
