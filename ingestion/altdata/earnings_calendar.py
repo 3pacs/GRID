@@ -439,7 +439,7 @@ class EarningsCalendarPuller(BasePuller):
                 # Counted only once the transaction has committed.
                 result["calendar_rows_upserted"] = upserted
 
-            # ── Calendar (revenue estimates) ──
+            # ── Calendar (next date, revenue estimate) ──
             try:
                 cal = stock.calendar
                 if cal is not None and isinstance(cal, dict):
@@ -448,15 +448,17 @@ class EarningsCalendarPuller(BasePuller):
                     if earn_date_raw:
                         # Can be a list of dates
                         dates = earn_date_raw if isinstance(earn_date_raw, list) else [earn_date_raw]
+                        dates = list({str(d)[:10]: d for d in dates}.values())    # one entry per day
                         for d in dates:
                             try:
                                 ed = d.date() if hasattr(d, "date") else d
-                                if rev_est is not None:
+                                # Two dates are Yahoo's guess at a window, not a date.
+                                if rev_est is not None or len(dates) == 1:
                                     with self.engine.begin() as conn:
                                         conn.execute(text("""
                                             INSERT INTO earnings_calendar AS ec
-                                                (ticker, earnings_date, revenue_estimate)
-                                            VALUES (:ticker, :edate, :rev_est)
+                                                (ticker, earnings_date, revenue_estimate, raw_payload)
+                                            VALUES (:ticker, :edate, :rev_est, :payload)
                                             ON CONFLICT (ticker, earnings_date)
                                             DO UPDATE SET
                                                 revenue_estimate = COALESCE(
@@ -469,14 +471,20 @@ class EarningsCalendarPuller(BasePuller):
                                                     WHEN """ + EARNINGS_CALENDAR_COPY_SQL + """ THEN NULL
                                                     ELSE ec.fiscal_quarter
                                                 END,
+                                                raw_payload = COALESCE(ec.raw_payload, EXCLUDED.raw_payload),
                                                 pull_timestamp = NOW()
                                         """), {
                                             "ticker": ticker,
                                             "edate": ed,
                                             "rev_est": rev_est,
+                                            "payload": json.dumps({"source": "yfinance_calendar",
+                                                                   "earnings_date": str(ed)}),
                                         })
+                                    # Counted only once the transaction has committed.
+                                    result["calendar_rows_upserted"] += 1
                             except Exception as exc:
                                 log.warning("Earnings estimate upsert failed for {t}: {e}", t=ticker, e=exc)
+                                result["errors"].append(f"calendar date not stored: {exc}")
             except Exception as e:
                 log.debug("No calendar for {t}: {e}", t=ticker, e=str(e))
 
