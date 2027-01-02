@@ -572,7 +572,7 @@ SIGNED = "On January 2 the Company signed the agreement with Big Bank."
     ("rejected", "8-K", {"quote": SIGNED}, True), ("rejected", "news", {"quote": SIGNED}, False),
     ("kept", "8-K", {"quote": SIGNED}, False),
     *[(first, kind, change, True) for first in ("rejected", "kept") for kind in ("8-K", "news")
-      for change in ({"size": "$400 million"}, {"when": "until April 30, 2027"})]])
+      for change in ({"size": "$400 million"}, {"when": "until April 30, 2027"}, {"size": None}, {"when": None})]])
 def test_only_new_evidence_gets_the_same_trade_judged_again(tmp_path: Path, first: str, kind: str, change: dict, again: bool) -> None:
     """The same words in another source are a repeat. Another size or date, or a plan that is now signed, is not."""
     night = _full(tmp_path, gemini=[{"events": [_event()]}, {"events": [_event(**change)]}],
@@ -590,6 +590,68 @@ def test_only_new_evidence_gets_the_same_trade_judged_again(tmp_path: Path, firs
         assert f"the same trade judged before: {said}\n" in prompts[1] and night.ledger.of("verdict")[1]["earlier"] == said
         assert (f"- The same trade judged before: {said}" if first == "kept" else "(The same trade was rejected on 2027-01-02.)") in page
     assert "earlier" not in night.ledger.of("verdict")[0]
+
+
+@pytest.mark.parametrize(("one", "two"), [
+    ("in March 2027", "in April 2027"), ("first quarter of 2027", "second quarter of 2027"), ("on Monday", "on Friday"),
+    ("two million shares", "three million shares"), ("half of its shares", "all of its shares"), ("$5 million", "5 million shares"),
+    ("$250 million to $400 million", "$400 million"), ("$400 million", "$250 million to $400 million"), ("$250 million", None),
+    ("two million shares", "two billion shares")])
+def test_a_size_or_date_that_says_something_else_is_new_evidence(one: str, two: str | None) -> None:
+    old = {**_event(size=one), "source_kind": "news", "ref": "a"}
+    assert not N._same_evidence({**old, "size": two}, old, "kept") and N._same_evidence(old, old, "kept")
+    assert not N._same_evidence({**old, "size": one, "when": two}, {**old, "when": one}, "kept")
+
+
+@pytest.mark.parametrize(("one", "two"), [("$250 million", "approximately $250,000,000"), ("on March 31, 2027", "March 31, 2027"),
+                                          ("5%", "about 5 percent")])
+def test_the_same_size_or_date_in_other_words_is_not(one: str, two: str) -> None:
+    old = {**_event(size=one), "source_kind": "news", "ref": "a"}
+    assert N._same_evidence({**old, "size": two}, old, "kept")
+
+
+def _say(night: N.Night, n: int, **kw) -> None:
+    """An idea straight into the ledger."""
+    e = {**_event(**kw), "source_kind": "news", "ref": f"n{n}", "url": "", "known_at": night.clock().isoformat(), "filer": ""}
+    e.update({k: kw[k] for k in ("source_kind", "ref") if k in kw})
+    night.ledger.add("event", night.clock(), run="r1", event_id=f"e{n}", **{k: v for k, v in e.items() if k != "source"})
+
+
+def test_evidence_is_compared_with_everything_seen_for_the_trade(tmp_path: Path) -> None:
+    night = _night(tmp_path, Models(haiku=[{"ideas": [{"idea": 1, "same": []}]}], opus=[{"verdicts": [_keep(keep=False)]}]))
+    for n in range(6):
+        _say(night, n, size=("$250 million", "$400 million")[n % 2])
+        night.look_up(FINDINGS)
+        night.judge()
+    assert _results(night) == ["rejected"] * 2 + ["duplicate"] * 4 and night.ledger.dry_streak() == 1
+
+
+def test_new_evidence_does_not_wait_for_an_open_idea_and_comes_after_first_looks(tmp_path: Path) -> None:
+    night = _night(tmp_path, Models(haiku=[{"ideas": [{"idea": i, "same": []} for i in range(1, 6)]}],
+                                    opus=[{"verdicts": [_keep(i, keep=False) for i in range(1, 6)]}]))
+    for n, kw in enumerate([{"size": "$1 million"}, {"size": "$2 million"}, {"size": "$1 million"}, {"size": "$3 million"},
+                            {"instrument": "OTHER"}]):
+        _say(night, n, **kw)
+    assert [e["event_id"] for e in night.settle()] == ["e0", "e1", "e3", "e4"]
+    night.look_up(FINDINGS)
+    night.judge()
+    assert [r["event_id"] for r in night.ledger.of("verdict")] == ["e0", "e4", "e1", "e3", "e2"]
+    assert night.ledger.of("verdict")[-1]["result"] == "duplicate" and night.ledger.dry_streak() == 2
+
+
+def test_crowded_coins_do_not_stop_the_reading_of_filings_and_only_the_newest_day_is_judged(tmp_path: Path) -> None:
+    night = _night(tmp_path, Models(haiku=[{"ideas": [{"idea": i, "same": []} for i in range(1, 16)]}],
+                                    opus=[{"verdicts": [_keep(i, keep=False) for i in range(1, 13)]}]))
+    for d in (1, 2, 3):
+        for c in range(20):
+            _say(night, 100 * d + c, instrument=f"C{chr(65 + c)}", kind="crypto_crowding", size=None, when=None,
+                 source_kind="crypto_funding", ref=f"raw_series:hyperliquid.{c}.funding_1d:2027-01-0{d}:{d}{c}")
+    ready = night.settle()
+    assert len(ready) == 20 and {N._funding_day(e) for e in ready} == {"2027-01-03"}
+    assert _results(night) == ["duplicate"] * 40 and "newer day" in night.ledger.of("verdict")[0]["reason"]
+    night.look_up(FINDINGS)
+    night.judge()
+    assert _results(night).count("rejected") == 20 and night.ledger.dry_streak() == 0
 
 
 @pytest.mark.parametrize("keep", [True, False])
@@ -741,7 +803,7 @@ def test_it_pauses_after_twenty_dry_ideas_and_starts_again_on_resume(tmp_path: P
     assert not led.paused()
     models = Models(gemini=[{"events": [_event()]}], haiku=[{"ideas": [{"idea": 1, "same": ["f-closed"]}]}])
     led, run = _run(tmp_path, monkeypatch, models, [_source()], now=NOW + timedelta(days=1))
-    assert led.paused() and "Paused from now on: 20 ideas" in led.of("end")[-1]["notes"][0]
+    assert led.paused() and "Paused from now on: 20 trades" in led.of("end")[-1]["notes"][0]
     models = Models(gemini=["{}"])
     monkeypatch.undo()
     monkeypatch.setattr(N, "gather", lambda *a, **k: pytest.fail("a paused run read its sources"))

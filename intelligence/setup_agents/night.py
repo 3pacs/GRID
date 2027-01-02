@@ -187,7 +187,11 @@ class Ledger:
         return [e for e in self.of("event") if e["event_id"] not in done]
 
     def dry_streak(self) -> int:
-        """Ideas rejected or already tested since the last run that kept one, or the last resume."""
+        """Trades rejected or already tested since the last run that kept an idea, or the last resume.
+
+        A trade counts once, however often new evidence brought it back. Crowded coins do not count: code picks them, and
+        many at once say something about the market and nothing about this run.
+        """
         since = []
         for r in reversed(self.rows):
             if r["type"] == "resume":
@@ -197,7 +201,9 @@ class Ledger:
                     since = [x for x in since if x["run"] != r["run"]]
                     break
                 since.append(r)
-        return sum(r["result"] in ("rejected", "tested") for r in since)
+        events = {e["event_id"]: e for e in self.of("event")}
+        dry = [events.get(r["event_id"], r) for r in since if r["result"] in ("rejected", "tested")]
+        return len({_trade(e) if "kind" in e else e["event_id"] for e in dry if e.get("kind") != "crypto_crowding"})
 
     def unreported(self, run_id: str) -> list[str]:
         """This run, and earlier ones whose page was never delivered, oldest first."""
@@ -524,19 +530,31 @@ def _trade(e: dict[str, Any]) -> tuple[str, str, str, str]:
     return _fold(e["instrument"]), "" if _is_ticker(e["instrument"]) else e.get("filer") or "", e["side"], e["kind"]
 
 
-def _adds(e: dict[str, Any], first: dict[str, Any], result: str) -> bool:
-    """Whether the same trade comes with new evidence, and is worth a verdict of its own.
+_FILLER = frozenset("a about an and approximately around at by for in its of on roughly the to up".split())
 
-    Another day of funding is, and so is a size or date the first one did not give. After a rejection so is a new filing
-    that says it in other words: a plan that was turned down may be signed now. A headline in other words is not,
-    because the same news is printed many times.
+
+def _gist(s: str | None) -> set[str]:
+    """A size or a date as its figures and words, so that only a real difference counts as one. Empty: not stated."""
+    s = _fold(s or "")
+    rest = re.sub(rf"\d[\d,]*(?:\.\d+)?(?:[\s-]*{_SCALE})?", " ", s)
+    return _numbers(s) | (set(re.findall(r"[^\W\d_]+", rest)) - _FILLER)
+
+
+def _funding_day(e: dict[str, Any]) -> str:
+    """The UTC day of a funding event, from its reference: a day that is stored again is the same day."""
+    return e["ref"].split(":")[-2] if e["source_kind"] == "crypto_funding" else ""
+
+
+def _same_evidence(e: dict[str, Any], old: dict[str, Any], result: str | None) -> bool:
+    """Whether an event of the same trade brings nothing that ``old``, with its ``result``, did not.
+
+    After a rejection a new filing in other words does bring something: a plan that was turned down may be signed now. A
+    headline in other words does not, because the same news is printed many times.
     """
-    if e["source_kind"] == "crypto_funding":  # the reference without the row: a day that is stored again is no new day
-        return e["ref"].rsplit(":", 1)[0] != first["ref"].rsplit(":", 1)[0]
-    if any(_numbers(e.get(k) or "") - _numbers(first.get(k) or "") for k in ("size", "when")):
-        return True
-    return (result == "rejected" and e["source_kind"] == "8-K" and e["ref"] != first["ref"]
-            and _fold(e["quote"]) != _fold(first["quote"]))
+    if _funding_day(e) != _funding_day(old) or any(_gist(e.get(k)) != _gist(old.get(k)) for k in ("size", "when")):
+        return False
+    return not (result == "rejected" and e["source_kind"] == "8-K" and e["ref"] != old["ref"]
+                and _fold(e["quote"]) != _fold(old["quote"]))
 
 
 @dataclass
@@ -550,6 +568,8 @@ class Night:
     notes: list[str] = field(default_factory=list)
     #: For an idea that is judged again on new evidence: what was said about the same trade before.
     earlier: dict[str, str] = field(default_factory=dict)
+    #: How many ideas for the same trade stand before this one. The first of each trade is judged first.
+    turn: dict[str, int] = field(default_factory=dict)
     _broken: Counter[str] = field(default_factory=Counter)
 
     def _call(self, stage: str, agent: str, role: str, prompt: str, items: list[str],
@@ -633,33 +653,46 @@ class Night:
     def settle(self) -> list[dict[str, Any]]:
         """Close what code can close: ideas that waited too long, repeats, and trades that were tested and failed.
 
-        Returns what is ready for the next step. A repeat of an idea that is still open waits for it, because that one
-        may never be judged; one with new evidence is judged itself, with the earlier verdict beside it: see :func:`_adds`.
-        It reads only the ledger, so a run that stopped between two rows is put right by the next.
+        Returns what is ready for the next step. The same evidence for the same trade is a repeat; while the first is open
+        it waits, because that one may never be judged. New evidence goes on by itself, with the earlier verdict beside
+        it. Of a coin's funding only the newest day goes on. It reads only the ledger, so a run that stopped between two
+        rows is put right by the next.
         """
         now, looked = self.clock(), {r["event_id"]: r for r in self.ledger.of("lookup")}
         for e in self.ledger.pending():
             if datetime.fromisoformat(e["at"]) <= now - timedelta(days=PENDING_DAYS):
                 self._verdict(e["event_id"], "expired", f"no lookup or verdict came within {PENDING_DAYS} days")
-        ready, done = [], self.ledger.verdicts()
-        before: dict[tuple[str, str, str], dict[str, Any]] = {}  # the idea that stands for a trade
-        for e in self.ledger.of("event"):
-            mine, first = done.get(e["event_id"], {}).get("result"), before.get(_trade(e))
-            if first and datetime.fromisoformat(first["at"]) <= datetime.fromisoformat(e["at"]) - timedelta(days=DUPLICATE_DAYS):
-                first = None
-            if first and (was := done.get(first["event_id"])) and _adds(e, first, was["result"]):
-                self.earlier[e["event_id"]] = f"{was['result']} on {was['at'][:10]}: {_clean(was['reason'], 300)}"
-                first = None
-            if mine is None and first is None and (failed := looked.get(e["event_id"], {}).get("failed")):
+        ready, done, events = [], self.ledger.verdicts(), self.ledger.of("event")
+        newest: dict[tuple[str, ...], str] = {}
+        for e in events:
+            newest[_trade(e)] = max(newest.get(_trade(e), ""), _funding_day(e))
+        standing: dict[tuple[str, ...], list[dict[str, Any]]] = {}  # by trade, what its evidence was so far
+        for e in events:
+            mine, key = done.get(e["event_id"]), _trade(e)
+            if mine:
+                if mine["result"] in ("kept", "rejected", "tested"):
+                    standing.setdefault(key, []).append(e)
+                continue
+            if _funding_day(e) and _funding_day(e) < newest[key]:
+                self._verdict(e["event_id"], "duplicate", "a newer day of the same coin's funding took its place")
+                continue
+            start = datetime.fromisoformat(e["at"]) - timedelta(days=DUPLICATE_DAYS)
+            before = [(x, done.get(x["event_id"])) for x in standing.get(key, []) if datetime.fromisoformat(x["at"]) > start]
+            same = [(x, v) for x, v in before if _same_evidence(e, x, v and v["result"])]
+            if same:
+                x, v = same[0]
+                if v:
+                    self._verdict(e["event_id"], "duplicate", f"the same trade as {x['instrument']} of {x['at'][:10]}, {v['result']}")
+                continue
+            if v := next((v for _, v in reversed(before) if v), None):
+                self.earlier[e["event_id"]] = f"{v['result']} on {v['at'][:10]}: {_clean(v['reason'], 300)}"
+            self.turn[e["event_id"]] = len(before)
+            standing.setdefault(key, []).append(e)
+            if failed := looked.get(e["event_id"], {}).get("failed"):
                 self._verdict(e["event_id"], "tested", f"tested before and failed, if Haiku matched it right: {failed}")
-                done, mine = self.ledger.verdicts(), "tested"
-            if mine is None and first and first["event_id"] in done:
-                self._verdict(e["event_id"], "duplicate", f"the same trade as {first['instrument']} of {first['at'][:10]}, "
-                                                          f"{done[first['event_id']]['result']}")
-            elif mine is None and first is None:
+                done = self.ledger.verdicts()
+            else:
                 ready.append(e)
-            if first is None and mine not in ("duplicate", "invalid", "expired"):
-                before[_trade(e)] = e
         return ready
 
     def _verdict(self, event_id: str, result: str, reason: str, **more: Any) -> None:
@@ -707,6 +740,7 @@ class Night:
         looked = {r["event_id"]: r for r in self.ledger.of("lookup")}
         todo = [e for e in self.settle() if e["event_id"] in looked]
         todo.sort(key=lambda e: e["known_at"], reverse=True)
+        todo.sort(key=lambda e: self.turn[e["event_id"]])
         tried = Counter(r["kind"] for r in self.ledger.of("event"))
         batches = in_batches(todo, lambda e: e["event_id"], self.ledger.unanswered("judge"), JUDGE_BATCH)
         for i, batch in enumerate(batches[:MAX_JUDGE_CALLS]):
@@ -966,7 +1000,7 @@ def run_night(engine: Any, home: Path, raw_dir: Path, *, ask: Ask, days: float, 
     if ledger.paused() or ledger.dry_streak() >= PAUSE_AFTER:  # the second: a run that stopped before it could pause
         if not ledger.paused():
             ledger.add("pause", cutoff, run=run_id, streak=ledger.dry_streak())
-        why = f"{ledger.dry_streak()} ideas in a row were rejected or already tested. Restart it with the resume command."
+        why = f"{ledger.dry_streak()} trades in a row were rejected or already tested. Restart it with the resume command."
         ledger.add("start", cutoff, run=run_id, cutoff=cutoff.isoformat(), paused=why)
         Night(ledger, ask, run_id, clock).settle()
         ledger.add("end", clock(), run=run_id, notes=[])
@@ -987,7 +1021,7 @@ def run_night(engine: Any, home: Path, raw_dir: Path, *, ask: Ask, days: float, 
         night.judge()
         if ledger.dry_streak() >= PAUSE_AFTER:
             ledger.add("pause", clock(), run=run_id, streak=ledger.dry_streak())
-            night.notes.append(f"Paused from now on: {ledger.dry_streak()} ideas in a row were rejected or already tested.")
+            night.notes.append(f"Paused from now on: {ledger.dry_streak()} trades in a row were rejected or already tested.")
     except Exception as exc:  # noqa: BLE001 - what was kept before this must still be reported
         log.exception("night run broke off")
         broke = type(exc).__name__

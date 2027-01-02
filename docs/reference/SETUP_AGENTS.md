@@ -188,13 +188,15 @@ python -m intelligence.setup_agents.night resume --data-dir <dir>     # after a 
   page; one that did not arrive is sent again by a later run with `--post`, after that night's own page and at most
   five a night. A dead feed, a skipped agent, unread filings and anything left over are named.
 - **The same trade** is the same ticker, side and kind within 30 days; for a name that is not a ticker, also the same
-  filer. The same evidence in another source is closed as a repeat. New evidence is judged on its own, with the earlier
-  verdict shown to Opus and on the page: another size or date, another day of funding, or, after a rejection, a new 8-K
-  that says it in other words, because a plan may be signed now. A headline in other words with the same figures stays
-  a repeat.
-- **Pause:** after 20 ideas rejected or already tested since the last night that kept one, no model is called until
-  `resume`. Repeats do not count. 20 is a starting number, and a quiet month will reach it: in two trials on the same
-  twelve days, 24 and 12 ideas were rejected and none was kept.
+  filer. Evidence that any earlier idea for that trade already had is closed as a repeat. New evidence is judged on its
+  own, with the earlier verdict shown to Opus and on the page: another size or date, also when one of them is not
+  stated; another day of funding; or, after a rejection, a new 8-K in other words, because a plan may be signed now. A
+  headline in other words with the same size and date stays a repeat. The first idea for each trade is judged before
+  second looks, and of a coin's funding only the newest waiting day is judged.
+- **Pause:** after 20 trades rejected or already tested since the last night that kept one, no model is called until
+  `resume`. A trade counts once, however often it comes back. Repeats and crowded coins do not count. 20 is a starting
+  number, and a quiet month will reach it: in two trials on the same twelve days, 24 and 12 ideas were rejected and
+  none was kept.
 - **Opus's limit is shared** with the live trader and the afternoon pick, so no Opus call starts on weekdays from 13:00
   to 21:45 UTC, or so close before that it could still be going then (`--any-hour` lifts this). Every call of the night
   is a background call, so its failures never lengthen the trader's wait. A run makes at most two Opus calls.
