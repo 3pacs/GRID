@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
@@ -27,6 +28,51 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 VERIFIED_BASIS = "matched_sec_filing_not_call_date"
+
+
+_ORDINALS = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4}
+_NAMED_QUARTER = re.compile(
+    r"\b(?:(?:fiscal\s+(?:year\s+)?|fy\s?)(?P<before>20\d\d|\d\d)[\s,]+)?"
+    r"(?:(?P<word>first|second|third|fourth|1st|2nd|3rd|4th)[\s-]+(?:fiscal\s+)?quarter|q(?P<q>[1-4])|(?P<n>[1-4])q)"
+    r"(?:(?:\s+(?:and(?!\s+\d)|full|fiscal|year|of|for|the|our|results|earnings))*[\s,]*(?:fy\s?)?(?P<after>20\d\d)\b"
+    r"|\s*(?:(?:of\s+)?fy\s?|')(?P<short>\d\d)\b|(?<=q)(?P<tight>\d\d)\b)?", re.I | re.A)
+_TITLE = re.compile(
+    r"\bwelcome(?:,?\s+(?:you|everyone|everybody|each|one|of|all|back|again|and))*,?\s+to\b[^.?!]*", re.I | re.A)
+_YEAR = re.compile(r"\b20(\d\d)|\bfy\s?(\d\d)\b|'(\d\d)\b|(?<=[/-])(\d\d)\b|\b(?:[1-4]q|q[1-4])(\d\d)\b", re.I | re.A)
+# Words by which a title's quarter or year may not be the call's own fiscal one.
+_COMPARES = re.compile(
+    r"\b(?:compar\w*|versus|vs|against|than|last|prior|previous|lap\w*|since|after|follow\w*|calendar"
+    r"|outlook|guidance|forecast\w*|targets?|preview)\b", re.I | re.A)
+
+
+def _label(named: re.Match[str]) -> str | None:
+    year = named["after"] or named["short"] or named["tight"] or named["before"]
+    number = _ORDINALS[named["word"].lower()] if named["word"] else named["q"] or named["n"]
+    return f"20{year[-2:]}Q{number}" if year else None
+
+
+def names_another_quarter(quarter: str, full_text: str) -> bool:
+    """Whether the call introduces itself as a quarter other than ``quarter`` ("2026Q3").
+
+    The provider can answer with last year's call under the label asked for: on 2026-11-24 it gave
+    Home Depot's "Third Quarter 2025" call for 2026Q3. A right call refused here is refused each time
+    it is asked for, so only a plain title counts: the first "welcome to ... call" sentence that names
+    a quarter, in the first 1,500 characters. It must name one quarter and one fiscal year, without a
+    comparison or an outlook, and the opening must not name ``quarter`` as well. Anything less proves
+    nothing: False.
+    """
+    opening = full_text[:1500].replace("\u2019", "'").replace("\u2013", "-")
+    for title in _TITLE.finditer(opening):
+        named = list(_NAMED_QUARTER.finditer(title[0]))
+        if not named:
+            continue
+        years = {next(filter(None, y.groups())) for y in _YEAR.finditer(title[0])}
+        label = _label(named[0])
+        return (len(named) == 1 and len(years) == 1 and label is not None and label != quarter
+                and re.search(r"\b(?:call|webcast)\b", title[0][named[0].end():], re.I) is not None
+                and not _COMPARES.search(title[0])
+                and all(_label(n) != quarter for n in _NAMED_QUARTER.finditer(opening)))
+    return False
 
 
 def sha256_text(value: str) -> str:

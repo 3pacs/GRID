@@ -46,7 +46,7 @@ from sqlalchemy.engine import Engine
 
 from ingestion.base import BasePuller, retry_on_failure
 from ingestion.av_transcript_plan import TranscriptPeriod, TranscriptState, verified_periods
-from ingestion.transcript_versions import store_transcript
+from ingestion.transcript_versions import names_another_quarter, store_transcript
 
 # Transcript sentiment is the AlphaVantage per-entry average only. The
 # Task #175 LLM classifier (ingestion.ml.earnings_sentiment_llm, qwen2.5:14b
@@ -143,6 +143,7 @@ class EarningsEventsPuller(BasePuller):
             "GRID_AV_TRANSCRIPT_STATE", str(Path.home() / ".local/state/grid/av_transcripts.sqlite3")
         )
         self._av_stop_reason: str | None = None
+        self._av_other_call = 0
         self._headers_sec = {
             "User-Agent": self.user_agent,
             "Accept": "application/json",
@@ -329,19 +330,19 @@ class EarningsEventsPuller(BasePuller):
         import json
         with self.engine.connect() as conn:
             rows = conn.execute(text(
-                "SELECT fiscal_quarter, period_end, filing_date, raw_payload FROM earnings_events "
+                "SELECT fiscal_quarter, period_end, filing_date, raw_payload, full_text FROM earnings_events "
                 "WHERE ticker = :ticker AND event_type = 'EARNINGS_CALL' "
                 "AND source = 'ALPHAVANTAGE' AND full_text IS NOT NULL "
                 "AND length(trim(full_text)) > 0"
             ), {"ticker": ticker}).fetchall()
             # A transcript kept beside an unverified row is held too: do not ask for it again.
             versions = conn.execute(text(
-                "SELECT fiscal_quarter, period_end, filing_date, raw_payload "
+                "SELECT fiscal_quarter, period_end, filing_date, raw_payload, full_text "
                 "FROM earnings_transcript_versions WHERE ticker = :ticker AND source = 'ALPHAVANTAGE'"
             ), {"ticker": ticker}).fetchall()
         expected = {(p.quarter, p.period_end): p for p in periods}
         verified, legacy = set(), set()
-        for is_version, (quarter, end, filed, raw) in [(False, r) for r in rows] + [(True, r) for r in versions]:
+        for is_version, (quarter, end, filed, raw, body) in [(False, r) for r in rows] + [(True, r) for r in versions]:
             key = (quarter, end)
             period = expected.get(key)
             try:
@@ -354,6 +355,8 @@ class EarningsEventsPuller(BasePuller):
                          and observed <= datetime.now(timezone.utc))
             except (KeyError, TypeError, ValueError):
                 valid = False
+            if valid and names_another_quarter(quarter, body):
+                continue    # another quarter's call under this label: the quarter is still missing, ask again
             if valid or not is_version:
                 (verified if valid else legacy).add(key)
         return verified, legacy - verified
@@ -361,6 +364,7 @@ class EarningsEventsPuller(BasePuller):
     def _pull_planned_transcripts(self, plans, per_ticker, cik_map):
         """Run bounded, resumable requests only after SEC collection completes."""
         self._av_stop_reason = None
+        self._av_other_call = 0
         calls = inserted_count = 0
         if not plans or not self.av_api_key or not self.av_max_calls:
             return calls, inserted_count
@@ -381,6 +385,11 @@ class EarningsEventsPuller(BasePuller):
                     continue
                 entries = payload["transcript"]
                 summary, full_text, sent_label = self._summarize_transcript(entries)
+                if names_another_quarter(period.quarter, full_text):
+                    self._av_other_call += 1
+                    log.warning("AV answered {t} {q} with another quarter's call; not stored",
+                                t=ticker, q=period.quarter)
+                    continue
                 # AV-derived label at a flat 0.8 confidence: the LLM classifier
                 # module never existed (see SENTIMENT_NOTICE).
                 inserted = self._upsert_event(
@@ -794,6 +803,7 @@ class EarningsEventsPuller(BasePuller):
             "av_legacy_unverified_periods": av_legacy_unverified,
             "av_skipped_period_unknown": av_skipped_period_unknown,
             "av_planned": len(plans),
+            "av_other_call_refused": self._av_other_call,
             "av_stop_reason": self._av_stop_reason,
             "mode": mode_norm,
             "per_ticker": per_ticker,

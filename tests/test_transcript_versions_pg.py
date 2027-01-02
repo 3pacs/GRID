@@ -368,3 +368,29 @@ def test_a_filing_row_is_written_as_before(engine):
 def test_text_hash_matches_the_database(engine):
     [(value,)] = rows(engine, "SELECT encode(sha256(convert_to(:t, 'UTF8')), 'hex')", t="Zoë — naïve")
     assert value == sha256_text("Zoë — naïve")
+
+
+LAST_YEAR = "Greetings, and welcome to the Third Quarter 2025 Earnings Call. " + GOOD
+THIS_YEAR = "Greetings, and welcome to the Third Quarter 2026 Earnings Call. " + CORRECTED
+
+
+def test_last_years_call_is_not_stored_under_this_years_quarter(engine, pull):
+    assert pull(LAST_YEAR) == (0, None)
+    assert rows(engine, "SELECT 1 FROM earnings_events") == [] and versions(engine) == []
+    assert pull(THIS_YEAR) == (1, None)
+
+
+def test_a_stored_call_from_last_year_is_asked_for_again_and_replaced(engine, pull):
+    """Home Depot 2026Q3, stored 2026-11-24, holds the 2025 call: it filled the slot for good."""
+    store_old_row(engine, body=LAST_YEAR)
+    puller = EarningsEventsPuller(engine, av_api_key="synthetic")
+    assert puller._stored_transcript_periods("AAPL", [PERIOD]) == (set(), set())     # missing, not held or blocked
+    assert analyses(engine) == []
+
+    assert pull(THIS_YEAR) == (0, None)                          # a revision of the stored row
+    assert puller._stored_transcript_periods("AAPL", [PERIOD]) == ({(PERIOD.quarter, PERIOD.period_end)}, set())
+    one, two = versions(engine)
+    assert (one.full_text, one.received_at, two.full_text) == (LAST_YEAR, OLD, THIS_YEAR.strip())
+    [now] = analyses(engine)
+    assert now["transcript_version"] == 2
+    assert analyses(engine, as_of=OLD + timedelta(hours=1)) == []
